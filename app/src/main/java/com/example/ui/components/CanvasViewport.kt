@@ -1,0 +1,593 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.engine.model.CanvasTool
+import com.example.engine.model.LoupeState
+import com.example.engine.model.PixelDiffMetrics
+import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.StudioAmbientGlow
+import com.example.ui.theme.StudioBackdrop
+import com.example.ui.theme.StudioCardElevated
+import com.example.ui.theme.StudioSheet
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Full-bleed calm studio canvas with subtle ambient radial glow, soft rounded photo framing,
+ * pinch-to-zoom, 2-finger undo / 3-finger redo, before/after split wipe, marching ants lasso,
+ * remove brush overlay, clone source reticle, and floating eyedropper loupe.
+ */
+@Composable
+fun CanvasViewport(
+    renderedBitmap: Bitmap?,
+    beforeBitmap: Bitmap?,
+    diffMetrics: PixelDiffMetrics?,
+    activeTool: CanvasTool,
+    compareSplitEnabled: Boolean,
+    compareSplitFraction: Float,
+    diffHeatmapEnabled: Boolean,
+    loupe: LoupeState,
+    hudMessage: String?,
+    removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
+    removeBrushRadiusNorm: Float = 0.048f,
+    showRetouchMaskOverlay: Boolean = true,
+    cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
+    cloneSettingSource: Boolean = false,
+    onCompareSplitChange: (Float) -> Unit,
+    onTwoFingerUndo: () -> Unit,
+    onThreeFingerRedo: () -> Unit,
+    onZoomChange: (Float) -> Unit,
+    onPaintMask: (normX: Float, normY: Float) -> Unit,
+    onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onUpdateLoupe: (LoupeState) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    val antTransition = rememberInfiniteTransition(label = "marchingAnts")
+    val antPhase by antTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 16f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+        label = "antPhase"
+    )
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var lassoPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+
+    val docW = renderedBitmap?.width ?: 720
+    val docH = renderedBitmap?.height ?: 960
+
+    fun computeDocRect(vp: IntSize): androidx.compose.ui.geometry.Rect {
+        if (vp.width == 0 || vp.height == 0) return androidx.compose.ui.geometry.Rect.Zero
+        val pad = with(density) { 16.dp.toPx() }
+        val availW = (vp.width - pad * 2f).coerceAtLeast(1f)
+        val availH = (vp.height - pad * 2f).coerceAtLeast(1f)
+        val fitScale = minOf(availW / docW.toFloat(), availH / docH.toFloat())
+        val drawW = docW * fitScale * zoom
+        val drawH = docH * fitScale * zoom
+        val left = (vp.width - drawW) * 0.5f + panOffset.x
+        val top = (vp.height - drawH) * 0.5f + panOffset.y
+        return androidx.compose.ui.geometry.Rect(left, top, left + drawW, top + drawH)
+    }
+
+    fun screenToNorm(pos: Offset): Pair<Float, Float>? {
+        val rect = computeDocRect(viewportSize)
+        if (rect.width <= 1f || rect.height <= 1f) return null
+        return ((pos.x - rect.left) / rect.width) to ((pos.y - rect.top) / rect.height)
+    }
+
+    fun sampleAtScreen(pos: Offset) {
+        val bmp = renderedBitmap ?: return
+        val norm = screenToNorm(pos) ?: return
+        if (norm.first !in 0f..1f || norm.second !in 0f..1f) return
+        val px = (norm.first * (bmp.width - 1)).roundToInt().coerceIn(0, bmp.width - 1)
+        val py = (norm.second * (bmp.height - 1)).roundToInt().coerceIn(0, bmp.height - 1)
+        val c = bmp.getPixel(px, py)
+        val hex = String.format("#%02X%02X%02X", AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
+        onUpdateLoupe(
+            LoupeState(
+                active = true,
+                screenX = pos.x,
+                screenY = pos.y,
+                docX = px,
+                docY = py,
+                sampledColor = c,
+                hex = hex
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(StudioBackdrop)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(StudioAmbientGlow, StudioBackdrop),
+                        center = Offset(size.width * 0.5f, size.height * 0.48f),
+                        radius = max(size.width, size.height) * 0.72f
+                    )
+                )
+            }
+            .onSizeChanged { viewportSize = it }
+            .pointerInput(activeTool, compareSplitEnabled, renderedBitmap) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = System.currentTimeMillis()
+                    var maxPointers = 1
+                    var totalMoved = 0f
+                    var lastPos = down.position
+                    val isDraggingSplit = compareSplitEnabled &&
+                        abs(down.position.x - size.width * compareSplitFraction) < with(density) { 28.dp.toPx() }
+
+                    if (!isDraggingSplit && activeTool == CanvasTool.LASSO) {
+                        lassoPoints = listOf(down.position)
+                    } else if (!isDraggingSplit && activeTool == CanvasTool.LOUPE) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        sampleAtScreen(down.position)
+                    } else if (!isDraggingSplit && activeTool == CanvasTool.BRUSH) {
+                        screenToNorm(down.position)?.let { (nx, ny) ->
+                            if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
+                        }
+                    } else if (!isDraggingSplit && activeTool == CanvasTool.REMOVE) {
+                        screenToNorm(down.position)?.let { (nx, ny) ->
+                            if (nx in 0f..1f && ny in 0f..1f) onPaintRemove(nx, ny)
+                        }
+                    } else if (!isDraggingSplit && activeTool == CanvasTool.CLONE) {
+                        screenToNorm(down.position)?.let { (nx, ny) ->
+                            if (nx in 0f..1f && ny in 0f..1f) onPaintClone(nx, ny)
+                        }
+                    }
+
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val activeCount = event.changes.count { it.pressed }
+                        if (activeCount > maxPointers) maxPointers = activeCount
+
+                        if (activeCount >= 2) {
+                            val z = event.calculateZoom()
+                            val p = event.calculatePan()
+                            val centroid = event.calculateCentroid()
+                            if (abs(z - 1f) > 0.005f || p.getDistance() > 0.5f) {
+                                val nextZoom = (zoom * z).coerceIn(0.6f, 24f)
+                                val zoomDelta = nextZoom / zoom
+                                zoom = nextZoom
+                                panOffset = Offset(
+                                    x = (panOffset.x * zoomDelta + p.x).coerceIn(-size.width * zoom, size.width * zoom),
+                                    y = (panOffset.y * zoomDelta + p.y).coerceIn(-size.height * zoom, size.height * zoom)
+                                )
+                                if (centroid != Offset.Unspecified) {
+                                    totalMoved += p.getDistance() + abs(z - 1f) * 60f
+                                }
+                                onZoomChange(nextZoom)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (activeCount == 1) {
+                            val ch = event.changes.first()
+                            val delta = ch.position - lastPos
+                            totalMoved += delta.getDistance()
+                            lastPos = ch.position
+
+                            if (isDraggingSplit) {
+                                ch.consume()
+                                onCompareSplitChange(ch.position.x / size.width.toFloat())
+                            } else {
+                                when (activeTool) {
+                                    CanvasTool.PAN -> {
+                                        if (zoom > 1.01f) {
+                                            panOffset = Offset(
+                                                x = (panOffset.x + delta.x).coerceIn(-size.width * zoom * 0.7f, size.width * zoom * 0.7f),
+                                                y = (panOffset.y + delta.y).coerceIn(-size.height * zoom * 0.7f, size.height * zoom * 0.7f)
+                                            )
+                                            ch.consume()
+                                        }
+                                    }
+                                    CanvasTool.BRUSH -> {
+                                        ch.consume()
+                                        screenToNorm(ch.position)?.let { (nx, ny) ->
+                                            if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
+                                        }
+                                    }
+                                    CanvasTool.REMOVE -> {
+                                        ch.consume()
+                                        screenToNorm(ch.position)?.let { (nx, ny) ->
+                                            if (nx in 0f..1f && ny in 0f..1f) onPaintRemove(nx, ny)
+                                        }
+                                    }
+                                    CanvasTool.CLONE -> {
+                                        ch.consume()
+                                        if (!cloneSettingSource) {
+                                            screenToNorm(ch.position)?.let { (nx, ny) ->
+                                                if (nx in 0f..1f && ny in 0f..1f) onPaintClone(nx, ny)
+                                            }
+                                        }
+                                    }
+                                    CanvasTool.LOUPE -> {
+                                        ch.consume()
+                                        sampleAtScreen(ch.position)
+                                    }
+                                    CanvasTool.LASSO -> {
+                                        ch.consume()
+                                        lassoPoints = (lassoPoints + ch.position).takeLast(140)
+                                        sampleAtScreen(ch.position)
+                                    }
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    val elapsed = System.currentTimeMillis() - downTime
+                    if (elapsed < 280L && totalMoved < 28f) {
+                        when (maxPointers) {
+                            2 -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTwoFingerUndo()
+                            }
+                            3 -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onThreeFingerRedo()
+                            }
+                        }
+                    }
+                    if (activeTool == CanvasTool.LOUPE || activeTool == CanvasTool.LASSO) {
+                        onUpdateLoupe(loupe.copy(active = false))
+                    }
+                }
+            }
+    ) {
+        val docRect = computeDocRect(viewportSize)
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (docRect.width <= 1f || docRect.height <= 1f) return@Canvas
+            val frameRadius = if (zoom > 2.5f) 0f else 10.dp.toPx()
+            val clipRounded = Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        rect = docRect,
+                        cornerRadius = CornerRadius(frameRadius, frameRadius)
+                    )
+                )
+            }
+
+            // Soft elevation shadow behind the photo frame
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.42f),
+                topLeft = Offset(docRect.left, docRect.top + 8.dp.toPx()),
+                size = docRect.size,
+                cornerRadius = CornerRadius(frameRadius + 2f, frameRadius + 2f)
+            )
+
+            val filterQuality = if (zoom >= 5f) FilterQuality.None else FilterQuality.Medium
+
+            clipPath(clipRounded) {
+                // Subtle transparency checkerboard
+                val cell = 12.dp.toPx()
+                drawRect(Color(0xFF1A1D23), topLeft = docRect.topLeft, size = docRect.size)
+                var y = docRect.top
+                var row = 0
+                while (y < docRect.bottom) {
+                    var x = docRect.left
+                    var col = row % 2
+                    while (x < docRect.right) {
+                        if (col % 2 == 0) {
+                            drawRect(Color(0xFF232730), Offset(x, y), Size(cell, cell))
+                        }
+                        x += cell
+                        col++
+                    }
+                    y += cell
+                    row++
+                }
+
+                // Rendered image
+                if (renderedBitmap != null && !renderedBitmap.isRecycled) {
+                    drawImage(
+                        image = renderedBitmap.asImageBitmap(),
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(renderedBitmap.width, renderedBitmap.height),
+                        dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
+                        dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
+                        filterQuality = filterQuality
+                    )
+                }
+
+                // Before / After split wipe
+                if (compareSplitEnabled && beforeBitmap != null && !beforeBitmap.isRecycled) {
+                    val splitX = size.width * compareSplitFraction
+                    clipRect(0f, 0f, splitX, size.height) {
+                        drawImage(
+                            image = beforeBitmap.asImageBitmap(),
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(beforeBitmap.width, beforeBitmap.height),
+                            dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
+                            dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
+                            filterQuality = filterQuality
+                        )
+                    }
+                }
+
+                // Difference heatmap overlay
+                if (diffHeatmapEnabled && diffMetrics != null && !diffMetrics.diffBitmap.isRecycled) {
+                    drawImage(
+                        image = diffMetrics.diffBitmap.asImageBitmap(),
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(diffMetrics.diffBitmap.width, diffMetrics.diffBitmap.height),
+                        dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
+                        dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
+                        alpha = 0.85f,
+                        filterQuality = FilterQuality.None
+                    )
+                }
+
+                // Remove brush translucent coral mask
+                if (showRetouchMaskOverlay && removeMaskPoints.isNotEmpty()) {
+                    val rPx = removeBrushRadiusNorm * minOf(docRect.width, docRect.height)
+                    removeMaskPoints.forEach { (nx, ny) ->
+                        drawCircle(
+                            color = AccentCoral.copy(alpha = 0.42f),
+                            radius = rPx,
+                            center = Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
+                        )
+                    }
+                }
+            }
+
+            // Split wipe divider handle
+            if (compareSplitEnabled && beforeBitmap != null) {
+                val splitX = size.width * compareSplitFraction
+                drawLine(AccentIvory, Offset(splitX, docRect.top), Offset(splitX, docRect.bottom), strokeWidth = 2.dp.toPx())
+                drawCircle(StudioSheet, radius = 14.dp.toPx(), center = Offset(splitX, size.height * 0.5f))
+                drawCircle(AccentIvory, radius = 14.dp.toPx(), center = Offset(splitX, size.height * 0.5f), style = Stroke(2.dp.toPx()))
+                drawCircle(AccentIvory, radius = 3.dp.toPx(), center = Offset(splitX, size.height * 0.5f))
+            }
+
+            // Pixel grid at high zoom (>= 6x)
+            if (zoom >= 6f && renderedBitmap != null) {
+                val pxW = docRect.width / renderedBitmap.width.toFloat()
+                val pxH = docRect.height / renderedBitmap.height.toFloat()
+                if (pxW >= 5f) {
+                    val startX = max(0, ((-docRect.left) / pxW).toInt())
+                    val endX = minOf(renderedBitmap.width, ((size.width - docRect.left) / pxW).toInt() + 1)
+                    val startY = max(0, ((-docRect.top) / pxH).toInt())
+                    val endY = minOf(renderedBitmap.height, ((size.height - docRect.top) / pxH).toInt() + 1)
+                    for (ix in startX..endX) {
+                        val lx = docRect.left + ix * pxW
+                        drawLine(Color.White.copy(alpha = 0.14f), Offset(lx, max(0f, docRect.top)), Offset(lx, minOf(size.height, docRect.bottom)), 1f)
+                    }
+                    for (iy in startY..endY) {
+                        val ly = docRect.top + iy * pxH
+                        drawLine(Color.White.copy(alpha = 0.14f), Offset(max(0f, docRect.left), ly), Offset(minOf(size.width, docRect.right), ly), 1f)
+                    }
+                }
+            }
+
+            // Clone source reticle
+            if (activeTool == CanvasTool.CLONE && showRetouchMaskOverlay) {
+                val sx = docRect.left + cloneSourceNorm.first * docRect.width
+                val sy = docRect.top + cloneSourceNorm.second * docRect.height
+                val center = Offset(sx, sy)
+                drawCircle(color = StudioBackdrop.copy(alpha = 0.65f), radius = 13.dp.toPx(), center = center, style = Stroke(width = 3.dp.toPx()))
+                drawCircle(color = AccentIvory, radius = 13.dp.toPx(), center = center, style = Stroke(width = 1.6.dp.toPx()))
+                drawLine(AccentIvory, Offset(sx - 18.dp.toPx(), sy), Offset(sx + 18.dp.toPx(), sy), 1.5.dp.toPx())
+                drawLine(AccentIvory, Offset(sx, sy - 18.dp.toPx()), Offset(sx, sy + 18.dp.toPx()), 1.5.dp.toPx())
+            }
+
+            // Marching ants selection contour for Lasso
+            if (activeTool == CanvasTool.LASSO && lassoPoints.size >= 2) {
+                val path = Path().apply {
+                    moveTo(lassoPoints.first().x, lassoPoints.first().y)
+                    lassoPoints.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                drawPath(path, color = StudioBackdrop, style = Stroke(width = 2.dp.toPx()))
+                drawPath(
+                    path = path,
+                    color = InkPrimary,
+                    style = Stroke(
+                        width = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), phase = antPhase)
+                    )
+                )
+            }
+        }
+
+        // Before / After floating pills
+        if (compareSplitEnabled) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CanvasPill("Original", InkSecondary)
+                CanvasPill("Edited", AccentIvory)
+            }
+        }
+
+        // High-zoom pixel grid pill
+        AnimatedVisibility(
+            visible = zoom >= 6f,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(12.dp)
+        ) {
+            CanvasPill("Pixel grid · ${(zoom * 100).roundToInt()}%", AccentIvory)
+        }
+
+        // Soft floating toast message
+        AnimatedVisibility(
+            visible = hudMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(StudioCardElevated.copy(alpha = 0.94f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = hudMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkPrimary
+                )
+            }
+        }
+
+        // Floating Precision Loupe
+        if (loupe.active && renderedBitmap != null && !renderedBitmap.isRecycled) {
+            val loupePx = with(density) { 88.dp.roundToPx() }
+            val offsetY = with(density) { 96.dp.roundToPx() }
+            val lx = (loupe.screenX - loupePx / 2f).roundToInt().coerceIn(8, (viewportSize.width - loupePx - 8).coerceAtLeast(8))
+            val ly = (loupe.screenY - offsetY - loupePx / 2f).roundToInt().coerceAtLeast(8)
+
+            Column(
+                modifier = Modifier.offset { IntOffset(lx, ly) },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .clip(CircleShape)
+                        .background(StudioBackdrop)
+                        .border(2.5.dp, AccentIvory, CircleShape)
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val sampleR = 6
+                        val sx = (loupe.docX - sampleR).coerceIn(0, (renderedBitmap.width - 1).coerceAtLeast(0))
+                        val sy = (loupe.docY - sampleR).coerceIn(0, (renderedBitmap.height - 1).coerceAtLeast(0))
+                        val sw = (sampleR * 2 + 1).coerceAtMost(renderedBitmap.width - sx).coerceAtLeast(1)
+                        val sh = (sampleR * 2 + 1).coerceAtMost(renderedBitmap.height - sy).coerceAtLeast(1)
+                        drawImage(
+                            image = renderedBitmap.asImageBitmap(),
+                            srcOffset = IntOffset(sx, sy),
+                            srcSize = IntSize(sw, sh),
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                            filterQuality = FilterQuality.None
+                        )
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        drawLine(AccentIvory, Offset(c.x - 10f, c.y), Offset(c.x + 10f, c.y), 1.5f)
+                        drawLine(AccentIvory, Offset(c.x, c.y - 10f), Offset(c.x, c.y + 10f), 1.5f)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(StudioCardElevated.copy(alpha = 0.96f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(loupe.sampledColor))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = loupe.hex,
+                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                        color = InkPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CanvasPill(text: String, textColor: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(StudioCardElevated.copy(alpha = 0.88f))
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = textColor
+        )
+    }
+}

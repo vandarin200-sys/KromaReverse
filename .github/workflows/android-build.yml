@@ -1,0 +1,154 @@
+name: KromaReverse Android Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"
+  ANDROID_COMPILE_SDK: "37"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  ANDROID_NDK_VERSION: "27.2.12479018"
+
+jobs:
+  build-android:
+    name: Build Debug APK & Optional Release AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle with built-in caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/build-cache
+            ${{ env.ANDROID_HOME }}/platforms/android-${{ env.ANDROID_COMPILE_SDK }}
+            ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-ndk${{ env.ANDROID_NDK_VERSION }}
+          restore-keys: |
+            android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-
+            android-sdk-${{ runner.os }}-
+
+      - name: Ensure Android SDK platform & NDK are installed
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;3.22.1"
+
+      - name: Restore debug keystore (matches app/build.gradle.kts debugConfig)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=KromaReverse,C=ID"
+            fi
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Run JVM unit tests (KromaEngineTest)
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --stacktrace --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-debug-apk
+          retention-days: 14
+          if-no-files-found: error
+          path: app/build/outputs/apk/debug/*.apk
+
+      # ------------------------------------------------------------------
+      # Optional Release AAB signing
+      # Isi secrets berikut di GitHub: Settings -> Secrets and variables -> Actions
+      #   - ANDROID_KEYSTORE_BASE64 : hasil `base64 -w0 my-upload-key.jks`
+      #   - ANDROID_STORE_PASSWORD  : password file keystore .jks
+      #   - ANDROID_KEY_PASSWORD    : password key alias "upload"
+      #   (keyAlias di app/build.gradle.kts ditetapkan ke "upload")
+      # ------------------------------------------------------------------
+      - name: Check Android release signing secrets
+        id: release_signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
+          HAS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PW" = "true" ] && [ "$HAS_KEY_PW" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release AAB dilewati karena ANDROID_KEYSTORE_BASE64 / ANDROID_STORE_PASSWORD / ANDROID_KEY_PASSWORD belum diisi di GitHub Secrets."
+          fi
+
+      - name: Decode release keystore
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo -n "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/my-upload-key.jks"
+          echo "KEYSTORE_PATH=${RUNNER_TEMP}/my-upload-key.jks" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release AAB
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease --stacktrace --no-daemon
+
+      - name: Upload Release AAB artifact
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-release-aab
+          retention-days: 30
+          if-no-files-found: error
+          path: app/build/outputs/bundle/release/*.aab
+
+      - name: Cleanup release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/my-upload-key.jks"
+
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-test-reports
+          retention-days: 7
+          if-no-files-found: ignore
+          path: app/build/reports/tests/**
