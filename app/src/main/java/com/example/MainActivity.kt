@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -15,8 +17,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -48,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.export.ExportFormat
+import com.example.engine.model.ActiveInspector
 import com.example.engine.model.DrawerTab
 import com.example.ui.AppScreen
 import com.example.ui.KromaUiState
@@ -67,21 +75,26 @@ import com.example.ui.KromaViewModel
 import com.example.ui.components.ActionsPanel
 import com.example.ui.components.AdjustCurvesPanel
 import com.example.ui.components.AssetsVaultPanel
-import com.example.ui.components.BottomThumbDock
+import com.example.ui.components.BottomToolBar
 import com.example.ui.components.CanvasViewport
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
+import com.example.ui.components.ImagePlacementOverlay
 import com.example.ui.components.LandingScreen
-import com.example.ui.components.LayersPanel
+import com.example.ui.components.LayersAtelierPanel
 import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.StylesPanel
+import com.example.ui.components.ToolGridPopover
 import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.KromaReverseTheme
 import com.example.ui.theme.NumericReadoutStyle
 import com.example.ui.theme.StudioBackdrop
+import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
 
@@ -105,6 +118,23 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var pendingExportDocId by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(context, vm) {
+        val callbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                vm.onTrimMemory(level)
+            }
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            }
+        }
+        context.applicationContext.registerComponentCallbacks(callbacks)
+        onDispose {
+            context.applicationContext.unregisterComponentCallbacks(callbacks)
+        }
+    }
 
     // Zero-permission Photo Picker for opening a photo as a new project/tab
     val homePhotoPicker = rememberLauncherForActivityResult(
@@ -186,7 +216,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             )
 
             AppScreen.EDITOR -> {
-                BackHandler { vm.returnToHome() }
+                BackHandler {
+                    if (state.toolPopoverOpen) vm.dismissToolPopover() else vm.returnToHome()
+                }
                 KromaStudioScreen(
                     state = state,
                     vm = vm,
@@ -255,6 +287,8 @@ private fun KromaStudioScreen(
                     openDocuments = state.openDocuments,
                     activeDocId = state.activeDocId,
                     dirtyFlags = state.dirtyFlags,
+                    residencyTiers = state.residencyTiers,
+                    cacheStatuses = state.cacheStatuses,
                     onSelectDocument = vm::switchToDocument,
                     onCloseDocument = vm::closeDocument,
                     onDuplicateDocument = vm::duplicateDocument,
@@ -262,129 +296,219 @@ private fun KromaStudioScreen(
                 )
             }
 
-            if (isExpandedWidth) {
-                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    CanvasViewport(
-                        renderedBitmap = state.renderedPreview,
-                        beforeBitmap = state.beforePreview,
-                        diffMetrics = state.diffMetrics,
-                        activeTool = state.activeTool,
-                        compareSplitEnabled = state.compareSplitEnabled,
-                        compareSplitFraction = state.compareSplitFraction,
-                        diffHeatmapEnabled = state.diffHeatmapEnabled,
-                        loupe = state.loupe,
-                        hudMessage = state.hudMessage,
-                        removeMaskPoints = state.removeMaskPoints,
-                        removeBrushRadiusNorm = state.removeBrushRadiusNorm,
-                        showRetouchMaskOverlay = state.showRetouchMaskOverlay,
-                        cloneSourceNorm = state.cloneSourceNorm,
-                        cloneSettingSource = state.cloneSettingSource,
-                        onCompareSplitChange = vm::updateCompareSplit,
-                        onTwoFingerUndo = { vm.undo() },
-                        onThreeFingerRedo = { vm.redo() },
-                        onZoomChange = vm::updateZoomReadout,
-                        onPaintMask = vm::paintMaskStroke,
-                        onPaintRemove = vm::appendRemoveStrokePoint,
-                        onPaintClone = vm::paintCloneStroke,
-                        onUpdateLoupe = vm::updateLoupe,
-                        modifier = Modifier.weight(1f).fillMaxHeight()
-                    )
-                    VerticalDivider(color = StudioDivider, thickness = 1.dp)
-                    Column(
-                        modifier = Modifier
-                            .width(340.dp)
-                            .fillMaxHeight()
-                            .background(StudioSheet)
-                    ) {
-                        DrawerContent(
-                            state = state,
-                            vm = vm,
-                            onImportAsset = onImportFile,
-                            onImportPhoto = onImportPhoto,
-                            modifier = Modifier.weight(1f)
+            // Workspace + Floating 2-column ToolGridPopover above the single BottomToolBar
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (isExpandedWidth) {
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                CanvasViewport(
+                                    renderedBitmap = state.renderedPreview,
+                                    beforeBitmap = state.beforePreview,
+                                    diffMetrics = state.diffMetrics,
+                                    activeTool = state.activeTool,
+                                    compareSplitEnabled = state.compareSplitEnabled,
+                                    compareSplitFraction = state.compareSplitFraction,
+                                    diffHeatmapEnabled = state.diffHeatmapEnabled,
+                                    loupe = state.loupe,
+                                    hudMessage = state.hudMessage,
+                                    canvasBackdropMode = state.canvasBackdropMode,
+                                    canUndo = state.canUndo,
+                                    canRedo = state.canRedo,
+                                    removeMaskPoints = state.removeMaskPoints,
+                                    removeBrushRadiusNorm = state.removeBrushRadiusNorm,
+                                    showRetouchMaskOverlay = state.showRetouchMaskOverlay,
+                                    cloneSourceNorm = state.cloneSourceNorm,
+                                    cloneSettingSource = state.cloneSettingSource,
+                                    onCompareSplitChange = vm::updateCompareSplit,
+                                    onTwoFingerUndo = { vm.undo() },
+                                    onThreeFingerRedo = { vm.redo() },
+                                    onZoomChange = vm::updateZoomReadout,
+                                    onPaintMask = vm::paintMaskStroke,
+                                    onPaintRemove = vm::appendRemoveStrokePoint,
+                                    onPaintClone = vm::paintCloneStroke,
+                                    onUpdateLoupe = vm::updateLoupe,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                state.placementState?.let { pl ->
+                                    val doc = state.document
+                                    if (doc != null) {
+                                        ImagePlacementOverlay(
+                                            image = pl.bitmap,
+                                            docWidth = doc.width,
+                                            docHeight = doc.height,
+                                            txNorm = pl.txNorm,
+                                            tyNorm = pl.tyNorm,
+                                            scale = pl.scale,
+                                            rotationDeg = pl.rotationDeg,
+                                            onTransformChange = vm::updatePlacement,
+                                            onCancel = vm::cancelPlacement,
+                                            onCommit = vm::commitPlacement
+                                        )
+                                    }
+                                }
+                            }
+                            VerticalDivider(color = StudioDivider, thickness = 1.dp)
+                            Column(
+                                modifier = Modifier
+                                    .width(360.dp)
+                                    .fillMaxHeight()
+                                    .background(StudioSheet)
+                            ) {
+                                DrawerContent(
+                                    state = state,
+                                    vm = vm,
+                                    onImportAsset = onImportFile,
+                                    onImportPhoto = onImportPhoto,
+                                    onExport = onExport,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    } else {
+                        val baseHeight = if (state.activeTab == DrawerTab.LAYERS) 384.dp else 310.dp
+                        val tallHeight = if (state.activeTab == DrawerTab.LAYERS) 472.dp else 430.dp
+                        val drawerHeight by animateDpAsState(
+                            targetValue = if (state.drawerTall) tallHeight else baseHeight,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                            label = "drawerHeight"
                         )
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            CanvasViewport(
+                                renderedBitmap = state.renderedPreview,
+                                beforeBitmap = state.beforePreview,
+                                diffMetrics = state.diffMetrics,
+                                activeTool = state.activeTool,
+                                compareSplitEnabled = state.compareSplitEnabled,
+                                compareSplitFraction = state.compareSplitFraction,
+                                diffHeatmapEnabled = state.diffHeatmapEnabled,
+                                loupe = state.loupe,
+                                hudMessage = state.hudMessage,
+                                canvasBackdropMode = state.canvasBackdropMode,
+                                canUndo = state.canUndo,
+                                canRedo = state.canRedo,
+                                removeMaskPoints = state.removeMaskPoints,
+                                removeBrushRadiusNorm = state.removeBrushRadiusNorm,
+                                showRetouchMaskOverlay = state.showRetouchMaskOverlay,
+                                cloneSourceNorm = state.cloneSourceNorm,
+                                cloneSettingSource = state.cloneSettingSource,
+                                onCompareSplitChange = vm::updateCompareSplit,
+                                onTwoFingerUndo = { vm.undo() },
+                                onThreeFingerRedo = { vm.redo() },
+                                onZoomChange = vm::updateZoomReadout,
+                                onPaintMask = vm::paintMaskStroke,
+                                onPaintRemove = vm::appendRemoveStrokePoint,
+                                onPaintClone = vm::paintCloneStroke,
+                                onUpdateLoupe = vm::updateLoupe,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            state.placementState?.let { pl ->
+                                val doc = state.document
+                                if (doc != null) {
+                                    ImagePlacementOverlay(
+                                        image = pl.bitmap,
+                                        docWidth = doc.width,
+                                        docHeight = doc.height,
+                                        txNorm = pl.txNorm,
+                                        tyNorm = pl.tyNorm,
+                                        scale = pl.scale,
+                                        rotationDeg = pl.rotationDeg,
+                                        onTransformChange = vm::updatePlacement,
+                                        onCancel = vm::cancelPlacement,
+                                        onCommit = vm::commitPlacement
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.drawerExpanded) {
+                            DrawerGripHandle(
+                                expanded = true,
+                                tall = state.drawerTall,
+                                onToggleExpand = vm::toggleDrawerExpanded,
+                                onSetTall = vm::setDrawerTall
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = state.drawerExpanded,
+                            enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)),
+                            exit = shrinkVertically(spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(drawerHeight)
+                                    .background(StudioSheet)
+                            ) {
+                                DrawerContent(
+                                    state = state,
+                                    vm = vm,
+                                    onImportAsset = onImportFile,
+                                    onImportPhoto = onImportPhoto,
+                                    onExport = onExport,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
-                val drawerHeight by animateDpAsState(
-                    targetValue = if (state.drawerTall) 410.dp else 292.dp,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-                    label = "drawerHeight"
-                )
 
-                CanvasViewport(
-                    renderedBitmap = state.renderedPreview,
-                    beforeBitmap = state.beforePreview,
-                    diffMetrics = state.diffMetrics,
-                    activeTool = state.activeTool,
-                    compareSplitEnabled = state.compareSplitEnabled,
-                    compareSplitFraction = state.compareSplitFraction,
-                    diffHeatmapEnabled = state.diffHeatmapEnabled,
-                    loupe = state.loupe,
-                    hudMessage = state.hudMessage,
-                    removeMaskPoints = state.removeMaskPoints,
-                    removeBrushRadiusNorm = state.removeBrushRadiusNorm,
-                    showRetouchMaskOverlay = state.showRetouchMaskOverlay,
-                    cloneSourceNorm = state.cloneSourceNorm,
-                    cloneSettingSource = state.cloneSettingSource,
-                    onCompareSplitChange = vm::updateCompareSplit,
-                    onTwoFingerUndo = { vm.undo() },
-                    onThreeFingerRedo = { vm.redo() },
-                    onZoomChange = vm::updateZoomReadout,
-                    onPaintMask = vm::paintMaskStroke,
-                    onPaintRemove = vm::appendRemoveStrokePoint,
-                    onPaintClone = vm::paintCloneStroke,
-                    onUpdateLoupe = vm::updateLoupe,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-
-                DrawerGripHandle(
-                    expanded = state.drawerExpanded,
-                    tall = state.drawerTall,
-                    onToggleExpand = vm::toggleDrawerExpanded,
-                    onSetTall = vm::setDrawerTall
-                )
-
-                AnimatedVisibility(
-                    visible = state.drawerExpanded,
-                    enter = expandVertically(spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)),
-                    exit = shrinkVertically(spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium))
+                // Dismiss scrim + anchored 2-column ToolGridPopover right above BottomToolBar
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.toolPopoverOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(drawerHeight)
-                            .background(StudioSheet)
+                            .fillMaxSize()
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = vm::dismissToolPopover
+                            )
                     ) {
-                        DrawerContent(
-                            state = state,
-                            vm = vm,
-                            onImportAsset = onImportFile,
-                            onImportPhoto = onImportPhoto,
-                            modifier = Modifier.fillMaxSize()
+                        ToolGridPopover(
+                            activeTool = state.activeTool,
+                            activeInspector = state.activeInspector,
+                            onSelectTool = vm::selectTool,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 6.dp, bottom = 2.dp)
                         )
                     }
                 }
             }
 
-            BottomThumbDock(
+            BottomToolBar(
                 activeTool = state.activeTool,
                 activeTab = state.activeTab,
+                activeInspector = state.activeInspector,
                 drawerExpanded = state.drawerExpanded,
+                toolPopoverOpen = state.toolPopoverOpen,
+                layerCount = state.document?.layers?.size ?: 0,
+                brushSizePx = state.activeBrushSizePx,
+                brushColor = state.activeBrushColor,
                 removePointCount = state.removeMaskPoints.size,
-                showRetouchMask = state.showRetouchMaskOverlay,
                 cloneSourceLocked = state.cloneSourceLocked,
                 maskRevealMode = state.maskPaintReveal,
                 selectionTolerance = state.selectionTolerance,
+                onToggleToolPopover = vm::toggleToolPopover,
+                onBrushSizeChange = vm::updateBrushSize,
+                onBrushColorChange = vm::updateBrushColor,
+                onUndoRemoveStroke = vm::undoRemoveStroke,
                 onApplyRemove = vm::applyRemoveStroke,
                 onClearRemove = vm::clearRemoveMask,
-                onToggleRetouchMask = vm::toggleShowRetouchMask,
                 onPickCloneSource = vm::startPickingCloneSource,
                 onToggleCloneLock = vm::toggleCloneSourceLock,
                 onToggleMaskMode = vm::toggleMaskPaintMode,
                 onAdjustTolerance = vm::adjustSelectionTolerance,
-                onSelectTool = vm::selectTool,
-                onSelectTab = vm::selectTab,
+                onToggleCollapsePanel = {
+                    if (state.toolPopoverOpen) vm.dismissToolPopover() else vm.toggleDrawerExpanded()
+                },
+                onOpenLayers = { vm.selectTab(DrawerTab.LAYERS) },
                 onExport = onExport,
                 onBackToHome = onBackToHome
             )
@@ -483,54 +607,106 @@ private fun DrawerContent(
     vm: KromaViewModel,
     onImportAsset: () -> Unit,
     onImportPhoto: () -> Unit,
+    onExport: (ExportFormat) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(modifier = modifier) {
-        when (state.activeTab) {
-            DrawerTab.LAYERS -> LayersPanel(
-                state = state,
-                onSelectLayer = vm::selectLayer,
-                onToggleVisibility = vm::toggleLayerVisibility,
-                onOpacityChange = vm::updateLayerOpacity,
-                onBlendModeChange = vm::updateLayerBlendMode,
-                onToggleMask = vm::toggleLayerMask,
-                onToggleClip = vm::toggleLayerClip,
-                onMoveOrder = vm::moveLayerOrder,
-                onAddAdjustment = vm::addAdjustmentLayer,
-                onAddBlank = vm::addBlankLayer,
-                onAddColorFill = vm::addSolidColorLayer,
-                onAddPhoto = onImportPhoto,
-                onDuplicateSelected = vm::duplicateSelectedLayer,
-                onDeleteSelected = vm::deleteSelectedLayer
-            )
-            DrawerTab.ADJUST -> AdjustCurvesPanel(
-                state = state,
-                onSelectChannel = vm::selectCurveChannel,
-                onCurveChange = vm::updateCurvePoints,
-                onResetCurve = vm::resetActiveCurve,
-                onAdjustChange = vm::updateActiveAdjustment
-            )
-            DrawerTab.STYLES -> StylesPanel(
-                state = state,
-                onStyleChange = vm::updateSelectedStyle,
-                onImportAsl = onImportAsset
-            )
-            DrawerTab.ACTIONS -> ActionsPanel(
-                state = state,
-                onSelectSet = vm::selectActionSet,
-                onToggleStep = vm::toggleActionStepEnabled,
-                onRunSet = vm::runActionSet,
-                onRunStep = vm::runSingleActionStep,
-                onImportAtn = onImportAsset
-            )
-            DrawerTab.ASSETS -> AssetsVaultPanel(
-                state = state,
-                onSelectBrush = vm::selectBrush,
-                onToggleMaskPaintMode = vm::toggleMaskPaintMode,
-                onApplyGradient = vm::addGradientLayer,
-                onImportAsset = onImportAsset,
-                onSwitchPlate = vm::loadSamplePlate
-            )
+    Column(modifier = modifier) {
+        // Single contextual inspector switcher row when Adjust / Styles (ASL) / Actions (ATN) is active
+        if (state.activeInspector != ActiveInspector.NONE) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .background(StudioBackdrop)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val items = listOf(
+                    DrawerTab.ADJUST to "Adjust",
+                    DrawerTab.STYLES to "FX / ASL",
+                    DrawerTab.ACTIONS to "Actions",
+                    DrawerTab.ASSETS to "Library"
+                )
+                items.forEach { (tab, label) ->
+                    val selected = state.activeTab == tab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .background(if (selected) StudioCardElevated else StudioBackdrop)
+                            .clickable { vm.selectTab(tab) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = if (selected) AccentIvory else InkSecondary
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (state.activeTab) {
+                DrawerTab.LAYERS -> LayersAtelierPanel(
+                    state = state,
+                    onSelectLayer = vm::selectLayer,
+                    onSelectSelectionLayer = vm::selectSelectionLayer,
+                    onToggleVisibility = vm::toggleLayerVisibility,
+                    onOpacityChange = vm::updateLayerOpacity,
+                    onFillChange = vm::updateLayerFill,
+                    onBlendModeChange = vm::updateLayerBlendMode,
+                    onToggleMask = vm::toggleLayerMask,
+                    onToggleClip = vm::toggleLayerClip,
+                    onToggleAlphaLock = vm::toggleLayerAlphaLock,
+                    onMoveOrder = vm::moveLayerOrder,
+                    onFlipHorizontal = vm::flipSelectedLayerHorizontal,
+                    onFlipVertical = vm::flipSelectedLayerVertical,
+                    onMergeDown = vm::mergeSelectedLayerDown,
+                    onAddBlank = vm::addBlankLayer,
+                    onAddDuplicate = vm::duplicateSelectedLayer,
+                    onAddAdjustment = vm::addAdjustmentLayer,
+                    onAddColorFill = vm::addSolidColorLayer,
+                    onAddPhoto = onImportPhoto,
+                    onDeleteSelected = vm::deleteSelectedLayer,
+                    onSelectTool = vm::selectTool,
+                    onSelectBackdrop = vm::setCanvasBackdropMode,
+                    onStyleChange = vm::updateSelectedStyle,
+                    onImportAsl = onImportAsset,
+                    onExport = onExport
+                )
+                DrawerTab.ADJUST -> AdjustCurvesPanel(
+                    state = state,
+                    onSelectChannel = vm::selectCurveChannel,
+                    onCurveChange = vm::updateCurvePoints,
+                    onResetCurve = vm::resetActiveCurve,
+                    onAdjustChange = vm::updateActiveAdjustment
+                )
+                DrawerTab.STYLES -> StylesPanel(
+                    state = state,
+                    onStyleChange = vm::updateSelectedStyle,
+                    onApplyImportedStyle = vm::applyImportedStyle,
+                    onImportAsl = onImportAsset
+                )
+                DrawerTab.ACTIONS -> ActionsPanel(
+                    state = state,
+                    onSelectSet = vm::selectActionSet,
+                    onToggleStep = vm::toggleActionStepEnabled,
+                    onRunSet = vm::runActionSet,
+                    onRunStep = vm::runSingleActionStep,
+                    onImportAtn = onImportAsset
+                )
+                DrawerTab.ASSETS -> AssetsVaultPanel(
+                    state = state,
+                    onSelectBrush = vm::selectBrush,
+                    onToggleMaskPaintMode = vm::toggleMaskPaintMode,
+                    onApplyGradient = vm::addGradientLayer,
+                    onImportAsset = onImportAsset,
+                    onSwitchPlate = vm::loadSamplePlate
+                )
+            }
         }
     }
 }

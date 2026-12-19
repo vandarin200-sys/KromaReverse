@@ -1,0 +1,1165 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddBox
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.engine.export.ExportFormat
+import com.example.engine.model.BlendMode
+import com.example.engine.model.CanvasBackdropMode
+import com.example.engine.model.CanvasTool
+import com.example.engine.model.LayerKind
+import com.example.engine.model.LayerNode
+import com.example.engine.model.LayerStyleSpec
+import com.example.ui.KromaUiState
+import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.InkMuted
+import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.StudioBackdrop
+import com.example.ui.theme.StudioCard
+import com.example.ui.theme.StudioCardElevated
+import com.example.ui.theme.StudioDivider
+import com.example.ui.theme.StudioSheet
+import kotlin.math.roundToInt
+
+/**
+ * 3-column ibisPaint-inspired "Lapisan" panel adapted to KromaReverse's darkroom/atelier aesthetic.
+ * Zero ad banners, zero neon glow, PSD/ASL/ATN compatible.
+ *
+ * Column proportions:
+ * - Left Quick Rail   : 86.dp  (mini vertical canvas preview + quick add/flip/camera block)
+ * - Center Layer Stack: weight(1f) ("Lapisan Seleksi" row + numbered layers + 4 backdrop swatches)
+ * - Right Action Strip: 44.dp  (mask, color fill, move, flip H/V, export, trash, FX, more)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LayersAtelierPanel(
+    state: KromaUiState,
+    onSelectLayer: (String) -> Unit,
+    onSelectSelectionLayer: (Boolean) -> Unit,
+    onToggleVisibility: (String) -> Unit,
+    onOpacityChange: (String, Float, Boolean) -> Unit,
+    onFillChange: (String, Float, Boolean) -> Unit,
+    onBlendModeChange: (String, BlendMode) -> Unit,
+    onToggleMask: (String) -> Unit,
+    onToggleClip: (String) -> Unit,
+    onToggleAlphaLock: (String) -> Unit,
+    onMoveOrder: (String, Int) -> Unit,
+    onFlipHorizontal: () -> Unit,
+    onFlipVertical: () -> Unit,
+    onMergeDown: () -> Unit,
+    onAddBlank: () -> Unit,
+    onAddDuplicate: () -> Unit,
+    onAddAdjustment: () -> Unit,
+    onAddColorFill: () -> Unit,
+    onAddPhoto: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onSelectTool: (CanvasTool) -> Unit,
+    onSelectBackdrop: (CanvasBackdropMode) -> Unit,
+    onStyleChange: (Boolean, (LayerStyleSpec) -> LayerStyleSpec) -> Unit,
+    onImportAsl: () -> Unit,
+    onExport: (ExportFormat) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val doc = state.document
+    if (doc == null) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(color = AccentIvory, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                Text("Memuat lapisan...", style = MaterialTheme.typography.bodySmall, color = InkSecondary)
+            }
+        }
+        return
+    }
+
+    val layersTopDown = doc.layers.asReversed()
+    val selected = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: doc.layers.lastOrNull()
+    var blendMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    var fxSheetOpen by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .background(StudioSheet)
+    ) {
+        // 1. Compact Header "Lapisan"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Lapisan",
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                color = InkPrimary
+            )
+            Text(
+                text = "${doc.layers.size}",
+                style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                color = InkMuted
+            )
+        }
+
+        // 2. Main 3-Column Body
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // --- LEFT COLUMN (86dp): Quick Preview + Creation / Import Rail ---
+            Column(
+                modifier = Modifier
+                    .width(86.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioBackdrop),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Vertical live canvas mini-preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StudioCard),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val preview = state.renderedPreview
+                    if (preview != null && !preview.isRecycled) {
+                        Image(
+                            bitmap = preview.asImageBitmap(),
+                            contentDescription = "Preview dokumen",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize(0.75f)
+                                .background(Color.White.copy(alpha = 0.08f))
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = StudioDivider, thickness = 0.75.dp)
+
+                // Compact 2×2 + Camera action block
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RailIconButton(
+                        icon = Icons.Rounded.Add,
+                        cd = "Tambah layer",
+                        onClick = onAddBlank,
+                        tag = "atelier_add_layer",
+                        modifier = Modifier.weight(1f)
+                    )
+                    RailIconButton(
+                        icon = Icons.Rounded.SwapHoriz,
+                        cd = "Flip horizontal",
+                        onClick = onFlipHorizontal,
+                        tag = "atelier_flip_h",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RailIconButton(
+                        icon = Icons.Rounded.LibraryAdd,
+                        cd = "Duplikat layer",
+                        onClick = onAddDuplicate,
+                        tag = "atelier_dup_layer",
+                        modifier = Modifier.weight(1f)
+                    )
+                    RailIconButton(
+                        icon = Icons.Rounded.SwapVert,
+                        cd = "Flip vertikal",
+                        onClick = onFlipVertical,
+                        tag = "atelier_flip_v",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                RailIconButton(
+                    icon = Icons.Rounded.CameraAlt,
+                    cd = "Import foto",
+                    onClick = onAddPhoto,
+                    tag = "atelier_import_camera",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                )
+            }
+
+            // --- CENTER COLUMN (weight 1f): Lapisan Seleksi + Layer List + 4 Swatches ---
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioBackdrop)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    // Special "Lapisan Seleksi" row pinned at top of stack
+                    item(key = "selection_layer_row") {
+                        SelectionLayerRow(
+                            selected = state.selectionLayerSelected,
+                            hasActiveSelection = state.removeMaskPoints.isNotEmpty(),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectSelectionLayer(!state.selectionLayerSelected)
+                            }
+                        )
+                    }
+
+                    // Numbered Layer Stack (bottom layer = 1, top layer = N)
+                    itemsIndexed(layersTopDown, key = { _, layer -> layer.id }) { visualIdx, layer ->
+                        val layerNumber = doc.layers.size - visualIdx
+                        val isSelected = !state.selectionLayerSelected && layer.id == selected?.id
+                        AtelierLayerRow(
+                            number = layerNumber,
+                            layer = layer,
+                            selected = isSelected,
+                            onSelect = {
+                                onSelectSelectionLayer(false)
+                                onSelectLayer(layer.id)
+                            },
+                            onToggleVisibility = { onToggleVisibility(layer.id) },
+                            onDragStep = { delta -> onMoveOrder(layer.id, delta) }
+                        )
+                    }
+                }
+
+                // Sub-bar: 4 Quick Backdrop Swatches (Putih / Cek Terang / Cek Gelap / Transparan)
+                HorizontalDivider(color = StudioDivider, thickness = 0.75.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                ) {
+                    CanvasBackdropMode.entries.forEach { mode ->
+                        BackdropSwatchButton(
+                            mode = mode,
+                            selected = state.canvasBackdropMode == mode,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectBackdrop(mode)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // --- RIGHT COLUMN (44dp): Vertical Action Strip ---
+            Column(
+                modifier = Modifier
+                    .width(44.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioBackdrop)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                StripActionIcon(
+                    icon = Icons.Rounded.GridOn,
+                    cd = "Masking",
+                    tint = if (selected?.mask?.enabled == true) AccentIvory else InkSecondary,
+                    onClick = { selected?.let { onToggleMask(it.id) } },
+                    tag = "strip_mask"
+                )
+                StripActionIcon(
+                    icon = Icons.Rounded.Contrast,
+                    cd = "Color Fill",
+                    tint = InkSecondary,
+                    onClick = onAddColorFill,
+                    tag = "strip_color_fill"
+                )
+                StripActionIcon(
+                    icon = Icons.Rounded.OpenWith,
+                    cd = "Transformasi",
+                    tint = if (state.activeTool == CanvasTool.PAN) AccentIvory else InkSecondary,
+                    onClick = { onSelectTool(CanvasTool.PAN) },
+                    tag = "strip_transform"
+                )
+                StripActionIcon(
+                    icon = Icons.Rounded.Download,
+                    cd = "Simpan layer",
+                    tint = InkSecondary,
+                    onClick = { onExport(ExportFormat.PNG) },
+                    tag = "strip_export"
+                )
+                StripActionIcon(
+                    icon = Icons.Rounded.DeleteOutline,
+                    cd = "Hapus layer",
+                    tint = AccentCoral,
+                    onClick = onDeleteSelected,
+                    tag = "strip_delete"
+                )
+
+                // FX Button (Layer Styles / ASL sheet)
+                val hasFx = selected?.style?.hasAnyActive() == true
+                Box(
+                    modifier = Modifier
+                        .size(width = 40.dp, height = 34.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (hasFx) StudioCardElevated else Color.Transparent)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            fxSheetOpen = true
+                        }
+                        .testTag("strip_fx_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "FX",
+                        style = NumericReadoutStyle.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp
+                        ),
+                        color = if (hasFx) AccentCoral else InkPrimary
+                    )
+                }
+
+                Box {
+                    StripActionIcon(
+                        icon = Icons.Rounded.MoreVert,
+                        cd = "Menu lanjutan",
+                        tint = InkSecondary,
+                        onClick = { moreMenuOpen = true },
+                        tag = "strip_more_menu"
+                    )
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        modifier = Modifier.background(StudioCardElevated)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Gabung ke bawah (Merge Down)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onMergeDown() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplikat layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onAddDuplicate() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Tambah Adjustment layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onAddAdjustment() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Reset Fill ke 100%", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = {
+                                moreMenuOpen = false
+                                selected?.let { onFillChange(it.id, 1f, true) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Active Layer Control Row: Clipping Mask | Alpha Lock | Blend Mode Dropdown
+        if (selected != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Clipping Mask button (downward bent elbow arrow)
+                Box(
+                    modifier = Modifier
+                        .weight(0.7f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected.clippedToBelow) StudioCardElevated else StudioBackdrop)
+                        .border(
+                            width = if (selected.clippedToBelow) 1.dp else 0.dp,
+                            color = if (selected.clippedToBelow) AccentIvory else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleClip(selected.id)
+                        }
+                        .testTag("layer_clip_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SubdirectoryArrowRight,
+                        contentDescription = "Clipping Mask",
+                        tint = if (selected.clippedToBelow) AccentIvory else InkSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // Alpha Lock button (α + lock)
+                Box(
+                    modifier = Modifier
+                        .weight(0.7f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected.alphaLock) StudioCardElevated else StudioBackdrop)
+                        .border(
+                            width = if (selected.alphaLock) 1.dp else 0.dp,
+                            color = if (selected.alphaLock) AccentIvory else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleAlphaLock(selected.id)
+                        }
+                        .testTag("layer_alpha_lock_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (selected.alphaLock) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            contentDescription = "Alpha Lock",
+                            tint = if (selected.alphaLock) AccentIvory else InkSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "α",
+                            style = NumericReadoutStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            color = if (selected.alphaLock) AccentIvory else InkSecondary
+                        )
+                    }
+                }
+
+                // Blend Mode dropdown ("Normal" + chevron)
+                Box(modifier = Modifier.weight(1.4f)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioCardElevated)
+                            .clickable { blendMenuOpen = true }
+                            .padding(horizontal = 10.dp)
+                            .testTag("blend_mode_picker"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = selected.blendMode.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (blendMenuOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Pilih blend mode",
+                            tint = InkSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = blendMenuOpen,
+                        onDismissRequest = { blendMenuOpen = false },
+                        modifier = Modifier
+                            .background(StudioCardElevated)
+                            .height(280.dp)
+                    ) {
+                        BlendMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (mode == selected.blendMode) AccentCoral else InkPrimary
+                                    )
+                                },
+                                onClick = {
+                                    blendMenuOpen = false
+                                    onBlendModeChange(selected.id, mode)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Opacity Slider Bar: 100% | (-) | checkerboard-gradient track | (+)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${(selected.opacity * 100).roundToInt()}%",
+                    style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                    color = InkPrimary,
+                    modifier = Modifier.width(36.dp)
+                )
+
+                StepCircleButton(
+                    icon = Icons.Rounded.Remove,
+                    cd = "Kurangi opacity",
+                    onClick = { onOpacityChange(selected.id, (selected.opacity - 0.05f).coerceIn(0f, 1f), true) },
+                    tag = "opacity_step_dec"
+                )
+
+                CheckerboardOpacitySlider(
+                    value = selected.opacity,
+                    onValueChange = { v -> onOpacityChange(selected.id, v, false) },
+                    onValueChangeFinished = { onOpacityChange(selected.id, selected.opacity, true) },
+                    modifier = Modifier.weight(1f)
+                )
+
+                StepCircleButton(
+                    icon = Icons.Rounded.Add,
+                    cd = "Tambah opacity",
+                    onClick = { onOpacityChange(selected.id, (selected.opacity + 0.05f).coerceIn(0f, 1f), true) },
+                    tag = "opacity_step_inc"
+                )
+            }
+        }
+    }
+
+    // Inline FX / Layer Styles (ASL) Modal Sheet — separates Fill vs Opacity cleanly!
+    if (fxSheetOpen && selected != null) {
+        val st = selected.style
+        ModalBottomSheet(
+            onDismissRequest = { fxSheetOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = StudioSheet,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 8.dp)
+                        .width(34.dp)
+                        .height(3.dp)
+                        .background(InkMuted.copy(alpha = 0.5f))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("FX · Layer Styles", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                        Text(selected.name, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                    }
+                    StudioPillButton("Import .asl", false, { fxSheetOpen = false; onImportAsl() }, "fx_import_asl")
+                }
+
+                // Separate Fill slider (independent of Opacity so FX remain visible when Fill < 100%)
+                StudioSlider(
+                    label = "Fill (terpisah dari Opacity)",
+                    value = selected.fill,
+                    valueRange = 0f..1f,
+                    valueFormat = { "${(it * 100).roundToInt()}%" },
+                    onValueChange = { v -> onFillChange(selected.id, v, false) },
+                    onValueChangeFinished = { onFillChange(selected.id, selected.fill, true) },
+                    defaultValue = 1f,
+                    testTag = "fx_fill_slider"
+                )
+
+                FxToggleBlock("Drop Shadow", st.dropShadowEnabled, { en -> onStyleChange(true) { it.copy(dropShadowEnabled = en) } }) {
+                    StudioSlider("Opacity", st.dropShadowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(dropShadowOpacity = v) } }, defaultValue = 0.55f)
+                    StudioSlider("Blur", st.dropShadowBlurPx, 2f..60f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(dropShadowBlurPx = v) } }, defaultValue = 18f)
+                }
+                FxToggleBlock("Outer Glow", st.outerGlowEnabled, { en -> onStyleChange(true) { it.copy(outerGlowEnabled = en) } }) {
+                    StudioSlider("Intensity", st.outerGlowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(outerGlowOpacity = v) } }, defaultValue = 0.45f)
+                }
+                FxToggleBlock("Color Overlay", st.colorOverlayEnabled, { en -> onStyleChange(true) { it.copy(colorOverlayEnabled = en) } }) {
+                    StudioSlider("Strength", st.colorOverlayOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(colorOverlayOpacity = v) } }, defaultValue = 0.22f)
+                }
+                FxToggleBlock("Stroke", st.strokeEnabled, { en -> onStyleChange(true) { it.copy(strokeEnabled = en) } }) {
+                    StudioSlider("Width", st.strokeWidthPx, 1f..24f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(strokeWidthPx = v) } }, defaultValue = 3f)
+                }
+                FxToggleBlock("Bevel & Emboss", st.bevelEmbossDeclared, { en -> onStyleChange(true) { it.copy(bevelEmbossDeclared = en) } }) {
+                    Text(
+                        text = "Preview emboss halus (ASL fallback).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkMuted
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionLayerRow(
+    selected: Boolean,
+    hasActiveSelection: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (selected) StudioCardElevated else StudioCard)
+            .border(
+                width = if (selected) 1.5.dp else 0.dp,
+                color = if (selected) AccentCoral else Color.Transparent,
+                shape = RoundedCornerShape(7.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp)
+            .testTag("selection_layer_row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Red-tinted transparency checkerboard thumbnail
+        Canvas(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .border(0.75.dp, StudioDivider, RoundedCornerShape(4.dp))
+        ) {
+            val cell = 5.dp.toPx()
+            drawRect(Color(0xFF3A1E22))
+            var y = 0f
+            var r = 0
+            while (y < size.height) {
+                var x = 0f
+                var c = r % 2
+                while (x < size.width) {
+                    if (c % 2 == 0) drawRect(Color(0xFF6B2D35), Offset(x, y), Size(cell, cell))
+                    x += cell
+                    c++
+                }
+                y += cell
+                r++
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Lapisan Seleksi",
+                style = MaterialTheme.typography.labelMedium,
+                color = InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Canvas(modifier = Modifier.size(14.dp, 10.dp)) {
+                    drawRect(
+                        color = if (hasActiveSelection) AccentCoral else InkMuted,
+                        style = Stroke(
+                            width = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f))
+                        )
+                    )
+                }
+                Text(
+                    text = if (hasActiveSelection) "Seleksi Aktif" else "Tanpa Seleksi",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (hasActiveSelection) AccentCoral else InkMuted
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AtelierLayerRow(
+    number: Int,
+    layer: LayerNode,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onToggleVisibility: () -> Unit,
+    onDragStep: (Int) -> Unit
+) {
+    var dragAccum by remember(layer.id) { mutableFloatStateOf(0f) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (selected) StudioCardElevated else StudioCard)
+            .border(
+                width = if (selected) 1.5.dp else 0.dp,
+                color = if (selected) AccentIvory else Color.Transparent,
+                shape = RoundedCornerShape(7.dp)
+            )
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 6.dp)
+            .testTag("layer_row_$number"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Checkerboard square thumbnail
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .border(0.75.dp, if (selected) AccentIvory else StudioDivider, RoundedCornerShape(4.dp))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cell = 5.dp.toPx()
+                drawRect(Color(0xFF1F2229))
+                var y = 0f
+                var r = 0
+                while (y < size.height) {
+                    var x = 0f
+                    var c = r % 2
+                    while (x < size.width) {
+                        if (c % 2 == 0) drawRect(Color(0xFF2D313B), Offset(x, y), Size(cell, cell))
+                        x += cell
+                        c++
+                    }
+                    y += cell
+                    r++
+                }
+            }
+            val bmp = layer.bitmap
+            if (bmp != null && !bmp.isRecycled) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = layer.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (layer.kind == LayerKind.SOLID_COLOR) {
+                Box(modifier = Modifier.fillMaxSize().background(Color(layer.solidColor)))
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(layer.kind.shortLabel, style = NumericReadoutStyle.copy(fontSize = 9.sp), color = InkSecondary)
+                }
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "$number",
+                    style = NumericReadoutStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary
+                )
+                if (layer.clippedToBelow) {
+                    Icon(
+                        imageVector = Icons.Rounded.SubdirectoryArrowRight,
+                        contentDescription = "Clipped",
+                        tint = AccentIvory,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                if (layer.alphaLock) {
+                    Text("α", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = AccentCoral)
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${(layer.opacity * 100).roundToInt()}%",
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = InkSecondary
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable(onClick = onToggleVisibility),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Icon(
+                        imageVector = if (layer.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Visibility",
+                        tint = if (layer.visible) InkSecondary else InkMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Text(
+                    text = layer.blendMode.displayName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 3-line drag handle (drag up/down moves layer order)
+        Box(
+            modifier = Modifier
+                .size(width = 24.dp, height = 40.dp)
+                .pointerInput(layer.id) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragAccum = 0f },
+                        onDragEnd = { dragAccum = 0f },
+                        onVerticalDrag = { change, amount ->
+                            change.consume()
+                            dragAccum += amount
+                            if (dragAccum < -28f) {
+                                dragAccum = 0f
+                                onDragStep(1)
+                            } else if (dragAccum > 28f) {
+                                dragAccum = 0f
+                                onDragStep(-1)
+                            }
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DragHandle,
+                contentDescription = "Ubah urutan layer",
+                tint = InkMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackdropSwatchButton(
+    mode: CanvasBackdropMode,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) AccentIvory else StudioDivider,
+                shape = RoundedCornerShape(3.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag("backdrop_${mode.name.lowercase()}")
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            when (mode) {
+                CanvasBackdropMode.WHITE -> drawRect(Color(0xFFF2F2F0))
+                CanvasBackdropMode.LIGHT_CHECK -> {
+                    drawRect(Color(0xFFD8DADE))
+                    val c = 4.dp.toPx()
+                    var y = 0f; var r = 0
+                    while (y < size.height) {
+                        var x = 0f; var col = r % 2
+                        while (x < size.width) {
+                            if (col % 2 == 0) drawRect(Color(0xFFAFAFB5), Offset(x, y), Size(c, c))
+                            x += c; col++
+                        }
+                        y += c; r++
+                    }
+                }
+                CanvasBackdropMode.DARK_CHECK -> {
+                    drawRect(Color(0xFF1A1D23))
+                    val c = 4.dp.toPx()
+                    var y = 0f; var r = 0
+                    while (y < size.height) {
+                        var x = 0f; var col = r % 2
+                        while (x < size.width) {
+                            if (col % 2 == 0) drawRect(Color(0xFF2E333E), Offset(x, y), Size(c, c))
+                            x += c; col++
+                        }
+                        y += c; r++
+                    }
+                }
+                CanvasBackdropMode.TRANSPARENT -> {
+                    drawRect(Color(0xFF14161A))
+                    drawLine(InkSecondary, Offset(0f, size.height), Offset(size.width, 0f), 1.5.dp.toPx())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckerboardOpacitySlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    onValueChange((pos.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    onValueChangeFinished()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = onValueChangeFinished,
+                    onDragCancel = onValueChangeFinished,
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        onValueChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    }
+                )
+            }
+            .testTag("layer_opacity_slider")
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackH = 8.dp.toPx()
+            val top = (size.height - trackH) * 0.5f
+            val pad = 8.dp.toPx()
+            val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
+
+            // Checkerboard base
+            drawRect(Color(0xFF232730), Offset(pad, top), Size(usableW, trackH))
+            val cell = 4.dp.toPx()
+            var y = top
+            var r = 0
+            while (y < top + trackH) {
+                var x = pad
+                var col = r % 2
+                while (x < pad + usableW) {
+                    if (col % 2 == 0) drawRect(Color(0xFF3E4452), Offset(x, y), Size(minOf(cell, pad + usableW - x), minOf(cell, top + trackH - y)))
+                    x += cell; col++
+                }
+                y += cell; r++
+            }
+            // Translucent-to-solid ivory gradient overlay
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, AccentIvory.copy(alpha = 0.92f)),
+                    startX = pad,
+                    endX = pad + usableW
+                ),
+                topLeft = Offset(pad, top),
+                size = Size(usableW, trackH)
+            )
+            // Crisp circular thumb
+            val tx = pad + usableW * clamped
+            val cy = size.height * 0.5f
+            drawCircle(StudioBackdrop, radius = 9.dp.toPx(), center = Offset(tx, cy))
+            drawCircle(AccentIvory, radius = 7.dp.toPx(), center = Offset(tx, cy))
+        }
+    }
+}
+
+@Composable
+private fun StepCircleButton(
+    icon: ImageVector,
+    cd: String,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(StudioCardElevated)
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = cd, tint = InkPrimary, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun RailIconButton(
+    icon: ImageVector,
+    cd: String,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = cd, tint = InkPrimary, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun StripActionIcon(
+    icon: ImageVector,
+    cd: String,
+    tint: Color,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 40.dp, height = 34.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = cd, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun FxToggleBlock(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(StudioCard)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = if (checked) InkPrimary else InkSecondary)
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = StudioBackdrop,
+                    checkedTrackColor = AccentIvory,
+                    uncheckedThumbColor = InkMuted,
+                    uncheckedTrackColor = StudioCardElevated
+                )
+            )
+        }
+        if (checked) content()
+    }
+}

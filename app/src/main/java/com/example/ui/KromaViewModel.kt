@@ -18,6 +18,7 @@ import com.example.engine.data.StudioPresets
 import com.example.engine.export.ExportFormat
 import com.example.engine.export.PsdExporter
 import com.example.engine.model.ActionSet
+import com.example.engine.model.ActiveInspector
 import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.BlendMode
 import com.example.engine.model.BrushTipPreset
@@ -28,6 +29,7 @@ import com.example.engine.model.CurvePoint
 import com.example.engine.model.DrawerTab
 import com.example.engine.model.FallbackNotice
 import com.example.engine.model.GradientPreset
+import com.example.engine.model.ImportedLayerStyle
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerMask
@@ -62,12 +64,36 @@ enum class AppScreen {
     EDITOR
 }
 
+enum class DocResidencyTier {
+    HOT,   // Strictly 1 active document: full-res working cache
+    WARM,  // Up to 2 recent tabs: cached proxy bitmap for <16ms switch
+    COLD   // Background tabs: thumbnail/manifest only; proxy trimmed on pressure
+}
+
+enum class DocCacheStatus {
+    LOADING,
+    CACHED,
+    READY
+}
+
+/** Transient state for Free Transform Touch Placement Mode after importing an image layer. */
+data class PlacementState(
+    val layerId: String,
+    val bitmap: Bitmap,
+    val txNorm: Float = 0f,
+    val tyNorm: Float = 0f,
+    val scale: Float = 0.82f,
+    val rotationDeg: Float = 0f
+)
+
 data class KromaUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
     val recentProjects: List<ProjectRecord> = emptyList(),
     val openDocuments: List<KromaDocument> = emptyList(),
     val activeDocId: String? = null,
     val dirtyFlags: Map<String, Boolean> = emptyMap(),
+    val residencyTiers: Map<String, DocResidencyTier> = emptyMap(),
+    val cacheStatuses: Map<String, DocCacheStatus> = emptyMap(),
     val document: KromaDocument? = null,
     val renderedPreview: Bitmap? = null,
     val beforePreview: Bitmap? = null,
@@ -86,6 +112,7 @@ data class KromaUiState(
     val selectedSamplePlate: SamplePlate = SamplePlate.PORTRAIT,
     val actionSets: List<ActionSet> = StudioPresets.builtInActionSets(),
     val activeActionSetId: String = "set_darkroom_print",
+    val importedStyles: List<ImportedLayerStyle> = emptyList(),
     val luts: List<Lut3D> = StudioPresets.builtInLuts(),
     val brushes: List<BrushTipPreset> = StudioPresets.builtInBrushes(),
     val activeBrushId: String = "b_soft",
@@ -106,7 +133,17 @@ data class KromaUiState(
     val cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
     val cloneSourceLocked: Boolean = false,
     val cloneSettingSource: Boolean = false,
-    val selectionTolerance: Int = 32
+    val selectionTolerance: Int = 32,
+    // 3-column "Lapisan" panel state
+    val canvasBackdropMode: com.example.engine.model.CanvasBackdropMode = com.example.engine.model.CanvasBackdropMode.DARK_CHECK,
+    val selectionLayerSelected: Boolean = false,
+    val activeBrushSizePx: Float = 3.0f,
+    val activeBrushColor: Int = Color.BLACK,
+    // Single-row BottomToolBar + 2-column ToolGridPopover & inspector state
+    val toolPopoverOpen: Boolean = false,
+    val activeInspector: ActiveInspector = ActiveInspector.NONE,
+    // Interactive free-transform placement mode after camera/gallery layer import
+    val placementState: PlacementState? = null
 )
 
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
@@ -117,6 +154,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val sessionDocCache = mutableMapOf<String, KromaDocument>()
+    private val warmProxyCache = mutableMapOf<String, Bitmap>()
+    private val docFocusTicks = mutableMapOf<String, Long>()
+    private var focusTick = 1L
+    private val maxWarmTabs = 2
     private var renderJob: Job? = null
     private var hudJob: Job? = null
 
@@ -126,18 +167,77 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private fun redoStackFor(docId: String): ArrayDeque<KromaDocument> =
         redoStacks.getOrPut(docId) { ArrayDeque() }
 
+    private fun computeResidencyMap(
+        docs: List<KromaDocument>,
+        activeId: String?,
+        warmLimit: Int = maxWarmTabs
+    ): Map<String, DocResidencyTier> {
+        val result = mutableMapOf<String, DocResidencyTier>()
+        val others = docs.filter { it.id != activeId }
+            .sortedByDescending { docFocusTicks[it.id] ?: 0L }
+        if (activeId != null) result[activeId] = DocResidencyTier.HOT
+        others.forEachIndexed { idx, d ->
+            val tier = if (idx < warmLimit) DocResidencyTier.WARM else DocResidencyTier.COLD
+            result[d.id] = tier
+            if (tier == DocResidencyTier.COLD) {
+                warmProxyCache.remove(d.id)
+            }
+        }
+        return result
+    }
+
+    /** Android ComponentCallbacks2 memory pressure hook mapped to tiered eviction. */
+    fun onTrimMemory(level: Int) {
+        val state = _uiState.value
+        val activeId = state.activeDocId
+        when {
+            level >= 15 -> {
+                // RUNNING_CRITICAL / UI_HIDDEN: drop all non-active warm proxies & demote to COLD
+                warmProxyCache.keys.retainAll(listOfNotNull(activeId).toSet())
+                state.openDocuments.filter { it.id != activeId }.forEach {
+                    undoStacks[it.id]?.clear()
+                    redoStacks[it.id]?.clear()
+                }
+                _uiState.update { s ->
+                    s.copy(
+                        residencyTiers = computeResidencyMap(s.openDocuments, s.activeDocId, warmLimit = 0),
+                        cacheStatuses = s.openDocuments.associate { d ->
+                            d.id to (if (d.id == activeId) s.cacheStatuses[d.id] ?: DocCacheStatus.READY else DocCacheStatus.CACHED)
+                        }
+                    )
+                }
+            }
+            level >= 10 -> {
+                // RUNNING_LOW: keep at most 1 WARM proxy
+                _uiState.update { s ->
+                    s.copy(residencyTiers = computeResidencyMap(s.openDocuments, s.activeDocId, warmLimit = 1))
+                }
+            }
+            level >= 5 -> {
+                // RUNNING_MODERATE: trim history stacks on COLD docs
+                state.openDocuments.filter { state.residencyTiers[it.id] == DocResidencyTier.COLD }.forEach { d ->
+                    val u = undoStacks[d.id]
+                    while (u != null && u.size > 4) u.removeFirst()
+                }
+            }
+        }
+    }
+
     private fun activateDocument(
         doc: KromaDocument,
         markDirty: Boolean? = null,
         resetHistory: Boolean = false
     ) {
         sessionDocCache[doc.id] = doc
+        docFocusTicks[doc.id] = focusTick++
         if (resetHistory) {
             undoStackFor(doc.id).clear()
             redoStackFor(doc.id).clear()
         }
         val uStack = undoStackFor(doc.id)
         val rStack = redoStackFor(doc.id)
+        // <16ms tab-switch fast path: surface cached proxy immediately before full composite runs
+        val fastProxy = warmProxyCache[doc.id]?.takeIf { !it.isRecycled } ?: doc.referenceComposite
         _uiState.update { state ->
             val existingIdx = state.openDocuments.indexOfFirst { it.id == doc.id }
             val nextTabs = if (existingIdx >= 0) {
@@ -150,12 +250,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 state.dirtyFlags.putIfAbsentCopy(doc.id, false)
             }
+            val nextTiers = computeResidencyMap(nextTabs, doc.id)
+            val nextStatuses = state.cacheStatuses.toMutableMap().apply {
+                nextTabs.forEach { d ->
+                    if (d.id == doc.id) put(d.id, DocCacheStatus.LOADING)
+                    else putIfAbsent(d.id, DocCacheStatus.CACHED)
+                }
+            }
             state.copy(
                 currentScreen = AppScreen.EDITOR,
                 openDocuments = nextTabs,
                 activeDocId = doc.id,
                 dirtyFlags = nextDirty,
+                residencyTiers = nextTiers,
+                cacheStatuses = nextStatuses,
                 document = doc,
+                renderedPreview = fastProxy ?: state.renderedPreview,
                 selectedLayerId = doc.layers.firstOrNull { l -> l.id == state.selectedLayerId }?.id
                     ?: doc.layers.lastOrNull()?.id,
                 beforePreview = doc.referenceComposite,
@@ -221,14 +331,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         undoStacks.remove(docId)
         redoStacks.remove(docId)
+        warmProxyCache.remove(docId)
+        docFocusTicks.remove(docId)
         sessionDocCache[closingDoc.id] = closingDoc
 
         _uiState.update { s ->
             s.copy(
                 openDocuments = remaining,
                 dirtyFlags = s.dirtyFlags - docId,
+                residencyTiers = computeResidencyMap(remaining, nextActive?.id),
+                cacheStatuses = s.cacheStatuses - docId,
                 activeDocId = nextActive?.id,
                 document = nextActive,
+                renderedPreview = nextActive?.let { warmProxyCache[it.id] ?: it.referenceComposite } ?: s.renderedPreview,
                 selectedLayerId = nextActive?.layers?.lastOrNull()?.id,
                 beforePreview = nextActive?.referenceComposite,
                 canUndo = nextActive?.let { undoStackFor(it.id).isNotEmpty() } ?: false,
@@ -455,38 +570,145 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 Triple(bmp, hist, Pair(dur, diff))
             }
+            warmProxyCache[doc.id] = result.first
             _uiState.update {
                 it.copy(
-                    renderedPreview = result.first,
-                    histogram = result.second,
+                    renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
+                    histogram = if (it.activeDocId == doc.id) result.second else it.histogram,
                     lastRenderMs = result.third.first,
                     diffMetrics = result.third.second ?: it.diffMetrics,
+                    cacheStatuses = it.cacheStatuses + (doc.id to DocCacheStatus.READY),
                     isRendering = false
                 )
             }
         }
     }
 
+    private fun inspectorForTab(tab: DrawerTab): ActiveInspector = when (tab) {
+        DrawerTab.ADJUST -> ActiveInspector.ADJUST
+        DrawerTab.STYLES -> ActiveInspector.STYLE
+        DrawerTab.ACTIONS -> ActiveInspector.ACTION
+        DrawerTab.LAYERS, DrawerTab.ASSETS -> ActiveInspector.NONE
+    }
+
     fun selectTab(tab: DrawerTab) {
         _uiState.update { state ->
             if (state.activeTab == tab && state.drawerExpanded) {
-                state.copy(drawerExpanded = false, drawerTall = false)
+                state.copy(
+                    toolPopoverOpen = false,
+                    drawerExpanded = false,
+                    drawerTall = false,
+                    activeInspector = ActiveInspector.NONE
+                )
             } else {
-                state.copy(activeTab = tab, drawerExpanded = true)
+                state.copy(
+                    toolPopoverOpen = false,
+                    activeTab = tab,
+                    drawerExpanded = true,
+                    activeInspector = inspectorForTab(tab)
+                )
             }
         }
     }
 
+    fun toggleToolPopover() {
+        _uiState.update { state ->
+            val opening = !state.toolPopoverOpen
+            state.copy(
+                toolPopoverOpen = opening,
+                // Prevent visual collision with any open inspector/layers drawer
+                drawerExpanded = if (opening) false else state.drawerExpanded,
+                activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
+            )
+        }
+    }
+
+    fun dismissToolPopover() {
+        _uiState.update { if (it.toolPopoverOpen) it.copy(toolPopoverOpen = false) else it }
+    }
+
     fun toggleDrawerExpanded() {
-        _uiState.update { it.copy(drawerExpanded = !it.drawerExpanded, drawerTall = false) }
+        _uiState.update { state ->
+            val next = !state.drawerExpanded
+            state.copy(
+                toolPopoverOpen = false,
+                drawerExpanded = next,
+                drawerTall = false,
+                activeInspector = if (next) inspectorForTab(state.activeTab) else ActiveInspector.NONE
+            )
+        }
     }
 
     fun setDrawerTall(tall: Boolean) {
-        _uiState.update { it.copy(drawerExpanded = true, drawerTall = tall) }
+        _uiState.update { it.copy(toolPopoverOpen = false, drawerExpanded = true, drawerTall = tall) }
     }
 
     fun selectTool(tool: CanvasTool) {
-        _uiState.update { it.copy(activeTool = tool, loupe = it.loupe.copy(active = false)) }
+        when (tool) {
+            CanvasTool.FX_FILTER -> {
+                _uiState.update {
+                    it.copy(
+                        toolPopoverOpen = false,
+                        activeTab = DrawerTab.ADJUST,
+                        activeInspector = ActiveInspector.ADJUST,
+                        drawerExpanded = true,
+                        loupe = it.loupe.copy(active = false)
+                    )
+                }
+            }
+            CanvasTool.ACTIONS -> {
+                _uiState.update {
+                    it.copy(
+                        toolPopoverOpen = false,
+                        activeTab = DrawerTab.ACTIONS,
+                        activeInspector = ActiveInspector.ACTION,
+                        drawerExpanded = true,
+                        loupe = it.loupe.copy(active = false)
+                    )
+                }
+            }
+            CanvasTool.FILL -> {
+                _uiState.update {
+                    it.copy(
+                        activeTool = tool,
+                        toolPopoverOpen = false,
+                        drawerExpanded = false,
+                        activeInspector = ActiveInspector.NONE,
+                        loupe = it.loupe.copy(active = false)
+                    )
+                }
+                addSolidColorLayer()
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(
+                        activeTool = tool,
+                        toolPopoverOpen = false,
+                        drawerExpanded = false,
+                        activeInspector = ActiveInspector.NONE,
+                        maskPaintReveal = if (tool == CanvasTool.ERASER) false else it.maskPaintReveal,
+                        loupe = it.loupe.copy(active = false)
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateBrushSize(px: Float) {
+        val clamped = px.coerceIn(1f, 80f)
+        val normRadius = (clamped / 640f).coerceIn(0.015f, 0.14f)
+        _uiState.update { it.copy(activeBrushSizePx = clamped, removeBrushRadiusNorm = normRadius) }
+    }
+
+    fun updateBrushColor(color: Int) {
+        _uiState.update { it.copy(activeBrushColor = color) }
+    }
+
+    fun undoRemoveStroke() {
+        _uiState.update { s ->
+            if (s.removeMaskPoints.isEmpty()) s
+            else s.copy(removeMaskPoints = s.removeMaskPoints.dropLast(12.coerceAtMost(s.removeMaskPoints.size)))
+        }
     }
 
     fun selectLayer(id: String) {
@@ -516,6 +738,89 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(clippedToBelow = !it.clippedToBelow) else it })
         }
+    }
+
+    fun toggleLayerAlphaLock(id: String) {
+        mutateDocument(recordUndo = true, immediate = true) { doc ->
+            doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(alphaLock = !it.alphaLock) else it })
+        }
+        val locked = _uiState.value.document?.layers?.firstOrNull { it.id == id }?.alphaLock == true
+        showHud(if (locked) "Alpha Lock aktif" else "Alpha Lock nonaktif")
+    }
+
+    fun updateLayerFill(id: String, fill: Float, recordUndo: Boolean = false) {
+        mutateDocument(recordUndo = recordUndo) { doc ->
+            doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(fill = fill.coerceIn(0f, 1f)) else it })
+        }
+    }
+
+    fun setCanvasBackdropMode(mode: com.example.engine.model.CanvasBackdropMode) {
+        _uiState.update { it.copy(canvasBackdropMode = mode) }
+    }
+
+    fun selectSelectionLayer(selected: Boolean) {
+        _uiState.update { it.copy(selectionLayerSelected = selected) }
+    }
+
+    fun flipSelectedLayerHorizontal() {
+        flipSelectedLayer(horizontal = true)
+    }
+
+    fun flipSelectedLayerVertical() {
+        flipSelectedLayer(horizontal = false)
+    }
+
+    private fun flipSelectedLayer(horizontal: Boolean) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val targetId = state.selectedLayerId ?: doc.layers.lastOrNull()?.id ?: return
+        val target = doc.layers.firstOrNull { it.id == targetId } ?: return
+        val src = target.bitmap?.takeIf { !it.isRecycled } ?: run {
+            showHud("Pilih layer gambar untuk flip")
+            return
+        }
+        val matrix = android.graphics.Matrix().apply {
+            if (horizontal) preScale(-1f, 1f) else preScale(1f, -1f)
+        }
+        val flipped = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        mutateDocument(recordUndo = true, immediate = true) { d ->
+            d.copy(layers = d.layers.map { if (it.id == targetId) it.copy(bitmap = flipped) else it })
+        }
+        showHud(if (horizontal) "Layer dibalik horizontal" else "Layer dibalik vertikal")
+    }
+
+    fun mergeSelectedLayerDown() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val idx = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
+        if (idx <= 0) {
+            showHud("Tidak ada layer di bawah untuk digabung")
+            return
+        }
+        val top = doc.layers[idx]
+        val bottom = doc.layers[idx - 1]
+        val topBmp = top.bitmap?.takeIf { !it.isRecycled }
+        val bottomBmp = bottom.bitmap?.takeIf { !it.isRecycled }
+        if (topBmp == null || bottomBmp == null) {
+            showHud("Merge hanya untuk layer gambar")
+            return
+        }
+        val merged = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(merged)
+        c.drawBitmap(bottomBmp, null, android.graphics.Rect(0, 0, doc.width, doc.height), null)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = ((top.opacity * top.fill).coerceIn(0f, 1f) * 255f).toInt()
+        }
+        c.drawBitmap(topBmp, null, android.graphics.Rect(0, 0, doc.width, doc.height), p)
+
+        val nextLayers = doc.layers.toMutableList()
+        nextLayers[idx - 1] = bottom.copy(bitmap = merged)
+        nextLayers.removeAt(idx)
+        mutateDocument(recordUndo = true, immediate = true) { d ->
+            d.copy(layers = nextLayers)
+        }
+        _uiState.update { it.copy(selectedLayerId = bottom.id) }
+        showHud("Layer digabung ke bawah")
     }
 
     fun toggleLayerMask(id: String) {
@@ -574,7 +879,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addBlankLayer() {
-        val doc = _uiState.value.document ?: return
+        val state = _uiState.value
+        val doc = state.document ?: return
         val blankBmp = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
         val count = doc.layers.count { it.kind == LayerKind.RASTER } + 1
         val newLayer = LayerNode(
@@ -584,11 +890,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             blendMode = BlendMode.NORMAL,
             opacity = 1f
         )
+        val selectedId = state.selectedLayerId
         mutateDocument(recordUndo = true, immediate = true) { d ->
-            d.copy(layers = d.layers + newLayer)
+            val idx = d.layers.indexOfFirst { it.id == selectedId }
+            val next = d.layers.toMutableList()
+            if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
+            d.copy(layers = next)
         }
         _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
-        showHud("Added blank layer")
+        showHud("Layer kosong ditambahkan di atas")
     }
 
     fun addSolidColorLayer() {
@@ -721,6 +1031,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (l.id == targetId) l.copy(style = transform(l.style)) else l
             })
         }
+    }
+
+    fun applyImportedStyle(preset: ImportedLayerStyle) {
+        updateSelectedStyle(recordUndo = true) { preset.spec }
+        showHud("Gaya diterapkan: ${preset.name}")
     }
 
     fun selectActionSet(id: String) {
@@ -973,10 +1288,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val sc = 1200f / maxOf(bmp.width, bmp.height)
                 Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt(), (bmp.height * sc).toInt(), true)
             } else bmp
-            val rawName = queryDisplayName(context, uri) ?: "Project Foto"
+            val rawName = queryDisplayName(context, uri) ?: "untitled.jpg"
             val doc = KromaDocument(
                 id = java.util.UUID.randomUUID().toString(),
-                name = rawName.substringBeforeLast('.').take(28).ifBlank { "Project Foto" },
+                name = rawName.take(32).ifBlank { "untitled.jpg" },
                 width = bounded.width,
                 height = bounded.height,
                 sourceFormat = "Photo",
@@ -1018,23 +1333,35 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 "atn" -> {
-                    AtnParser.parse(name, bytes).onSuccess { set ->
+                    AtnParser.parseAll(name, bytes).onSuccess { sets ->
                         _uiState.update {
                             it.copy(
-                                actionSets = listOf(set) + it.actionSets,
-                                activeActionSetId = set.id,
+                                actionSets = sets + it.actionSets,
+                                activeActionSetId = sets.first().id,
                                 activeTab = DrawerTab.ACTIONS,
-                                drawerExpanded = true
+                                activeInspector = ActiveInspector.ACTION,
+                                drawerExpanded = true,
+                                toolPopoverOpen = false
                             )
                         }
-                        showHud("Imported .atn · ${set.steps.size} steps")
+                        val totalSteps = sets.sumOf { it.steps.size }
+                        showHud("Impor .atn · ${sets.size} action ($totalSteps langkah)")
                     }.onFailure { showHud("ATN error: ${it.message}") }
                 }
                 "asl" -> {
-                    AslParser.parse(name, bytes).onSuccess { (sName, spec) ->
-                        updateSelectedStyle(recordUndo = true) { spec }
-                        _uiState.update { it.copy(activeTab = DrawerTab.STYLES, drawerExpanded = true) }
-                        showHud("Applied .asl: $sName")
+                    AslParser.parseLibrary(name, bytes).onSuccess { styles ->
+                        val first = styles.first()
+                        updateSelectedStyle(recordUndo = true) { first.spec }
+                        _uiState.update {
+                            it.copy(
+                                importedStyles = styles + it.importedStyles,
+                                activeTab = DrawerTab.STYLES,
+                                activeInspector = ActiveInspector.STYLE,
+                                drawerExpanded = true,
+                                toolPopoverOpen = false
+                            )
+                        }
+                        showHud("Impor .asl · ${styles.size} gaya")
                     }.onFailure { showHud("ASL error: ${it.message}") }
                 }
                 "abr" -> {
@@ -1081,9 +1408,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Zero-permission Android Photo Picker layer import. */
+    /** Zero-permission Android Photo Picker layer import with automatic Touch Placement Mode. */
     fun importPhotoUriAsLayer(context: Context, uri: Uri, forcedName: String? = null) {
         viewModelScope.launch {
+            val state = _uiState.value
+            val currentDoc = state.document ?: return@launch
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -1091,7 +1420,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.getOrNull()
             } ?: run {
-                showHud("Could not decode image")
+                showHud("Gagal membuka gambar")
                 return@launch
             }
             val bounded = if (maxOf(bmp.width, bmp.height) > 1200) {
@@ -1103,15 +1432,107 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val newLayer = LayerNode(
                 name = layerName.take(28),
                 kind = LayerKind.RASTER,
-                bitmap = bounded,
+                bitmap = Bitmap.createBitmap(currentDoc.width, currentDoc.height, Bitmap.Config.ARGB_8888),
                 blendMode = BlendMode.NORMAL,
                 opacity = 1f
             )
+            val selectedId = state.selectedLayerId
             mutateDocument(recordUndo = true, immediate = true) { doc ->
-                doc.copy(layers = doc.layers + newLayer)
+                val idx = doc.layers.indexOfFirst { it.id == selectedId }
+                val next = doc.layers.toMutableList()
+                if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
+                doc.copy(layers = next)
             }
-            _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
-            showHud("Added photo layer")
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = newLayer.id,
+                    activeTab = DrawerTab.LAYERS,
+                    drawerExpanded = true,
+                    placementState = PlacementState(
+                        layerId = newLayer.id,
+                        bitmap = bounded,
+                        txNorm = 0f,
+                        tyNorm = 0f,
+                        scale = 0.82f,
+                        rotationDeg = 0f
+                    )
+                )
+            }
+            showHud("Geser / cubit / putar · tekan Selesai")
+        }
+    }
+
+    fun updatePlacement(txNorm: Float, tyNorm: Float, scale: Float, rotationDeg: Float) {
+        _uiState.update { s ->
+            val pl = s.placementState ?: return@update s
+            s.copy(
+                placementState = pl.copy(
+                    txNorm = txNorm.coerceIn(-0.8f, 0.8f),
+                    tyNorm = tyNorm.coerceIn(-0.8f, 0.8f),
+                    scale = scale.coerceIn(0.15f, 6.0f),
+                    rotationDeg = rotationDeg
+                )
+            )
+        }
+    }
+
+    fun cancelPlacement() {
+        val state = _uiState.value
+        val pl = state.placementState ?: return
+        val doc = state.document
+        if (doc != null) {
+            val nextLayers = doc.layers.filterNot { it.id == pl.layerId }
+            val nextDoc = doc.copy(layers = nextLayers)
+            syncDocInState(nextDoc, markDirty = true) { s ->
+                s.copy(
+                    placementState = null,
+                    selectedLayerId = nextLayers.lastOrNull()?.id
+                )
+            }
+            scheduleRender(nextDoc, immediate = true)
+        } else {
+            _uiState.update { it.copy(placementState = null) }
+        }
+        showHud("Penempatan dibatalkan")
+    }
+
+    fun commitPlacement() {
+        val state = _uiState.value
+        val pl = state.placementState ?: return
+        val doc = state.document ?: return
+        viewModelScope.launch {
+            val baked = withContext(Dispatchers.Default) {
+                val out = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                val src = pl.bitmap
+                if (!src.isRecycled && src.width > 0 && src.height > 0) {
+                    val imgAspect = src.width.toFloat() / src.height.toFloat().coerceAtLeast(1f)
+                    val baseW = minOf(doc.width.toFloat(), doc.height.toFloat() * imgAspect)
+                    val baseH = baseW / imgAspect
+                    val uniformScale = (baseW / src.width.toFloat()) * pl.scale
+                    val cx = doc.width * 0.5f + pl.txNorm * doc.width
+                    val cy = doc.height * 0.5f + pl.tyNorm * doc.height
+
+                    val matrix = android.graphics.Matrix().apply {
+                        postTranslate(-src.width * 0.5f, -src.height * 0.5f)
+                        postScale(uniformScale, uniformScale)
+                        postRotate(pl.rotationDeg)
+                        postTranslate(cx, cy)
+                    }
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(src, matrix, paint)
+                }
+                out
+            }
+            val nextLayers = doc.layers.map { l ->
+                if (l.id == pl.layerId) l.copy(bitmap = baked) else l
+            }
+            val nextDoc = doc.copy(layers = nextLayers)
+            syncDocInState(nextDoc, markDirty = true) { s ->
+                s.copy(placementState = null, selectedLayerId = pl.layerId)
+            }
+            scheduleRender(nextDoc, immediate = true)
+            showHud("Gambar ditempatkan")
         }
     }
 

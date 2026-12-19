@@ -1,9 +1,12 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -47,12 +50,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.KromaDocument
+import com.example.ui.DocCacheStatus
+import com.example.ui.DocResidencyTier
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -74,11 +79,11 @@ import com.example.ui.theme.StudioSheet
 
 /**
  * Photoshop-style crisp Document Tab Strip placed directly beneath the micro header.
- * Format: | 01 | | 02 | | 03 | ...
- * - Uses tabular-nums centered indices with optional mini thumbnail.
- * - Automatically compacts to index-only width when > 6 open files on narrow viewports.
- * - Active tab elevates 1 surface step and displays a solid 2dp bottom indicator (zero glow/pills).
- * - Tap = switch, Long-press = context sheet (Close, Duplicate, Save PNG/JPG/PSD),
+ * Shows original filenames (e.g. "01.jpg | 02.psd | ..."), WITHOUT thumbnails.
+ * - Uses tabular-nums styling for clean aligned numbers in filenames.
+ * - Micro status indicators: loading (pulsing thin bar), cached (subtle dot), dirty (coral dot).
+ * - Active tab elevates 1 surface step with a solid 2dp bottom indicator (no glow/pills).
+ * - Tap = switch, Long-press = context sheet (Duplicate, Save PNG/JPG/PSD, Close),
  *   Swipe-up or × = close.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -87,6 +92,8 @@ fun DocumentTabStrip(
     openDocuments: List<KromaDocument>,
     activeDocId: String?,
     dirtyFlags: Map<String, Boolean>,
+    residencyTiers: Map<String, DocResidencyTier> = emptyMap(),
+    cacheStatuses: Map<String, DocCacheStatus> = emptyMap(),
     onSelectDocument: (String) -> Unit,
     onCloseDocument: (String) -> Unit,
     onDuplicateDocument: (String) -> Unit,
@@ -104,16 +111,23 @@ fun DocumentTabStrip(
         }
     }
 
+    val pulseTransition = rememberInfiniteTransition(label = "tabLoadingPulse")
+    val loadingAlpha by pulseTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
+        label = "loadingAlpha"
+    )
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(38.dp)
             .background(StudioBackdrop)
     ) {
-        // Responsive density rule: hide mini thumbnail & tighten width when >6 docs on narrow screens
         val compactMode = openDocuments.size > 6 && maxWidth < 520.dp
-        val showThumbs = !compactMode && openDocuments.size <= 8
-        val tabMinWidth = if (compactMode) 52.dp else if (showThumbs) 78.dp else 60.dp
+        val minTabW = if (compactMode) 64.dp else 76.dp
+        val maxLabelW = if (compactMode) 76.dp else 128.dp
 
         LazyRow(
             state = listState,
@@ -125,7 +139,9 @@ fun DocumentTabStrip(
             itemsIndexed(openDocuments, key = { _, doc -> doc.id }) { idx, doc ->
                 val isActive = doc.id == activeDocId
                 val isDirty = dirtyFlags[doc.id] == true
-                val indexLabel = (idx + 1).toString().padStart(2, '0')
+                val tier = residencyTiers[doc.id] ?: if (isActive) DocResidencyTier.HOT else DocResidencyTier.COLD
+                val cacheStatus = cacheStatuses[doc.id] ?: DocCacheStatus.READY
+                val displayName = doc.name.ifBlank { "${(idx + 1).toString().padStart(2, '0')}.png" }
                 val tabBg by animateColorAsState(
                     targetValue = if (isActive) StudioCardElevated else StudioSheet,
                     animationSpec = tween(140),
@@ -136,11 +152,11 @@ fun DocumentTabStrip(
                 Row(
                     modifier = Modifier
                         .height(38.dp)
-                        .testTag("doc_tab_${indexLabel}")
+                        .testTag("doc_tab_${(idx + 1).toString().padStart(2, '0')}")
                 ) {
                     Box(
                         modifier = Modifier
-                            .widthIn(min = tabMinWidth)
+                            .widthIn(min = minTabW)
                             .fillMaxHeight()
                             .background(tabBg)
                             .pointerInput(doc.id, openDocuments.size) {
@@ -172,53 +188,50 @@ fun DocumentTabStrip(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .fillMaxHeight()
-                                .padding(horizontal = if (compactMode) 6.dp else 8.dp),
+                                .padding(horizontal = if (compactMode) 8.dp else 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            if (showThumbs) {
-                                val thumb = remember(doc.id, doc.referenceComposite, doc.layers.firstOrNull()?.bitmap) {
-                                    doc.referenceComposite ?: doc.layers.firstOrNull { it.bitmap != null && !it.bitmap.isRecycled }?.bitmap
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .background(StudioBackdrop)
-                                ) {
-                                    if (thumb != null && !thumb.isRecycled) {
-                                        Image(
-                                            bitmap = thumb.asImageBitmap(),
-                                            contentDescription = doc.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.matchParentSize()
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-
                             Text(
-                                text = indexLabel,
+                                text = displayName,
                                 style = NumericReadoutStyle.copy(
                                     fontSize = 11.sp,
-                                    letterSpacing = 0.6.sp
+                                    letterSpacing = 0.2.sp
                                 ),
-                                color = if (isActive) InkPrimary else InkMuted,
+                                color = when {
+                                    isActive -> InkPrimary
+                                    tier == DocResidencyTier.WARM -> InkSecondary
+                                    else -> InkMuted
+                                },
                                 textAlign = TextAlign.Center,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = maxLabelW)
                             )
 
+                            // Micro status indicator: dirty (coral dot) or cached (subtle dot)
                             if (isDirty) {
-                                Spacer(Modifier.width(3.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Box(
                                     modifier = Modifier
                                         .size(4.dp)
                                         .background(AccentCoral, CircleShape)
                                 )
+                            } else if (cacheStatus == DocCacheStatus.CACHED && !isActive) {
+                                Spacer(Modifier.width(5.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.5.dp)
+                                        .background(
+                                            if (tier == DocResidencyTier.WARM) InkSecondary.copy(alpha = 0.65f)
+                                            else InkMuted.copy(alpha = 0.4f),
+                                            CircleShape
+                                        )
+                                )
                             }
 
                             if (isActive && !compactMode && openDocuments.size > 1) {
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(2.dp))
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
@@ -233,7 +246,7 @@ fun DocumentTabStrip(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Tutup dokumen $indexLabel",
+                                        contentDescription = "Tutup $displayName",
                                         tint = InkSecondary,
                                         modifier = Modifier.size(12.dp)
                                     )
@@ -241,15 +254,27 @@ fun DocumentTabStrip(
                             }
                         }
 
-                        // Crisp 2dp solid bottom indicator on active tab (strictly no glow/neon)
-                        if (isActive) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .background(AccentIvory)
-                            )
+                        // Loading hairline indicator (subtle pulse) or crisp 2dp active underline
+                        when {
+                            cacheStatus == DocCacheStatus.LOADING -> {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .alpha(loadingAlpha)
+                                        .background(AccentIvory)
+                                )
+                            }
+                            isActive -> {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .background(AccentIvory)
+                                )
+                            }
                         }
                     }
 
@@ -264,7 +289,7 @@ fun DocumentTabStrip(
             }
         }
 
-        // Right-edge subtle fade cue when > 6 docs overflow horizontally
+        // Right-edge subtle fade cue when tabs overflow horizontally
         if (listState.canScrollForward) {
             Box(
                 modifier = Modifier
@@ -288,8 +313,12 @@ fun DocumentTabStrip(
 
     // Long-press document context sheet (Close, Duplicate, Save/Export)
     contextDoc?.let { target ->
-        val targetIndex = openDocuments.indexOfFirst { it.id == target.id }
-        val badge = if (targetIndex >= 0) (targetIndex + 1).toString().padStart(2, '0') else "--"
+        val tierLabel = when (residencyTiers[target.id]) {
+            DocResidencyTier.HOT -> "Aktif"
+            DocResidencyTier.WARM -> "Cached"
+            DocResidencyTier.COLD, null -> "Disk"
+        }
+        val statusSuffix = if (dirtyFlags[target.id] == true) " · Belum disimpan" else ""
         ModalBottomSheet(
             onDismissRequest = { contextDoc = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -309,33 +338,19 @@ fun DocumentTabStrip(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = badge,
-                        style = NumericReadoutStyle.copy(fontSize = 12.sp),
-                        color = AccentIvory,
-                        modifier = Modifier
-                            .background(StudioCardElevated)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                        text = target.name.ifBlank { "Untitled" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = target.name.substringBeforeLast('.').ifBlank { target.name },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${target.width}×${target.height} · ${target.layers.size} layer",
-                            style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                            color = InkMuted
-                        )
-                    }
+                    Text(
+                        text = "${target.width}×${target.height} · ${target.layers.size} layer · $tierLabel$statusSuffix",
+                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                        color = InkMuted
+                    )
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -370,7 +385,7 @@ fun DocumentTabStrip(
 
 @Composable
 fun SheetActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     tint: Color,
     onClick: () -> Unit

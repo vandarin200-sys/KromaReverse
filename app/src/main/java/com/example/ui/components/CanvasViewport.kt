@@ -65,26 +65,35 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.model.CanvasBackdropMode
 import com.example.engine.model.CanvasTool
 import com.example.engine.model.LoupeState
 import com.example.engine.model.PixelDiffMetrics
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.NumericReadoutStyle
 import com.example.ui.theme.StudioAmbientGlow
 import com.example.ui.theme.StudioBackdrop
 import com.example.ui.theme.StudioCardElevated
+import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * Full-bleed calm studio canvas with subtle ambient radial glow, soft rounded photo framing,
- * pinch-to-zoom, 2-finger undo / 3-finger redo, before/after split wipe, marching ants lasso,
- * remove brush overlay, clone source reticle, and floating eyedropper loupe.
+ * floating top-left circular Undo/Redo controls, pinch-to-zoom, 2-finger undo / 3-finger redo,
+ * before/after split wipe, marching ants lasso, remove brush overlay, clone source reticle,
+ * and floating eyedropper loupe.
  */
 @Composable
 fun CanvasViewport(
@@ -97,6 +106,9 @@ fun CanvasViewport(
     diffHeatmapEnabled: Boolean,
     loupe: LoupeState,
     hudMessage: String?,
+    canvasBackdropMode: CanvasBackdropMode = CanvasBackdropMode.DARK_CHECK,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
     removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
     removeBrushRadiusNorm: Float = 0.048f,
     showRetouchMaskOverlay: Boolean = true,
@@ -200,7 +212,7 @@ fun CanvasViewport(
                     } else if (!isDraggingSplit && activeTool == CanvasTool.LOUPE) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         sampleAtScreen(down.position)
-                    } else if (!isDraggingSplit && activeTool == CanvasTool.BRUSH) {
+                    } else if (!isDraggingSplit && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE)) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
                             if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
                         }
@@ -257,7 +269,9 @@ fun CanvasViewport(
                                             ch.consume()
                                         }
                                     }
-                                    CanvasTool.BRUSH -> {
+                                    CanvasTool.BRUSH,
+                                    CanvasTool.ERASER,
+                                    CanvasTool.SMUDGE -> {
                                         ch.consume()
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
                                             if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
@@ -281,10 +295,21 @@ fun CanvasViewport(
                                         ch.consume()
                                         sampleAtScreen(ch.position)
                                     }
-                                    CanvasTool.LASSO -> {
+                                    CanvasTool.LASSO,
+                                    CanvasTool.MAGIC_SELECT -> {
                                         ch.consume()
                                         lassoPoints = (lassoPoints + ch.position).takeLast(140)
                                         sampleAtScreen(ch.position)
+                                    }
+                                    else -> {
+                                        // Allow smooth single-finger pan when zoomed for non-stroke tools
+                                        if (zoom > 1.01f) {
+                                            panOffset = Offset(
+                                                x = (panOffset.x + delta.x).coerceIn(-size.width * zoom * 0.7f, size.width * zoom * 0.7f),
+                                                y = (panOffset.y + delta.y).coerceIn(-size.height * zoom * 0.7f, size.height * zoom * 0.7f)
+                                            )
+                                            ch.consume()
+                                        }
                                     }
                                 }
                             }
@@ -335,23 +360,44 @@ fun CanvasViewport(
             val filterQuality = if (zoom >= 5f) FilterQuality.None else FilterQuality.Medium
 
             clipPath(clipRounded) {
-                // Subtle transparency checkerboard
-                val cell = 12.dp.toPx()
-                drawRect(Color(0xFF1A1D23), topLeft = docRect.topLeft, size = docRect.size)
-                var y = docRect.top
-                var row = 0
-                while (y < docRect.bottom) {
-                    var x = docRect.left
-                    var col = row % 2
-                    while (x < docRect.right) {
-                        if (col % 2 == 0) {
-                            drawRect(Color(0xFF232730), Offset(x, y), Size(cell, cell))
-                        }
-                        x += cell
-                        col++
+                // Canvas backdrop matching the 4 swatches beneath the Layers stack
+                when (canvasBackdropMode) {
+                    CanvasBackdropMode.WHITE -> {
+                        drawRect(Color(0xFFF3F3F1), topLeft = docRect.topLeft, size = docRect.size)
                     }
-                    y += cell
-                    row++
+                    CanvasBackdropMode.LIGHT_CHECK -> {
+                        val cell = 12.dp.toPx()
+                        drawRect(Color(0xFFDADCE0), topLeft = docRect.topLeft, size = docRect.size)
+                        var y = docRect.top
+                        var row = 0
+                        while (y < docRect.bottom) {
+                            var x = docRect.left
+                            var col = row % 2
+                            while (x < docRect.right) {
+                                if (col % 2 == 0) drawRect(Color(0xFFB5B8C0), Offset(x, y), Size(cell, cell))
+                                x += cell; col++
+                            }
+                            y += cell; row++
+                        }
+                    }
+                    CanvasBackdropMode.DARK_CHECK -> {
+                        val cell = 12.dp.toPx()
+                        drawRect(Color(0xFF1A1D23), topLeft = docRect.topLeft, size = docRect.size)
+                        var y = docRect.top
+                        var row = 0
+                        while (y < docRect.bottom) {
+                            var x = docRect.left
+                            var col = row % 2
+                            while (x < docRect.right) {
+                                if (col % 2 == 0) drawRect(Color(0xFF232730), Offset(x, y), Size(cell, cell))
+                                x += cell; col++
+                            }
+                            y += cell; row++
+                        }
+                    }
+                    CanvasBackdropMode.TRANSPARENT -> {
+                        drawRect(Color(0xFF121418), topLeft = docRect.topLeft, size = docRect.size)
+                    }
                 }
 
                 // Rendered image
@@ -509,6 +555,54 @@ fun CanvasViewport(
                     text = hudMessage.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
                     color = InkPrimary
+                )
+            }
+        }
+
+        // Thin circular floating Undo / Redo buttons at top-left of canvas (ibisPaint atelier cue)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 10.dp, top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(StudioCardElevated.copy(alpha = 0.78f))
+                    .border(1.dp, StudioDivider, CircleShape)
+                    .clickable(enabled = canUndo) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTwoFingerUndo()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                    contentDescription = "Undo",
+                    tint = if (canUndo) InkPrimary else InkMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(StudioCardElevated.copy(alpha = 0.78f))
+                    .border(1.dp, StudioDivider, CircleShape)
+                    .clickable(enabled = canRedo) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onThreeFingerRedo()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Redo,
+                    contentDescription = "Redo",
+                    tint = if (canRedo) InkPrimary else InkMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

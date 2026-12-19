@@ -71,7 +71,9 @@ import com.example.engine.model.CurveChannel
 import com.example.engine.model.GradientPreset
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerNode
+import com.example.engine.model.ImportedLayerStyle
 import com.example.engine.model.LayerStyleSpec
+import com.example.engine.model.StrokePosition
 import com.example.ui.KromaUiState
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
@@ -482,6 +484,7 @@ fun AdjustCurvesPanel(
 fun StylesPanel(
     state: KromaUiState,
     onStyleChange: (Boolean, (LayerStyleSpec) -> LayerStyleSpec) -> Unit,
+    onApplyImportedStyle: (ImportedLayerStyle) -> Unit = {},
     onImportAsl: () -> Unit
 ) {
     val doc = state.document ?: return
@@ -501,34 +504,95 @@ fun StylesPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(target.name, style = MaterialTheme.typography.titleSmall, color = InkPrimary)
-            StudioPillButton("Import .asl", false, onImportAsl, "import_asl_chip")
+            Column {
+                Text(target.name, style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                val fxCount = st.activeCount()
+                Text(
+                    text = if (fxCount == 0) "Tanpa FX aktif" else "$fxCount FX aktif · ${st.activeTier().name.replace('_', ' ')}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = InkMuted
+                )
+            }
+            StudioPillButton("+ Import .asl", false, onImportAsl, "import_asl_chip")
+        }
+
+        // Imported multi-style ASL pack browser
+        if (state.importedStyles.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                state.importedStyles.forEach { preset ->
+                    StudioPillButton(
+                        text = "${preset.name} (${preset.spec.activeCount()})",
+                        selected = false,
+                        onClick = { onApplyImportedStyle(preset) },
+                        tag = "asl_preset_${preset.id.take(6)}"
+                    )
+                }
+            }
         }
 
         EffectCard("Drop Shadow", st.dropShadowEnabled, { en -> onStyleChange(true) { it.copy(dropShadowEnabled = en) } }) {
             StudioSlider("Opacity", st.dropShadowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(dropShadowOpacity = v) } }, defaultValue = 0.55f)
-            StudioSlider("Softness", st.dropShadowBlurPx, 2f..60f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(dropShadowBlurPx = v) } }, defaultValue = 18f)
+            StudioSlider("Distance", st.dropShadowDistancePx, 0f..80f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(dropShadowDistancePx = v) } }, defaultValue = 12f)
+            StudioSlider("Spread", st.dropShadowSpread, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(dropShadowSpread = v) } }, defaultValue = 0f)
+            StudioSlider("Size / Blur", st.dropShadowBlurPx, 0f..80f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(dropShadowBlurPx = v) } }, defaultValue = 18f)
+            StudioSlider("Angle", st.dropShadowAngleDeg, -180f..180f, { "${it.roundToInt()}°" }, { v -> onStyleChange(false) { it.copy(dropShadowAngleDeg = v) } }, defaultValue = 135f)
+        }
+
+        EffectCard("Inner Shadow", st.innerShadowEnabled, { en -> onStyleChange(true) { it.copy(innerShadowEnabled = en) } }) {
+            StudioSlider("Opacity", st.innerShadowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(innerShadowOpacity = v) } }, defaultValue = 0.35f)
+            StudioSlider("Distance", st.innerShadowDistancePx, 0f..40f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(innerShadowDistancePx = v) } }, defaultValue = 6f)
+            StudioSlider("Blur", st.innerShadowBlurPx, 1f..60f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(innerShadowBlurPx = v) } }, defaultValue = 10f)
         }
 
         EffectCard("Outer Glow", st.outerGlowEnabled, { en -> onStyleChange(true) { it.copy(outerGlowEnabled = en) } }) {
-            StudioSlider("Intensity", st.outerGlowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(outerGlowOpacity = v) } }, defaultValue = 0.45f)
+            StudioSlider("Opacity", st.outerGlowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(outerGlowOpacity = v) } }, defaultValue = 0.45f)
+            StudioSlider("Spread", st.outerGlowSpread, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(outerGlowSpread = v) } }, defaultValue = 0f)
+            StudioSlider("Size", st.outerGlowBlurPx, 2f..80f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(outerGlowBlurPx = v) } }, defaultValue = 20f)
         }
 
-        EffectCard("Color Tint", st.colorOverlayEnabled, { en -> onStyleChange(true) { it.copy(colorOverlayEnabled = en) } }) {
-            StudioSlider("Strength", st.colorOverlayOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(colorOverlayOpacity = v) } }, defaultValue = 0.22f)
+        EffectCard("Inner Glow", st.innerGlowEnabled, { en -> onStyleChange(true) { it.copy(innerGlowEnabled = en) } }) {
+            StudioSlider("Opacity", st.innerGlowOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(innerGlowOpacity = v) } }, defaultValue = 0.35f)
+            StudioSlider("Size", st.innerGlowBlurPx, 2f..60f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(innerGlowBlurPx = v) } }, defaultValue = 12f)
         }
 
-        EffectCard("Frame Border", st.strokeEnabled, { en -> onStyleChange(true) { it.copy(strokeEnabled = en) } }) {
-            StudioSlider("Thickness", st.strokeWidthPx, 1f..24f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(strokeWidthPx = v) } }, defaultValue = 3f)
+        EffectCard("Color Overlay", st.colorOverlayEnabled, { en -> onStyleChange(true) { it.copy(colorOverlayEnabled = en) } }) {
+            StudioSlider("Opacity", st.colorOverlayOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(colorOverlayOpacity = v) } }, defaultValue = 0.22f)
         }
 
-        EffectCard("Emboss", st.bevelEmbossDeclared, { en -> onStyleChange(true) { it.copy(bevelEmbossDeclared = en) } }) {
-            Text(
-                text = "Soft embossed preview shown on mobile.",
-                style = MaterialTheme.typography.bodySmall,
-                color = InkMuted,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
+        EffectCard("Gradient Overlay", st.gradientOverlayEnabled, { en -> onStyleChange(true) { it.copy(gradientOverlayEnabled = en) } }) {
+            StudioSlider("Opacity", st.gradientOverlayOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(gradientOverlayOpacity = v) } }, defaultValue = 0.45f)
+            StudioSlider("Angle", st.gradientOverlayAngleDeg, -180f..180f, { "${it.roundToInt()}°" }, { v -> onStyleChange(false) { it.copy(gradientOverlayAngleDeg = v) } }, defaultValue = 90f)
+        }
+
+        EffectCard("Satin", st.satinEnabled, { en -> onStyleChange(true) { it.copy(satinEnabled = en) } }) {
+            StudioSlider("Opacity", st.satinOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(satinOpacity = v) } }, defaultValue = 0.35f)
+            StudioSlider("Distance", st.satinDistancePx, 0f..60f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(satinDistancePx = v) } }, defaultValue = 11f)
+        }
+
+        EffectCard("Stroke", st.strokeEnabled, { en -> onStyleChange(true) { it.copy(strokeEnabled = en) } }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StrokePosition.entries.forEach { pos ->
+                    StudioPillButton(
+                        text = pos.label,
+                        selected = st.strokePosition == pos,
+                        onClick = { onStyleChange(true) { it.copy(strokePosition = pos) } },
+                        tag = "stroke_pos_${pos.id.lowercase()}"
+                    )
+                }
+            }
+            StudioSlider("Thickness", st.strokeWidthPx, 1f..32f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(strokeWidthPx = v) } }, defaultValue = 3f)
+            StudioSlider("Opacity", st.strokeOpacity, 0f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(strokeOpacity = v) } }, defaultValue = 0.85f)
+        }
+
+        EffectCard("Bevel & Emboss", st.bevelEmbossDeclared, { en -> onStyleChange(true) { it.copy(bevelEmbossDeclared = en) } }) {
+            StudioSlider("Depth", st.bevelDepth, 0.1f..1f, { "${(it * 100).roundToInt()}%" }, { v -> onStyleChange(false) { it.copy(bevelDepth = v) } }, defaultValue = 0.5f)
+            StudioSlider("Size", st.bevelSizePx, 1f..30f, { "${it.roundToInt()} px" }, { v -> onStyleChange(false) { it.copy(bevelSizePx = v) } }, defaultValue = 6f)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -615,9 +679,15 @@ fun ActionsPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val doneCount = activeSet.steps.count { it.status == ActionStepStatus.EXECUTED || it.status == ActionStepStatus.EMULATED }
+            val skipCount = activeSet.steps.count { it.status == ActionStepStatus.SKIPPED_FALLBACK }
             Text(
-                text = "${activeSet.steps.size} steps",
-                style = MaterialTheme.typography.bodySmall,
+                text = buildString {
+                    append("${activeSet.steps.size} langkah")
+                    if (doneCount > 0) append(" · $doneCount done")
+                    if (skipCount > 0) append(" · $skipCount skipped")
+                },
+                style = NumericReadoutStyle.copy(fontSize = 11.sp),
                 color = InkMuted
             )
             Row(
@@ -665,8 +735,11 @@ fun ActionsPanel(
                             color = if (step.enabled) InkPrimary else InkMuted
                         )
                         Text(
-                            text = step.paramsSummary.ifBlank { step.eventId },
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            text = buildString {
+                                append(step.paramsSummary.ifBlank { step.eventId })
+                                if (step.lastDurationMs > 0L) append(" · ${step.lastDurationMs} ms")
+                            },
+                            style = NumericReadoutStyle.copy(fontSize = 10.sp),
                             color = InkMuted
                         )
                     }

@@ -91,7 +91,10 @@ object CompositorEngine {
                         blendBitmap(accum, w, h, scaled, ox, oy, effAlpha, layer.blendMode, layer.mask, layer.clippedToBelow)
                         if (scaled !== src) scaled.recycle()
                     }
-                    if (layer.style.colorOverlayEnabled || layer.style.strokeEnabled) {
+                    if (layer.style.colorOverlayEnabled || layer.style.gradientOverlayEnabled ||
+                        layer.style.innerShadowEnabled || layer.style.innerGlowEnabled ||
+                        layer.style.satinEnabled || layer.style.strokeEnabled || layer.style.bevelEmbossDeclared
+                    ) {
                         applyForegroundLayerStyles(accum, w, h, layer.style, scale)
                     }
                     if (showFallbackWireframe && (layer.kind == LayerKind.SMART_OBJECT || layer.kind == LayerKind.TYPE_LAYER)) {
@@ -159,6 +162,7 @@ object CompositorEngine {
             val dx = (cos(rad) * dist).toFloat()
             val dy = (sin(rad) * dist).toFloat()
             val blur = (style.dropShadowBlurPx * scale).coerceAtLeast(1f)
+            val spreadBoost = blur * (0.65f + style.dropShadowSpread * 0.9f)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(
                     (style.dropShadowOpacity * 255).toInt().coerceIn(0, 255),
@@ -167,7 +171,7 @@ object CompositorEngine {
                     Color.blue(style.dropShadowColor)
                 )
                 this.style = Paint.Style.STROKE
-                strokeWidth = max(4f, blur * 0.65f)
+                strokeWidth = max(4f, spreadBoost)
                 maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
             }
             val inset = max(2f, w * 0.03f)
@@ -175,6 +179,7 @@ object CompositorEngine {
         }
         if (style.outerGlowEnabled) {
             val blur = (style.outerGlowBlurPx * scale).coerceAtLeast(2f)
+            val spreadBoost = blur * (0.9f + style.outerGlowSpread * 0.85f)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(
                     (style.outerGlowOpacity * 255).toInt().coerceIn(0, 255),
@@ -183,7 +188,7 @@ object CompositorEngine {
                     Color.blue(style.outerGlowColor)
                 )
                 this.style = Paint.Style.STROKE
-                strokeWidth = max(6f, blur * 0.9f)
+                strokeWidth = max(6f, spreadBoost)
                 maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
             }
             val inset = max(2f, w * 0.02f)
@@ -205,22 +210,111 @@ object CompositorEngine {
                 null
             )
         }
-        if (style.strokeEnabled) {
+        if (style.gradientOverlayEnabled) {
+            val gradBmp = renderGradientLayer(w, h, style.gradientOverlayColors, style.gradientOverlayAngleDeg)
+            blendBitmap(accum, w, h, gradBmp, 0, 0, style.gradientOverlayOpacity.coerceIn(0f, 1f), style.gradientOverlayBlend, null, false)
+            gradBmp.recycle()
+        }
+        if (style.satinEnabled) {
+            val rad = style.satinAngleDeg * PI / 180.0
+            val off = style.satinDistancePx * scale
+            val dx = (cos(rad) * off).toFloat()
+            val dy = (sin(rad) * off).toFloat()
+            val satBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(satBmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, w.toFloat() + dx, h.toFloat() + dy,
+                    intArrayOf(Color.TRANSPARENT, style.satinColor, Color.TRANSPARENT),
+                    floatArrayOf(0.15f, 0.5f, 0.85f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            blendBitmap(accum, w, h, satBmp, 0, 0, (style.satinOpacity * 0.65f).coerceIn(0f, 1f), BlendMode.MULTIPLY, null, false)
+            satBmp.recycle()
+        }
+        if (style.innerShadowEnabled || style.innerGlowEnabled || style.bevelEmbossDeclared || style.strokeEnabled) {
             val base = Bitmap.createBitmap(accum, w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(base)
-            val sw = (style.strokeWidthPx * scale * 2f).coerceAtLeast(1.5f)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(
-                    (style.strokeOpacity * 255).toInt().coerceIn(0, 255),
-                    Color.red(style.strokeColor),
-                    Color.green(style.strokeColor),
-                    Color.blue(style.strokeColor)
-                )
-                this.style = Paint.Style.STROKE
-                strokeWidth = sw
+
+            if (style.innerShadowEnabled) {
+                val rad = style.innerShadowAngleDeg * PI / 180.0
+                val dist = style.innerShadowDistancePx * scale
+                val dx = (cos(rad) * dist).toFloat()
+                val dy = (sin(rad) * dist).toFloat()
+                val blur = (style.innerShadowBlurPx * scale).coerceAtLeast(1.5f)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(
+                        (style.innerShadowOpacity * 255).toInt().coerceIn(0, 255),
+                        Color.red(style.innerShadowColor),
+                        Color.green(style.innerShadowColor),
+                        Color.blue(style.innerShadowColor)
+                    )
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = max(6f, blur * 1.15f)
+                    maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.INNER)
+                }
+                canvas.drawRect(dx, dy, w + dx, h + dy, p)
             }
-            val half = sw * 0.5f
-            canvas.drawRect(half, half, w - half, h - half, p)
+
+            if (style.innerGlowEnabled) {
+                val blur = (style.innerGlowBlurPx * scale).coerceAtLeast(2f)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(
+                        (style.innerGlowOpacity * 255).toInt().coerceIn(0, 255),
+                        Color.red(style.innerGlowColor),
+                        Color.green(style.innerGlowColor),
+                        Color.blue(style.innerGlowColor)
+                    )
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = max(6f, blur * 1.1f)
+                    maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.INNER)
+                }
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+
+            if (style.bevelEmbossDeclared) {
+                val size = (style.bevelSizePx * scale).coerceAtLeast(2f)
+                val hiAlpha = (style.bevelHighlightOpacity * style.bevelDepth * 210f).toInt().coerceIn(0, 255)
+                val shAlpha = (style.bevelShadowOpacity * style.bevelDepth * 210f).toInt().coerceIn(0, 255)
+                val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(hiAlpha, 255, 255, 255)
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = size
+                    maskFilter = BlurMaskFilter(size * 0.6f, BlurMaskFilter.Blur.NORMAL)
+                }
+                val shPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(shAlpha, 0, 0, 0)
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = size
+                    maskFilter = BlurMaskFilter(size * 0.6f, BlurMaskFilter.Blur.NORMAL)
+                }
+                canvas.drawLine(0f, size * 0.5f, w.toFloat(), size * 0.5f, hiPaint)
+                canvas.drawLine(size * 0.5f, 0f, size * 0.5f, h.toFloat(), hiPaint)
+                canvas.drawLine(0f, h - size * 0.5f, w.toFloat(), h - size * 0.5f, shPaint)
+                canvas.drawLine(w - size * 0.5f, 0f, w - size * 0.5f, h.toFloat(), shPaint)
+            }
+
+            if (style.strokeEnabled) {
+                val sw = (style.strokeWidthPx * scale * 2f).coerceAtLeast(1.5f)
+                val inset = when (style.strokePosition) {
+                    com.example.engine.model.StrokePosition.OUTSIDE -> sw * 0.25f
+                    com.example.engine.model.StrokePosition.CENTER -> sw * 0.5f
+                    com.example.engine.model.StrokePosition.INSIDE -> sw * 0.85f
+                }
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(
+                        (style.strokeOpacity * 255).toInt().coerceIn(0, 255),
+                        Color.red(style.strokeColor),
+                        Color.green(style.strokeColor),
+                        Color.blue(style.strokeColor)
+                    )
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = sw
+                }
+                canvas.drawRect(inset, inset, w - inset, h - inset, p)
+            }
             base.getPixels(accum, 0, w, 0, 0, w, h)
             base.recycle()
         }

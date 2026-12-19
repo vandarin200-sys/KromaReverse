@@ -239,6 +239,11 @@ object AdobeDescriptorParser {
                 reader.skip(len)
                 DescriptorValue.RawVal("alis", len)
             }
+            "type", "GlbC", "Clss" -> {
+                reader.readUnicodeString()
+                DescriptorValue.TextVal(reader.readIdString())
+            }
+            "Unts" -> DescriptorValue.EnumVal("Unts", reader.readFourCC())
             "Pth " -> {
                 val len = reader.readInt().coerceIn(0, reader.remaining())
                 reader.skip(len)

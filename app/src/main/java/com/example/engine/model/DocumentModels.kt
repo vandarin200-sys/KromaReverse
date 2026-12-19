@@ -77,45 +77,120 @@ data class AdjustmentParams(
     }
 }
 
+enum class StrokePosition(val id: String, val label: String) {
+    OUTSIDE("OutF", "Outside"),
+    INSIDE("InsF", "Inside"),
+    CENTER("CtrF", "Center");
+
+    companion object {
+        fun fromAdobeId(raw: String): StrokePosition = when (raw) {
+            "InsF" -> INSIDE
+            "CtrF" -> CENTER
+            else -> OUTSIDE
+        }
+    }
+}
+
 data class LayerStyleSpec(
     val dropShadowEnabled: Boolean = false,
     val dropShadowColor: Int = 0xFF000000.toInt(),
     val dropShadowOpacity: Float = 0.55f,
+    val dropShadowBlend: BlendMode = BlendMode.MULTIPLY,
     val dropShadowAngleDeg: Float = 135f,
     val dropShadowDistancePx: Float = 12f,
+    val dropShadowSpread: Float = 0f,
     val dropShadowBlurPx: Float = 18f,
 
     val innerShadowEnabled: Boolean = false,
+    val innerShadowColor: Int = 0xFF000000.toInt(),
     val innerShadowOpacity: Float = 0.35f,
+    val innerShadowBlend: BlendMode = BlendMode.MULTIPLY,
+    val innerShadowAngleDeg: Float = 135f,
+    val innerShadowDistancePx: Float = 6f,
     val innerShadowBlurPx: Float = 10f,
 
     val outerGlowEnabled: Boolean = false,
     val outerGlowColor: Int = 0xFFD99B26.toInt(),
     val outerGlowOpacity: Float = 0.45f,
+    val outerGlowBlend: BlendMode = BlendMode.SCREEN,
+    val outerGlowSpread: Float = 0f,
     val outerGlowBlurPx: Float = 20f,
+
+    val innerGlowEnabled: Boolean = false,
+    val innerGlowColor: Int = 0xFFFFFFFF.toInt(),
+    val innerGlowOpacity: Float = 0.35f,
+    val innerGlowBlend: BlendMode = BlendMode.SCREEN,
+    val innerGlowBlurPx: Float = 12f,
 
     val colorOverlayEnabled: Boolean = false,
     val colorOverlayColor: Int = 0xFFD99B26.toInt(),
     val colorOverlayOpacity: Float = 0.22f,
     val colorOverlayBlend: BlendMode = BlendMode.COLOR,
 
+    val gradientOverlayEnabled: Boolean = false,
+    val gradientOverlayColors: IntArray = intArrayOf(0xFF000000.toInt(), 0xFFD99B26.toInt()),
+    val gradientOverlayOpacity: Float = 0.45f,
+    val gradientOverlayAngleDeg: Float = 90f,
+    val gradientOverlayBlend: BlendMode = BlendMode.OVERLAY,
+
+    val satinEnabled: Boolean = false,
+    val satinColor: Int = 0xFF000000.toInt(),
+    val satinOpacity: Float = 0.35f,
+    val satinAngleDeg: Float = 19f,
+    val satinDistancePx: Float = 11f,
+    val satinBlurPx: Float = 14f,
+
     val strokeEnabled: Boolean = false,
     val strokeColor: Int = 0xFFE8E8E6.toInt(),
     val strokeWidthPx: Float = 3f,
     val strokeOpacity: Float = 0.85f,
+    val strokePosition: StrokePosition = StrokePosition.OUTSIDE,
+    val strokeBlend: BlendMode = BlendMode.NORMAL,
 
-    val bevelEmbossDeclared: Boolean = false // Honest FALLBACK: declared in .asl, not rendered 1:1
+    val bevelEmbossDeclared: Boolean = false,
+    val bevelDepth: Float = 0.5f,
+    val bevelSizePx: Float = 6f,
+    val bevelAngleDeg: Float = 120f,
+    val bevelHighlightOpacity: Float = 0.65f,
+    val bevelShadowOpacity: Float = 0.55f,
+
+    val globalLightAngleDeg: Float = 120f
 ) {
     fun hasAnyActive(): Boolean =
-        dropShadowEnabled || innerShadowEnabled || outerGlowEnabled ||
-            colorOverlayEnabled || strokeEnabled || bevelEmbossDeclared
+        dropShadowEnabled || innerShadowEnabled || outerGlowEnabled || innerGlowEnabled ||
+            colorOverlayEnabled || gradientOverlayEnabled || satinEnabled ||
+            strokeEnabled || bevelEmbossDeclared
+
+    fun activeCount(): Int = listOf(
+        dropShadowEnabled, innerShadowEnabled, outerGlowEnabled, innerGlowEnabled,
+        colorOverlayEnabled, gradientOverlayEnabled, satinEnabled, strokeEnabled, bevelEmbossDeclared
+    ).count { it }
 
     fun activeTier(): CompatibilityTier = when {
-        bevelEmbossDeclared -> CompatibilityTier.FALLBACK
-        innerShadowEnabled || outerGlowEnabled -> CompatibilityTier.EMULATED
+        bevelEmbossDeclared || satinEnabled -> CompatibilityTier.EMULATED
+        innerShadowEnabled || innerGlowEnabled || outerGlowEnabled || gradientOverlayEnabled -> CompatibilityTier.EMULATED
         else -> CompatibilityTier.NATIVE_GPU
     }
+
+    fun summaryLabels(): List<String> = buildList {
+        if (dropShadowEnabled) add("Drop Shadow")
+        if (innerShadowEnabled) add("Inner Shadow")
+        if (outerGlowEnabled) add("Outer Glow")
+        if (innerGlowEnabled) add("Inner Glow")
+        if (colorOverlayEnabled) add("Color Overlay")
+        if (gradientOverlayEnabled) add("Gradient")
+        if (satinEnabled) add("Satin")
+        if (strokeEnabled) add("Stroke ${strokeWidthPx.toInt()}px")
+        if (bevelEmbossDeclared) add("Bevel")
+    }
 }
+
+data class ImportedLayerStyle(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val sourceFile: String,
+    val spec: LayerStyleSpec
+)
 
 data class LayerMask(
     val enabled: Boolean = true,
@@ -134,6 +209,7 @@ data class LayerNode(
     val fill: Float = 1f,
     val blendMode: BlendMode = BlendMode.NORMAL,
     val clippedToBelow: Boolean = false,
+    val alphaLock: Boolean = false,
     val offsetX: Int = 0,
     val offsetY: Int = 0,
     val solidColor: Int = 0xFF1C1E22.toInt(),
@@ -252,15 +328,30 @@ enum class ActionStepStatus(val badge: String) {
 sealed interface ActionOp {
     data class AddExposure(val ev: Float) : ActionOp
     data class AddContrast(val delta: Float) : ActionOp
+    data class AddHighlightsShadows(val highlights: Float, val shadows: Float) : ActionOp
     data class SetSaturation(val sat: Float) : ActionOp
-    data class SetTemperature(val temp: Float) : ActionOp
+    data class SetVibrance(val vibrance: Float) : ActionOp
+    data class SetTemperature(val temp: Float, val tint: Float = 0f) : ActionOp
     data class ApplySCurve(val strength: Float) : ActionOp
+    data class ApplyCurves(
+        val rgb: List<CurvePoint>? = null,
+        val red: List<CurvePoint>? = null,
+        val green: List<CurvePoint>? = null,
+        val blue: List<CurvePoint>? = null
+    ) : ActionOp
     data class AddGrain(val amount: Float) : ActionOp
     data class AddVignette(val amount: Float) : ActionOp
     data class ApplyLut(val lutId: String, val intensity: Float) : ActionOp
     data class ApplyBlackAndWhite(val enabled: Boolean = true) : ActionOp
+    data class SetInvert(val enabled: Boolean = true) : ActionOp
     data class ApplyLayerStyle(val styleName: String, val spec: LayerStyleSpec) : ActionOp
     data class SetTopBlendMode(val mode: BlendMode, val opacity: Float) : ActionOp
+    data class SetLayerOpacity(val opacity: Float) : ActionOp
+    data class AddSolidColorLayer(val color: Int, val opacity: Float = 0.35f, val mode: BlendMode = BlendMode.NORMAL) : ActionOp
+    data class AddBlankLayer(val name: String = "ATN Layer") : ActionOp
+    data class DuplicateLayer(val suffix: String = "Copy") : ActionOp
+    data class FlipLayer(val horizontal: Boolean) : ActionOp
+    data object MergeDown : ActionOp
     data class UnsupportedAdobeStep(val eventId: String, val reason: String) : ActionOp
 }
 
@@ -308,12 +399,27 @@ data class PixelDiffMetrics(
 )
 
 enum class CanvasTool(val label: String) {
-    PAN("Move"),
-    BRUSH("Mask"),
+    PAN("Transformasi"),
+    MAGIC_SELECT("Tongkat"),
+    LASSO("Laso"),
+    FX_FILTER("Filter"),
+    BRUSH("Kuas"),
+    ERASER("Hapus"),
     REMOVE("Remove"),
     CLONE("Clone"),
-    LOUPE("Sample"),
-    LASSO("Lasso")
+    SMUDGE("Noda"),
+    FILL("Ember Cat"),
+    VECTOR("Vektor"),
+    TEXT("Teks"),
+    LOUPE("Pipet"),
+    ACTIONS("Actions")
+}
+
+enum class ActiveInspector {
+    NONE,
+    ADJUST,
+    STYLE,
+    ACTION
 }
 
 enum class DrawerTab(val label: String) {
@@ -322,6 +428,13 @@ enum class DrawerTab(val label: String) {
     STYLES("Effects"),
     ACTIONS("Actions"),
     LAYERS("Layers")
+}
+
+enum class CanvasBackdropMode(val label: String) {
+    WHITE("Putih"),
+    LIGHT_CHECK("Cek Terang"),
+    DARK_CHECK("Cek Gelap"),
+    TRANSPARENT("Transparan")
 }
 
 data class LoupeState(
