@@ -84,40 +84,18 @@ object ProjectRepository {
     }
 
     fun seedIfNeeded(context: Context): List<ProjectRecord> {
-        val existing = loadProjects(context)
-        if (existing.isNotEmpty()) return existing
-
         val dir = projectDir(context)
-        val now = System.currentTimeMillis()
-        val seeded = listOf(
-            seedSample(context, dir, "sample_portrait", "Atelier Portrait", SamplePlate.PORTRAIT, now - 120_000L),
-            seedSample(context, dir, "sample_arch", "Twilight Architecture", SamplePlate.ARCHITECTURE, now - 3_600_000L)
-        )
-        writeIndex(context, seeded)
-        return seeded
-    }
-
-    private fun seedSample(
-        context: Context,
-        dir: File,
-        id: String,
-        name: String,
-        plate: SamplePlate,
-        timestamp: Long
-    ): ProjectRecord {
-        val doc = StudioPresets.loadSampleDocument(context, plate)
-        val thumbFile = File(dir, "${id}_thumb.jpg")
-        doc.referenceComposite?.let { saveThumbnail(it, thumbFile) }
-        return ProjectRecord(
-            id = id,
-            name = name,
-            width = doc.width,
-            height = doc.height,
-            layerCount = doc.layers.size,
-            updatedAtMs = timestamp,
-            thumbnailPath = thumbFile.absolutePath.takeIf { thumbFile.exists() },
-            samplePlate = plate.name
-        )
+        val existing = loadProjects(context)
+        val sampleIds = setOf("sample_portrait", "sample_arch")
+        val cleaned = existing.filterNot { it.id in sampleIds || it.samplePlate != null }
+        if (cleaned.size != existing.size) {
+            existing.filter { it.id in sampleIds || it.samplePlate != null }.forEach { rec ->
+                File(dir, "${rec.id}_thumb.jpg").delete()
+                File(dir, "${rec.id}_image.png").delete()
+            }
+            writeIndex(context, cleaned)
+        }
+        return cleaned
     }
 
     fun saveSnapshot(

@@ -24,8 +24,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -116,7 +114,7 @@ fun DrawerGripHandle(
 
 /**
  * Single ultra-compact 54dp Bottom Tool Bar inspired by ibisPaint:
- * [Tool Switcher] | [Active Tool Badge] | [Size Ring] | [Color Swatch] | [Collapse] | [Layers (N)] | [Back ←]
+ * [Tool Switcher] | [Active Tool Badge] | [Size Ring] | [Color Swatch] | [Layers] | [Back ←]
  *
  * Strictly zero permanent stacked rows; at most 1 lightweight contextual strip appears above the bar
  * when the user adjusts Size, Color, or an active contextual tool (e.g., Remove / Clone / Lasso).
@@ -128,16 +126,22 @@ fun BottomToolBar(
     activeInspector: ActiveInspector,
     drawerExpanded: Boolean,
     toolPopoverOpen: Boolean,
+    colorPickerOpen: Boolean = false,
     layerCount: Int,
     brushSizePx: Float,
+    brushOpacity: Float = 1f,
     brushColor: Int,
+    brushMaskMode: Boolean = false,
     removePointCount: Int,
     cloneSourceLocked: Boolean,
     maskRevealMode: Boolean,
     selectionTolerance: Int,
     onToggleToolPopover: () -> Unit,
+    onToggleColorPicker: () -> Unit = {},
     onBrushSizeChange: (Float) -> Unit,
+    onBrushOpacityChange: (Float) -> Unit = {},
     onBrushColorChange: (Int) -> Unit,
+    onToggleBrushMaskMode: () -> Unit = {},
     onUndoRemoveStroke: () -> Unit,
     onApplyRemove: () -> Unit,
     onClearRemove: () -> Unit,
@@ -154,7 +158,6 @@ fun BottomToolBar(
     val haptic = LocalHapticFeedback.current
     var backMenuOpen by remember { mutableStateOf(false) }
     var showSizeStrip by remember { mutableStateOf(false) }
-    var showColorStrip by remember { mutableStateOf(false) }
 
     val layersActive = drawerExpanded && activeTab == DrawerTab.LAYERS && activeInspector == ActiveInspector.NONE
 
@@ -166,7 +169,7 @@ fun BottomToolBar(
     ) {
         // At most ONE contextual row above the 54dp BottomToolBar (never stacked!)
         when {
-            showSizeStrip && !toolPopoverOpen -> {
+            showSizeStrip && !toolPopoverOpen && !colorPickerOpen -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -201,39 +204,7 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            showColorStrip && !toolPopoverOpen -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .background(StudioSheet)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    QuickDarkroomSwatches.forEach { argb ->
-                        val selected = argb == brushColor
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(argb))
-                                .border(
-                                    width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) AccentCoral else StudioDivider,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onBrushColorChange(argb)
-                                    showColorStrip = false
-                                }
-                        )
-                    }
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-            !toolPopoverOpen && !drawerExpanded && activeTool == CanvasTool.REMOVE -> {
+            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.REMOVE -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -256,7 +227,7 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !drawerExpanded && activeTool == CanvasTool.CLONE -> {
+            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.CLONE -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -277,7 +248,7 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !drawerExpanded && (activeTool == CanvasTool.LASSO || activeTool == CanvasTool.MAGIC_SELECT) -> {
+            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && (activeTool == CanvasTool.LASSO || activeTool == CanvasTool.MAGIC_SELECT) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -294,30 +265,67 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !drawerExpanded && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER) -> {
+            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(42.dp)
                         .background(StudioSheet)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (activeTool == CanvasTool.ERASER) "Mode Hapus Mask" else "Mode Kuas Mask",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
                     if (activeTool == CanvasTool.BRUSH) {
+                        StudioPillButton(
+                            if (brushMaskMode) "Mask" else "Kuas",
+                            !brushMaskMode,
+                            onToggleBrushMaskMode,
+                            "subbar_brush_target_mode"
+                        )
+                    } else {
+                        Text(
+                            text = if (activeTool == CanvasTool.ERASER) "Hapus" else "Noda",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary
+                        )
+                    }
+                    if (activeTool == CanvasTool.BRUSH && brushMaskMode) {
                         StudioPillButton(if (maskRevealMode) "Reveal" else "Hide", maskRevealMode, onToggleMaskMode, "subbar_mask_mode")
                     }
+                    Slider(
+                        value = brushOpacity,
+                        onValueChange = onBrushOpacityChange,
+                        valueRange = 0.05f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = AccentIvory,
+                            activeTrackColor = AccentIvory,
+                            inactiveTrackColor = StudioDivider
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
                     Text(
-                        text = String.format(Locale.US, "%.1f", brushSizePx),
+                        text = "${(brushOpacity * 100).toInt()}%",
                         style = NumericReadoutStyle.copy(fontSize = 11.sp),
                         color = InkPrimary,
-                        modifier = Modifier.clickable { showSizeStrip = true }
+                        modifier = Modifier.width(34.dp)
+                    )
+                }
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+            }
+            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.TEXT -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .background(StudioSheet)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Ketuk kanvas sekali untuk memasukkan teks",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InkSecondary
                     )
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
@@ -342,7 +350,6 @@ fun BottomToolBar(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showSizeStrip = false
-                    showColorStrip = false
                     onToggleToolPopover()
                 },
                 testTag = "bottom_tool_switcher",
@@ -361,7 +368,6 @@ fun BottomToolBar(
                 selected = false,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showColorStrip = false
                     showSizeStrip = !showSizeStrip
                 },
                 testTag = "bottom_active_tool",
@@ -382,7 +388,6 @@ fun BottomToolBar(
                     .height(48.dp)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showColorStrip = false
                         showSizeStrip = !showSizeStrip
                     }
                     .testTag("bottom_size_ring"),
@@ -409,7 +414,7 @@ fun BottomToolBar(
                 }
             }
 
-            // 4. Color Swatch Square
+            // 4. Color Swatch Square (opens full "Warna" panel)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -417,7 +422,7 @@ fun BottomToolBar(
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showSizeStrip = false
-                        showColorStrip = !showColorStrip
+                        onToggleColorPicker()
                     }
                     .testTag("bottom_color_swatch"),
                 contentAlignment = Alignment.Center
@@ -428,71 +433,30 @@ fun BottomToolBar(
                         .clip(RoundedCornerShape(5.dp))
                         .background(Color(brushColor))
                         .border(
-                            width = if (showColorStrip) 1.5.dp else 1.dp,
-                            color = if (showColorStrip) AccentCoral else AccentIvory,
+                            width = if (colorPickerOpen) 1.5.dp else 1.dp,
+                            color = if (colorPickerOpen) AccentCoral else AccentIvory,
                             shape = RoundedCornerShape(5.dp)
                         )
                 )
             }
 
-            // 5. Hide / Collapse Panel
+            // 5. Layers Icon (clean, no numeric count badge)
             BarIconSlot(
-                selected = false,
+                selected = layersActive,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showSizeStrip = false
-                    showColorStrip = false
-                    onToggleCollapsePanel()
+                    onOpenLayers()
                 },
-                testTag = "bottom_collapse_panel",
+                testTag = "tab_layers",
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = if (drawerExpanded || toolPopoverOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Sembunyikan panel",
-                    tint = InkSecondary,
+                    imageVector = if (layersActive) Icons.Rounded.Layers else Icons.Outlined.Layers,
+                    contentDescription = "Lapisan",
+                    tint = if (layersActive) AccentCoral else AccentIvory,
                     modifier = Modifier.size(22.dp)
                 )
-            }
-
-            // 6. Layers Icon + Layer Count Badge
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showSizeStrip = false
-                        showColorStrip = false
-                        onOpenLayers()
-                    }
-                    .testTag("tab_layers"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (layersActive) Icons.Rounded.Layers else Icons.Outlined.Layers,
-                        contentDescription = "Lapisan",
-                        tint = if (layersActive) AccentCoral else AccentIvory,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    if (layerCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(15.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(if (layersActive) AccentCoral else InkPrimary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = layerCount.coerceAtMost(99).toString(),
-                                style = NumericReadoutStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                                color = StudioBackdrop
-                            )
-                        }
-                    }
-                }
             }
 
             // 7. Back / Save upward dropdown menu

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -56,16 +57,20 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.engine.data.CustomFontRecord
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.DrawerTab
@@ -77,6 +82,7 @@ import com.example.ui.components.AdjustCurvesPanel
 import com.example.ui.components.AssetsVaultPanel
 import com.example.ui.components.BottomToolBar
 import com.example.ui.components.CanvasViewport
+import com.example.ui.components.ColorPickerPanel
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
 import com.example.ui.components.ImagePlacementOverlay
@@ -85,6 +91,8 @@ import com.example.ui.components.LayersAtelierPanel
 import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.StylesPanel
+import com.example.ui.components.TextCanvasOverlay
+import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.ToolGridPopover
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
@@ -163,6 +171,13 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.importDocumentUri(context, uri, openAsNewProject = false)
     }
 
+    // SAF Document Picker for installing custom .ttf / .otf fonts (zero storage permissions)
+    val fontImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.installFontUri(context, uri)
+    }
+
     val pngExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(ExportFormat.PNG.mimeType)
     ) { uri ->
@@ -217,7 +232,12 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
 
             AppScreen.EDITOR -> {
                 BackHandler {
-                    if (state.toolPopoverOpen) vm.dismissToolPopover() else vm.returnToHome()
+                    when {
+                        state.activeTextEditor != null -> vm.cancelTextEditor()
+                        state.colorPickerOpen -> vm.dismissColorPicker()
+                        state.toolPopoverOpen -> vm.dismissToolPopover()
+                        else -> vm.returnToHome()
+                    }
                 }
                 KromaStudioScreen(
                     state = state,
@@ -230,6 +250,8 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     onImportPhoto = {
                         editorPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
+                    onInstallFont = { fontImporter.launch(arrayOf("*/*")) },
+                    onDeleteFont = { rec -> vm.deleteCustomFont(context, rec) },
                     onExport = { fmt -> launchExportForDoc(state.activeDocId, fmt) },
                     onExportDoc = { docId, fmt -> launchExportForDoc(docId, fmt) },
                     onBackToHome = vm::returnToHome
@@ -248,11 +270,15 @@ private fun KromaStudioScreen(
     onImportNewPhoto: () -> Unit,
     onImportFile: () -> Unit,
     onImportPhoto: () -> Unit,
+    onInstallFont: () -> Unit,
+    onDeleteFont: (CustomFontRecord) -> Unit,
     onExport: (ExportFormat) -> Unit,
     onExportDoc: (String, ExportFormat) -> Unit,
     onBackToHome: () -> Unit
 ) {
     var overflowSheetOpen by remember { mutableStateOf(false) }
+    var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -315,6 +341,10 @@ private fun KromaStudioScreen(
                                     canvasBackdropMode = state.canvasBackdropMode,
                                     canUndo = state.canUndo,
                                     canRedo = state.canRedo,
+                                    brushColor = state.activeBrushColor,
+                                    brushSizePx = state.activeBrushSizePx,
+                                    brushOpacity = state.activeBrushOpacity,
+                                    brushMaskMode = state.brushPaintMaskMode,
                                     removeMaskPoints = state.removeMaskPoints,
                                     removeBrushRadiusNorm = state.removeBrushRadiusNorm,
                                     showRetouchMaskOverlay = state.showRetouchMaskOverlay,
@@ -324,12 +354,32 @@ private fun KromaStudioScreen(
                                     onTwoFingerUndo = { vm.undo() },
                                     onThreeFingerRedo = { vm.redo() },
                                     onZoomChange = vm::updateZoomReadout,
-                                    onPaintMask = vm::paintMaskStroke,
+                                    onViewportTransformChange = { z, p ->
+                                        canvasZoom = z
+                                        canvasPanOffset = p
+                                    },
+                                    onStrokeStart = vm::beginBrushStroke,
+                                    onStrokeMove = vm::continueBrushStroke,
+                                    onStrokeEnd = vm::endBrushStroke,
                                     onPaintRemove = vm::appendRemoveStrokePoint,
                                     onPaintClone = vm::paintCloneStroke,
+                                    onTapText = vm::openTextEditorAt,
                                     onUpdateLoupe = vm::updateLoupe,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                state.activeTextEditor?.let { textEd ->
+                                    val doc = state.document
+                                    if (doc != null) {
+                                        TextCanvasOverlay(
+                                            state = textEd,
+                                            docWidth = doc.width,
+                                            docHeight = doc.height,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            onUpdate = vm::updateTextEditor
+                                        )
+                                    }
+                                }
                                 state.placementState?.let { pl ->
                                     val doc = state.document
                                     if (doc != null) {
@@ -388,6 +438,10 @@ private fun KromaStudioScreen(
                                 canvasBackdropMode = state.canvasBackdropMode,
                                 canUndo = state.canUndo,
                                 canRedo = state.canRedo,
+                                brushColor = state.activeBrushColor,
+                                brushSizePx = state.activeBrushSizePx,
+                                brushOpacity = state.activeBrushOpacity,
+                                brushMaskMode = state.brushPaintMaskMode,
                                 removeMaskPoints = state.removeMaskPoints,
                                 removeBrushRadiusNorm = state.removeBrushRadiusNorm,
                                 showRetouchMaskOverlay = state.showRetouchMaskOverlay,
@@ -397,12 +451,32 @@ private fun KromaStudioScreen(
                                 onTwoFingerUndo = { vm.undo() },
                                 onThreeFingerRedo = { vm.redo() },
                                 onZoomChange = vm::updateZoomReadout,
-                                onPaintMask = vm::paintMaskStroke,
+                                onViewportTransformChange = { z, p ->
+                                    canvasZoom = z
+                                    canvasPanOffset = p
+                                },
+                                onStrokeStart = vm::beginBrushStroke,
+                                onStrokeMove = vm::continueBrushStroke,
+                                onStrokeEnd = vm::endBrushStroke,
                                 onPaintRemove = vm::appendRemoveStrokePoint,
                                 onPaintClone = vm::paintCloneStroke,
+                                onTapText = vm::openTextEditorAt,
                                 onUpdateLoupe = vm::updateLoupe,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            state.activeTextEditor?.let { textEd ->
+                                val doc = state.document
+                                if (doc != null) {
+                                    TextCanvasOverlay(
+                                        state = textEd,
+                                        docWidth = doc.width,
+                                        docHeight = doc.height,
+                                        zoom = canvasZoom,
+                                        panOffset = canvasPanOffset,
+                                        onUpdate = vm::updateTextEditor
+                                    )
+                                }
+                            }
                             state.placementState?.let { pl ->
                                 val doc = state.document
                                 if (doc != null) {
@@ -480,24 +554,74 @@ private fun KromaStudioScreen(
                         )
                     }
                 }
+
+                // Dismiss scrim + compact darkroom "Warna" ColorPickerPanel cleanly above BottomToolBar
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.colorPickerOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = vm::dismissColorPicker
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .padding(horizontal = 6.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {}
+                                )
+                        ) {
+                            ColorPickerPanel(
+                                selectedColor = state.activeBrushColor,
+                                previousColor = state.previousBrushColor,
+                                opacity = state.activeBrushOpacity,
+                                savedPaletteColors = state.savedPaletteColors,
+                                recentColors = state.recentBrushColors,
+                                onColorChange = vm::updateBrushColor,
+                                onOpacityChange = vm::updateBrushOpacity,
+                                onSaveCurrentColor = vm::savePaletteColor,
+                                onDismiss = vm::dismissColorPicker
+                            )
+                        }
+                    }
+                }
             }
 
+            // Always pinned stationary at the bottom — never pushed upward by soft keyboard
             BottomToolBar(
                 activeTool = state.activeTool,
                 activeTab = state.activeTab,
                 activeInspector = state.activeInspector,
                 drawerExpanded = state.drawerExpanded,
                 toolPopoverOpen = state.toolPopoverOpen,
+                colorPickerOpen = state.colorPickerOpen,
                 layerCount = state.document?.layers?.size ?: 0,
                 brushSizePx = state.activeBrushSizePx,
+                brushOpacity = state.activeBrushOpacity,
                 brushColor = state.activeBrushColor,
+                brushMaskMode = state.brushPaintMaskMode,
                 removePointCount = state.removeMaskPoints.size,
                 cloneSourceLocked = state.cloneSourceLocked,
                 maskRevealMode = state.maskPaintReveal,
                 selectionTolerance = state.selectionTolerance,
                 onToggleToolPopover = vm::toggleToolPopover,
+                onToggleColorPicker = vm::toggleColorPicker,
                 onBrushSizeChange = vm::updateBrushSize,
+                onBrushOpacityChange = vm::updateBrushOpacity,
                 onBrushColorChange = vm::updateBrushColor,
+                onToggleBrushMaskMode = vm::toggleBrushMaskMode,
                 onUndoRemoveStroke = vm::undoRemoveStroke,
                 onApplyRemove = vm::applyRemoveStroke,
                 onClearRemove = vm::clearRemoveMask,
@@ -511,6 +635,26 @@ private fun KromaStudioScreen(
                 onOpenLayers = { vm.selectTab(DrawerTab.LAYERS) },
                 onExport = onExport,
                 onBackToHome = onBackToHome
+            )
+        }
+
+        // Floating TextEditorPanel overlay — ONLY this panel glides above the keyboard,
+        // leaving the header, document tabs, canvas frame, and BottomToolBar completely anchored.
+        val activeText = state.activeTextEditor
+        if (activeText != null) {
+            TextEditorPanel(
+                state = activeText,
+                customFonts = state.customFonts,
+                canMoveOrder = activeText.editingLayerId != null,
+                onUpdate = vm::updateTextEditor,
+                onMoveLayerOrder = vm::moveEditingTextLayerOrder,
+                onInstallFont = onInstallFont,
+                onDeleteFont = onDeleteFont,
+                onCancel = vm::cancelTextEditor,
+                onCommit = vm::commitTextEditor,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 560.dp)
             )
         }
     }

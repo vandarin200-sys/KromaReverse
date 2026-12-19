@@ -199,6 +199,73 @@ data class LayerMask(
     val bitmap: Bitmap? = null
 )
 
+enum class TextAlignMode(val label: String) {
+    LEFT("Rata Kiri"),
+    CENTER("Rata Tengah"),
+    RIGHT("Rata Kanan");
+
+    fun next(): TextAlignMode = when (this) {
+        LEFT -> CENTER
+        CENTER -> RIGHT
+        RIGHT -> LEFT
+    }
+}
+
+enum class TextOrientation(val label: String) {
+    HORIZONTAL("Horisontal"),
+    VERTICAL("Vertikal");
+
+    fun toggle(): TextOrientation = when (this) {
+        HORIZONTAL -> VERTICAL
+        VERTICAL -> HORIZONTAL
+    }
+}
+
+enum class TextFontOption(val label: String) {
+    SANS("Sans"),
+    SANS_BOLD("Tebal"),
+    SERIF("Serif"),
+    MONO("Mono"),
+    COMIC("Komik")
+}
+
+enum class TextPanelTab(val label: String) {
+    TEXT("Teks"),
+    SIZE("Ukuran"),
+    STYLE("Gaya"),
+    BACKGROUND("Latar Belakang"),
+    SPACING("Jarak Spasi"),
+    ORDER("Urut")
+}
+
+data class TextBoxState(
+    val editingLayerId: String? = null,
+    val text: String = "",
+    val centerNormX: Float = 0.5f,
+    val centerNormY: Float = 0.42f,
+    val boxWidthNorm: Float = 0.42f,
+    val rotationDeg: Float = 0f,
+    val fontOption: TextFontOption = TextFontOption.SANS_BOLD,
+    val customFontId: String? = null,
+    val customFontName: String? = null,
+    val align: TextAlignMode = TextAlignMode.CENTER,
+    val orientation: TextOrientation = TextOrientation.HORIZONTAL,
+    val fontSizePx: Float = 64f,
+    val textColor: Int = 0xFF111214.toInt(),
+    val strokeWidthPx: Float = 0f,
+    val strokeColor: Int = 0xFFFFFFFF.toInt(),
+    val bgEnabled: Boolean = false,
+    val bgColor: Int = 0xFFFFFFFF.toInt(),
+    val bgAlpha: Float = 0.96f,
+    val bgCornerRadiusPx: Float = 26f,
+    val bgPaddingPx: Float = 24f,
+    val bgBorderWidthPx: Float = 0f,
+    val bgBorderColor: Int = 0xFF111214.toInt(),
+    val letterSpacing: Float = 0f,
+    val lineHeightMul: Float = 1.15f,
+    val activeTab: TextPanelTab = TextPanelTab.TEXT
+)
+
 data class LayerNode(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -219,9 +286,11 @@ data class LayerNode(
     val mask: LayerMask? = null,
     val adjustment: AdjustmentParams? = null,
     val style: LayerStyleSpec = LayerStyleSpec(),
+    val textState: TextBoxState? = null,
     val fallbackNote: String? = null
 ) {
     fun effectiveTier(): CompatibilityTier = when {
+        kind == LayerKind.TYPE_LAYER && textState != null -> CompatibilityTier.NATIVE_GPU
         kind.tier == CompatibilityTier.FALLBACK || fallbackNote != null -> CompatibilityTier.FALLBACK
         blendMode.tier == CompatibilityTier.FALLBACK -> CompatibilityTier.FALLBACK
         style.activeTier() == CompatibilityTier.FALLBACK -> CompatibilityTier.FALLBACK

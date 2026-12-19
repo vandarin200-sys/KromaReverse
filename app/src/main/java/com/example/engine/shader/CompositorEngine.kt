@@ -97,7 +97,7 @@ object CompositorEngine {
                     ) {
                         applyForegroundLayerStyles(accum, w, h, layer.style, scale)
                     }
-                    if (showFallbackWireframe && (layer.kind == LayerKind.SMART_OBJECT || layer.kind == LayerKind.TYPE_LAYER)) {
+                    if (showFallbackWireframe && (layer.kind == LayerKind.SMART_OBJECT || (layer.kind == LayerKind.TYPE_LAYER && layer.textState == null))) {
                         fallbackOverlays.add(layer to RectF(w * 0.08f, h * 0.08f, w * 0.92f, h * 0.92f))
                     }
                 }

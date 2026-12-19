@@ -1,9 +1,11 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,19 +28,26 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +75,7 @@ import com.example.ui.theme.StudioAmbientGlow
 import com.example.ui.theme.StudioBackdrop
 import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
+import com.example.ui.theme.StudioDivider
 import kotlin.math.max
 
 private data class CanvasPreset(val title: String, val subtitle: String, val width: Int, val height: Int)
@@ -88,6 +98,9 @@ fun LandingScreen(
     modifier: Modifier = Modifier
 ) {
     var showNewCanvasDialog by remember { mutableStateOf(false) }
+    var projectPendingDelete by remember { mutableStateOf<ProjectRecord?>(null) }
+    var customWidthText by remember { mutableStateOf("1080") }
+    var customHeightText by remember { mutableStateOf("1080") }
 
     Box(
         modifier = modifier
@@ -106,10 +119,10 @@ fun LandingScreen(
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            columns = GridCells.Fixed(4),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             // Header
@@ -220,8 +233,8 @@ fun LandingScreen(
                         color = InkPrimary
                     )
                     Text(
-                        text = "${projects.size}",
-                        style = NumericReadoutStyle,
+                        text = "${projects.size} · tahan untuk hapus",
+                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
                         color = InkMuted
                     )
                 }
@@ -249,7 +262,7 @@ fun LandingScreen(
                     ProjectCard(
                         project = project,
                         onOpen = { onOpenProject(project) },
-                        onDelete = { onDeleteProject(project.id) }
+                        onRequestDelete = { projectPendingDelete = project }
                     )
                 }
             }
@@ -261,36 +274,154 @@ fun LandingScreen(
     }
 
     if (showNewCanvasDialog) {
+        val parsedW = customWidthText.toIntOrNull()
+        val parsedH = customHeightText.toIntOrNull()
+        val validSize = parsedW != null && parsedH != null && parsedW in 64..4096 && parsedH in 64..4096
+
         AlertDialog(
             onDismissRequest = { showNewCanvasDialog = false },
             containerColor = StudioCardElevated,
             title = {
-                Text("Pilih ukuran kanvas", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                Text("Buat kanvas baru", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Custom width & height input row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = customWidthText,
+                            onValueChange = { next -> customWidthText = next.filter { it.isDigit() }.take(4) },
+                            label = { Text("Lebar (px)", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentIvory,
+                                unfocusedBorderColor = StudioDivider,
+                                focusedTextColor = InkPrimary,
+                                unfocusedTextColor = InkPrimary,
+                                focusedLabelColor = AccentIvory,
+                                unfocusedLabelColor = InkSecondary,
+                                cursorColor = AccentCoral
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_canvas_width_input")
+                        )
+                        IconButton(
+                            onClick = {
+                                val tmp = customWidthText
+                                customWidthText = customHeightText
+                                customHeightText = tmp
+                            },
+                            modifier = Modifier.testTag("swap_canvas_size_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = "Tukar lebar dan tinggi",
+                                tint = InkSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = customHeightText,
+                            onValueChange = { next -> customHeightText = next.filter { it.isDigit() }.take(4) },
+                            label = { Text("Tinggi (px)", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentIvory,
+                                unfocusedBorderColor = StudioDivider,
+                                focusedTextColor = InkPrimary,
+                                unfocusedTextColor = InkPrimary,
+                                focusedLabelColor = AccentIvory,
+                                unfocusedLabelColor = InkSecondary,
+                                cursorColor = AccentCoral
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_canvas_height_input")
+                        )
+                    }
+
+                    if (!validSize) {
+                        Text(
+                            text = "Masukkan ukuran antara 64 – 4096 px",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentCoral
+                        )
+                    }
+
+                    HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+
+                    Text("Preset cepat", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
                     NewCanvasPresets.forEach { preset ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(StudioCard)
                                 .clickable {
+                                    customWidthText = preset.width.toString()
+                                    customHeightText = preset.height.toString()
                                     showNewCanvasDialog = false
                                     onCreateBlank(preset.width, preset.height, "Kanvas ${preset.title}")
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(preset.title, style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
-                            Text(preset.subtitle, style = NumericReadoutStyle, color = InkMuted)
+                            Text(preset.subtitle, style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkMuted)
                         }
                     }
                 }
             },
             confirmButton = {
+                Button(
+                    enabled = validSize,
+                    onClick = {
+                        val w = parsedW ?: return@Button
+                        val h = parsedH ?: return@Button
+                        showNewCanvasDialog = false
+                        onCreateBlank(w, h, "Kanvas ${w}×${h}")
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentIvory,
+                        contentColor = StudioBackdrop
+                    ),
+                    modifier = Modifier.testTag("confirm_create_custom_canvas")
+                ) {
+                    Text("Buat")
+                }
+            },
+            dismissButton = {
                 TextButton(onClick = { showNewCanvasDialog = false }) {
+                    Text("Batal", color = InkSecondary)
+                }
+            }
+        )
+    }
+
+    projectPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { projectPendingDelete = null },
+            containerColor = StudioCardElevated,
+            title = { Text("Hapus project?", style = MaterialTheme.typography.titleMedium, color = InkPrimary) },
+            text = { Text("Project \"${target.name}\" akan dihapus dari daftar.", style = MaterialTheme.typography.bodyMedium, color = InkSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    projectPendingDelete = null
+                    onDeleteProject(target.id)
+                }) {
+                    Text("Hapus", color = AccentCoral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectPendingDelete = null }) {
                     Text("Batal", color = InkSecondary)
                 }
             }
@@ -298,11 +429,12 @@ fun LandingScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectCard(
     project: ProjectRecord,
     onOpen: () -> Unit,
-    onDelete: () -> Unit
+    onRequestDelete: () -> Unit
 ) {
     val thumbBitmap = remember(project.thumbnailPath, project.updatedAtMs) {
         project.thumbnailPath?.let { path ->
@@ -313,16 +445,19 @@ private fun ProjectCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(StudioCard)
-            .clickable(onClick = onOpen)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = onRequestDelete
+            )
             .testTag("project_card_${project.id}")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.85f)
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
                 .background(StudioBackdrop),
             contentAlignment = Alignment.Center
         ) {
@@ -334,39 +469,27 @@ private fun ProjectCard(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Icon(Icons.Rounded.Image, contentDescription = null, tint = InkMuted, modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.Image, contentDescription = null, tint = InkMuted, modifier = Modifier.size(22.dp))
             }
         }
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 6.dp, vertical = 5.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = project.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${project.layerCount} layer · ${formatRelativeTime(project.updatedAtMs)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted,
-                    maxLines = 1
-                )
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Hapus project",
-                    tint = InkMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Text(
+                text = project.name,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${project.layerCount}L",
+                style = NumericReadoutStyle.copy(fontSize = 9.sp),
+                color = InkMuted,
+                maxLines = 1
+            )
         }
     }
 }

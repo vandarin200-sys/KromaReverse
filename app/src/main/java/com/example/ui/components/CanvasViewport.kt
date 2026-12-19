@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -92,8 +95,9 @@ import kotlin.math.roundToInt
 /**
  * Full-bleed calm studio canvas with subtle ambient radial glow, soft rounded photo framing,
  * floating top-left circular Undo/Redo controls, pinch-to-zoom, 2-finger undo / 3-finger redo,
- * before/after split wipe, marching ants lasso, remove brush overlay, clone source reticle,
- * and floating eyedropper loupe.
+ * zero-dropout smooth brush/eraser/smudge painting with live preview path, single-tap text
+ * insertion, before/after split wipe, marching ants lasso, remove brush overlay, clone source
+ * reticle, and floating eyedropper loupe.
  */
 @Composable
 fun CanvasViewport(
@@ -109,6 +113,10 @@ fun CanvasViewport(
     canvasBackdropMode: CanvasBackdropMode = CanvasBackdropMode.DARK_CHECK,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
+    brushColor: Int = AndroidColor.BLACK,
+    brushSizePx: Float = 3.0f,
+    brushOpacity: Float = 1.0f,
+    brushMaskMode: Boolean = false,
     removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
     removeBrushRadiusNorm: Float = 0.048f,
     showRetouchMaskOverlay: Boolean = true,
@@ -118,9 +126,13 @@ fun CanvasViewport(
     onTwoFingerUndo: () -> Unit,
     onThreeFingerRedo: () -> Unit,
     onZoomChange: (Float) -> Unit,
-    onPaintMask: (normX: Float, normY: Float) -> Unit,
+    onViewportTransformChange: (zoom: Float, pan: Offset) -> Unit = { _, _ -> },
+    onStrokeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onStrokeMove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onStrokeEnd: () -> Unit = {},
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onUpdateLoupe: (LoupeState) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -139,38 +151,62 @@ fun CanvasViewport(
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var lassoPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var liveStrokeNorms by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var activeCursorScreen by remember { mutableStateOf<Offset?>(null) }
+
+    // Keep latest values readable inside pointerInput WITHOUT restarting the gesture coroutine mid-stroke!
+    val latestRendered by rememberUpdatedState(renderedBitmap)
+    val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestCompareEnabled by rememberUpdatedState(compareSplitEnabled)
+    val latestCompareFraction by rememberUpdatedState(compareSplitFraction)
+    val latestCloneSettingSource by rememberUpdatedState(cloneSettingSource)
+    val latestLoupe by rememberUpdatedState(loupe)
+    val latestOnCompareSplitChange by rememberUpdatedState(onCompareSplitChange)
+    val latestOnTwoFingerUndo by rememberUpdatedState(onTwoFingerUndo)
+    val latestOnThreeFingerRedo by rememberUpdatedState(onThreeFingerRedo)
+    val latestOnZoomChange by rememberUpdatedState(onZoomChange)
+    val latestOnTransformChange by rememberUpdatedState(onViewportTransformChange)
+    val latestOnStrokeStart by rememberUpdatedState(onStrokeStart)
+    val latestOnStrokeMove by rememberUpdatedState(onStrokeMove)
+    val latestOnStrokeEnd by rememberUpdatedState(onStrokeEnd)
+    val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
+    val latestOnPaintClone by rememberUpdatedState(onPaintClone)
+    val latestOnTapText by rememberUpdatedState(onTapText)
+    val latestOnUpdateLoupe by rememberUpdatedState(onUpdateLoupe)
 
     val docW = renderedBitmap?.width ?: 720
     val docH = renderedBitmap?.height ?: 960
 
-    fun computeDocRect(vp: IntSize): androidx.compose.ui.geometry.Rect {
+    fun computeDocRect(vp: IntSize, w: Int = docW, h: Int = docH): androidx.compose.ui.geometry.Rect {
         if (vp.width == 0 || vp.height == 0) return androidx.compose.ui.geometry.Rect.Zero
         val pad = with(density) { 16.dp.toPx() }
         val availW = (vp.width - pad * 2f).coerceAtLeast(1f)
         val availH = (vp.height - pad * 2f).coerceAtLeast(1f)
-        val fitScale = minOf(availW / docW.toFloat(), availH / docH.toFloat())
-        val drawW = docW * fitScale * zoom
-        val drawH = docH * fitScale * zoom
+        val fitScale = minOf(availW / w.toFloat().coerceAtLeast(1f), availH / h.toFloat().coerceAtLeast(1f))
+        val drawW = w * fitScale * zoom
+        val drawH = h * fitScale * zoom
         val left = (vp.width - drawW) * 0.5f + panOffset.x
         val top = (vp.height - drawH) * 0.5f + panOffset.y
         return androidx.compose.ui.geometry.Rect(left, top, left + drawW, top + drawH)
     }
 
     fun screenToNorm(pos: Offset): Pair<Float, Float>? {
-        val rect = computeDocRect(viewportSize)
+        val bmp = latestRendered
+        val rect = computeDocRect(viewportSize, bmp?.width ?: 720, bmp?.height ?: 960)
         if (rect.width <= 1f || rect.height <= 1f) return null
         return ((pos.x - rect.left) / rect.width) to ((pos.y - rect.top) / rect.height)
     }
 
     fun sampleAtScreen(pos: Offset) {
-        val bmp = renderedBitmap ?: return
+        val bmp = latestRendered ?: return
+        if (bmp.isRecycled) return
         val norm = screenToNorm(pos) ?: return
         if (norm.first !in 0f..1f || norm.second !in 0f..1f) return
         val px = (norm.first * (bmp.width - 1)).roundToInt().coerceIn(0, bmp.width - 1)
         val py = (norm.second * (bmp.height - 1)).roundToInt().coerceIn(0, bmp.height - 1)
         val c = bmp.getPixel(px, py)
         val hex = String.format("#%02X%02X%02X", AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
-        onUpdateLoupe(
+        latestOnUpdateLoupe(
             LoupeState(
                 active = true,
                 screenX = pos.x,
@@ -197,32 +233,42 @@ fun CanvasViewport(
                 )
             }
             .onSizeChanged { viewportSize = it }
-            .pointerInput(activeTool, compareSplitEnabled, renderedBitmap) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downTime = System.currentTimeMillis()
                     var maxPointers = 1
                     var totalMoved = 0f
                     var lastPos = down.position
-                    val isDraggingSplit = compareSplitEnabled &&
-                        abs(down.position.x - size.width * compareSplitFraction) < with(density) { 28.dp.toPx() }
+                    var strokeStarted = false
+                    var strokeCancelledForMultitouch = false
 
-                    if (!isDraggingSplit && activeTool == CanvasTool.LASSO) {
+                    val toolAtDown = latestActiveTool
+                    val compareAtDown = latestCompareEnabled
+                    val isDraggingSplit = compareAtDown &&
+                        abs(down.position.x - size.width * latestCompareFraction) < with(density) { 28.dp.toPx() }
+
+                    if (!isDraggingSplit && toolAtDown == CanvasTool.LASSO) {
                         lassoPoints = listOf(down.position)
-                    } else if (!isDraggingSplit && activeTool == CanvasTool.LOUPE) {
+                    } else if (!isDraggingSplit && toolAtDown == CanvasTool.LOUPE) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         sampleAtScreen(down.position)
-                    } else if (!isDraggingSplit && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE)) {
+                    } else if (!isDraggingSplit && (toolAtDown == CanvasTool.BRUSH || toolAtDown == CanvasTool.ERASER || toolAtDown == CanvasTool.SMUDGE)) {
+                        activeCursorScreen = down.position
                         screenToNorm(down.position)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
+                            if (nx in 0f..1f && ny in 0f..1f) {
+                                strokeStarted = true
+                                liveStrokeNorms = listOf(nx to ny)
+                                latestOnStrokeStart(nx, ny)
+                            }
                         }
-                    } else if (!isDraggingSplit && activeTool == CanvasTool.REMOVE) {
+                    } else if (!isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) onPaintRemove(nx, ny)
+                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
                         }
-                    } else if (!isDraggingSplit && activeTool == CanvasTool.CLONE) {
+                    } else if (!isDraggingSplit && toolAtDown == CanvasTool.CLONE) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) onPaintClone(nx, ny)
+                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
                         }
                     }
 
@@ -232,24 +278,33 @@ fun CanvasViewport(
                         if (activeCount > maxPointers) maxPointers = activeCount
 
                         if (activeCount >= 2) {
+                            // Transition cleanly to 2-finger pan/zoom without leaving stray preview strokes
+                            if (strokeStarted && !strokeCancelledForMultitouch) {
+                                strokeCancelledForMultitouch = true
+                                liveStrokeNorms = emptyList()
+                                activeCursorScreen = null
+                                latestOnStrokeEnd()
+                            }
                             val z = event.calculateZoom()
                             val p = event.calculatePan()
                             val centroid = event.calculateCentroid()
-                            if (abs(z - 1f) > 0.005f || p.getDistance() > 0.5f) {
+                            if (abs(z - 1f) > 0.004f || p.getDistance() > 0.4f) {
                                 val nextZoom = (zoom * z).coerceIn(0.6f, 24f)
                                 val zoomDelta = nextZoom / zoom
-                                zoom = nextZoom
-                                panOffset = Offset(
-                                    x = (panOffset.x * zoomDelta + p.x).coerceIn(-size.width * zoom, size.width * zoom),
-                                    y = (panOffset.y * zoomDelta + p.y).coerceIn(-size.height * zoom, size.height * zoom)
+                                val nextPan = Offset(
+                                    x = (panOffset.x * zoomDelta + p.x).coerceIn(-size.width * nextZoom, size.width * nextZoom),
+                                    y = (panOffset.y * zoomDelta + p.y).coerceIn(-size.height * nextZoom, size.height * nextZoom)
                                 )
+                                zoom = nextZoom
+                                panOffset = nextPan
                                 if (centroid != Offset.Unspecified) {
                                     totalMoved += p.getDistance() + abs(z - 1f) * 60f
                                 }
-                                onZoomChange(nextZoom)
+                                latestOnZoomChange(nextZoom)
+                                latestOnTransformChange(nextZoom, nextPan)
                                 event.changes.forEach { it.consume() }
                             }
-                        } else if (activeCount == 1) {
+                        } else if (activeCount == 1 && !strokeCancelledForMultitouch) {
                             val ch = event.changes.first()
                             val delta = ch.position - lastPos
                             totalMoved += delta.getDistance()
@@ -257,15 +312,17 @@ fun CanvasViewport(
 
                             if (isDraggingSplit) {
                                 ch.consume()
-                                onCompareSplitChange(ch.position.x / size.width.toFloat())
+                                latestOnCompareSplitChange(ch.position.x / size.width.toFloat())
                             } else {
-                                when (activeTool) {
+                                when (toolAtDown) {
                                     CanvasTool.PAN -> {
                                         if (zoom > 1.01f) {
-                                            panOffset = Offset(
+                                            val nextPan = Offset(
                                                 x = (panOffset.x + delta.x).coerceIn(-size.width * zoom * 0.7f, size.width * zoom * 0.7f),
                                                 y = (panOffset.y + delta.y).coerceIn(-size.height * zoom * 0.7f, size.height * zoom * 0.7f)
                                             )
+                                            panOffset = nextPan
+                                            latestOnTransformChange(zoom, nextPan)
                                             ch.consume()
                                         }
                                     }
@@ -273,21 +330,31 @@ fun CanvasViewport(
                                     CanvasTool.ERASER,
                                     CanvasTool.SMUDGE -> {
                                         ch.consume()
+                                        activeCursorScreen = ch.position
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
-                                            if (nx in 0f..1f && ny in 0f..1f) onPaintMask(nx, ny)
+                                            val cx = nx.coerceIn(0f, 1f)
+                                            val cy = ny.coerceIn(0f, 1f)
+                                            if (!strokeStarted) {
+                                                strokeStarted = true
+                                                liveStrokeNorms = listOf(cx to cy)
+                                                latestOnStrokeStart(cx, cy)
+                                            } else {
+                                                liveStrokeNorms = (liveStrokeNorms + (cx to cy)).takeLast(240)
+                                                latestOnStrokeMove(cx, cy)
+                                            }
                                         }
                                     }
                                     CanvasTool.REMOVE -> {
                                         ch.consume()
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
-                                            if (nx in 0f..1f && ny in 0f..1f) onPaintRemove(nx, ny)
+                                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
                                         }
                                     }
                                     CanvasTool.CLONE -> {
                                         ch.consume()
-                                        if (!cloneSettingSource) {
+                                        if (!latestCloneSettingSource) {
                                             screenToNorm(ch.position)?.let { (nx, ny) ->
-                                                if (nx in 0f..1f && ny in 0f..1f) onPaintClone(nx, ny)
+                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
                                             }
                                         }
                                     }
@@ -301,13 +368,26 @@ fun CanvasViewport(
                                         lassoPoints = (lassoPoints + ch.position).takeLast(140)
                                         sampleAtScreen(ch.position)
                                     }
-                                    else -> {
-                                        // Allow smooth single-finger pan when zoomed for non-stroke tools
-                                        if (zoom > 1.01f) {
-                                            panOffset = Offset(
+                                    CanvasTool.TEXT -> {
+                                        // Wait for release so a single tap spawns the live Teks box cleanly
+                                        if (totalMoved > 16f && zoom > 1.01f) {
+                                            val nextPan = Offset(
                                                 x = (panOffset.x + delta.x).coerceIn(-size.width * zoom * 0.7f, size.width * zoom * 0.7f),
                                                 y = (panOffset.y + delta.y).coerceIn(-size.height * zoom * 0.7f, size.height * zoom * 0.7f)
                                             )
+                                            panOffset = nextPan
+                                            latestOnTransformChange(zoom, nextPan)
+                                            ch.consume()
+                                        }
+                                    }
+                                    else -> {
+                                        if (zoom > 1.01f) {
+                                            val nextPan = Offset(
+                                                x = (panOffset.x + delta.x).coerceIn(-size.width * zoom * 0.7f, size.width * zoom * 0.7f),
+                                                y = (panOffset.y + delta.y).coerceIn(-size.height * zoom * 0.7f, size.height * zoom * 0.7f)
+                                            )
+                                            panOffset = nextPan
+                                            latestOnTransformChange(zoom, nextPan)
                                             ch.consume()
                                         }
                                     }
@@ -316,21 +396,36 @@ fun CanvasViewport(
                         }
                     } while (event.changes.any { it.pressed })
 
+                    if (strokeStarted && !strokeCancelledForMultitouch) {
+                        latestOnStrokeEnd()
+                    }
+                    liveStrokeNorms = emptyList()
+                    activeCursorScreen = null
+
                     val elapsed = System.currentTimeMillis() - downTime
-                    if (elapsed < 280L && totalMoved < 28f) {
+                    if (elapsed < 300L && totalMoved < 28f) {
                         when (maxPointers) {
+                            1 -> {
+                                if (toolAtDown == CanvasTool.TEXT) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val norm = screenToNorm(down.position)
+                                    val tx = (norm?.first ?: 0.5f).coerceIn(0.1f, 0.9f)
+                                    val ty = (norm?.second ?: 0.42f).coerceIn(0.1f, 0.9f)
+                                    latestOnTapText(tx, ty)
+                                }
+                            }
                             2 -> {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onTwoFingerUndo()
+                                latestOnTwoFingerUndo()
                             }
                             3 -> {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onThreeFingerRedo()
+                                latestOnThreeFingerRedo()
                             }
                         }
                     }
-                    if (activeTool == CanvasTool.LOUPE || activeTool == CanvasTool.LASSO) {
-                        onUpdateLoupe(loupe.copy(active = false))
+                    if (toolAtDown == CanvasTool.LOUPE || toolAtDown == CanvasTool.LASSO) {
+                        latestOnUpdateLoupe(latestLoupe.copy(active = false))
                     }
                 }
             }
@@ -450,6 +545,48 @@ fun CanvasViewport(
                             center = Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
                         )
                     }
+                }
+
+                // Zero-latency live brush preview path while dragging
+                if (liveStrokeNorms.isNotEmpty() && !brushMaskMode && activeTool == CanvasTool.BRUSH) {
+                    val strokeW = (brushSizePx * (docRect.width / 320f)).coerceIn(2f, 220f)
+                    val previewColor = Color(brushColor).copy(alpha = brushOpacity.coerceIn(0.05f, 1f))
+                    if (liveStrokeNorms.size == 1) {
+                        val (nx, ny) = liveStrokeNorms.first()
+                        drawCircle(
+                            color = previewColor,
+                            radius = strokeW * 0.5f,
+                            center = Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
+                        )
+                    } else {
+                        val p = Path().apply {
+                            val first = liveStrokeNorms.first()
+                            moveTo(docRect.left + first.first * docRect.width, docRect.top + first.second * docRect.height)
+                            for (i in 1 until liveStrokeNorms.size) {
+                                val pt = liveStrokeNorms[i]
+                                lineTo(docRect.left + pt.first * docRect.width, docRect.top + pt.second * docRect.height)
+                            }
+                        }
+                        drawPath(
+                            path = p,
+                            color = previewColor,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
+                }
+            }
+
+            // Live brush / eraser / smudge size ring under active touch
+            activeCursorScreen?.let { cursor ->
+                if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) {
+                    val r = ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
+                    drawCircle(color = Color.Black.copy(alpha = 0.5f), radius = r, center = cursor, style = Stroke(width = 2.4.dp.toPx()))
+                    drawCircle(
+                        color = if (activeTool == CanvasTool.ERASER) AccentCoral else AccentIvory,
+                        radius = r,
+                        center = cursor,
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
                 }
             }
 

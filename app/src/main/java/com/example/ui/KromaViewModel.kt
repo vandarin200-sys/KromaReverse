@@ -11,6 +11,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.data.CustomFontRecord
+import com.example.engine.data.FontRepository
 import com.example.engine.data.ProjectRecord
 import com.example.engine.data.ProjectRepository
 import com.example.engine.data.SamplePlate
@@ -39,6 +41,8 @@ import com.example.engine.model.LoupeState
 import com.example.engine.model.Lut3D
 import com.example.engine.model.PatternPreset
 import com.example.engine.model.PixelDiffMetrics
+import com.example.engine.model.TextBoxState
+import com.example.engine.model.TextPanelTab
 import com.example.engine.parser.AbrParser
 import com.example.engine.parser.AslParser
 import com.example.engine.parser.AtnParser
@@ -49,6 +53,7 @@ import com.example.engine.parser.PsdParser
 import com.example.engine.shader.ActionRunner
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.DiffValidator
+import com.example.engine.shader.TextRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -137,13 +142,22 @@ data class KromaUiState(
     // 3-column "Lapisan" panel state
     val canvasBackdropMode: com.example.engine.model.CanvasBackdropMode = com.example.engine.model.CanvasBackdropMode.DARK_CHECK,
     val selectionLayerSelected: Boolean = false,
-    val activeBrushSizePx: Float = 3.0f,
+    val activeBrushSizePx: Float = 6.0f,
+    val activeBrushOpacity: Float = 1.0f,
     val activeBrushColor: Int = Color.BLACK,
+    val previousBrushColor: Int = Color.BLACK,
+    val recentBrushColors: List<Int> = listOf(Color.BLACK),
+    val savedPaletteColors: List<Int> = emptyList(),
+    val colorPickerOpen: Boolean = false,
+    val brushPaintMaskMode: Boolean = false,
     // Single-row BottomToolBar + 2-column ToolGridPopover & inspector state
     val toolPopoverOpen: Boolean = false,
     val activeInspector: ActiveInspector = ActiveInspector.NONE,
     // Interactive free-transform placement mode after camera/gallery layer import
-    val placementState: PlacementState? = null
+    val placementState: PlacementState? = null,
+    // Interactive live "Teks" tool overlay & bottom panel (ibisPaint single-tap flow)
+    val activeTextEditor: TextBoxState? = null,
+    val customFonts: List<CustomFontRecord> = emptyList()
 )
 
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
@@ -160,6 +174,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val maxWarmTabs = 2
     private var renderJob: Job? = null
     private var hudJob: Job? = null
+    private var lastStrokeNorm: Pair<Float, Float>? = null
+    private var strokeUndoRecorded = false
+    private var smudgeSampleColor: Int = Color.TRANSPARENT
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -285,10 +302,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val projects = withContext(Dispatchers.IO) {
-                ProjectRepository.seedIfNeeded(getApplication())
+            val (projects, fonts) = withContext(Dispatchers.IO) {
+                ProjectRepository.seedIfNeeded(getApplication()) to
+                    FontRepository.loadAndRegister(getApplication())
             }
-            _uiState.update { it.copy(recentProjects = projects) }
+            _uiState.update { it.copy(recentProjects = projects, customFonts = fonts) }
         }
     }
 
@@ -596,6 +614,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (state.activeTab == tab && state.drawerExpanded) {
                 state.copy(
                     toolPopoverOpen = false,
+                    colorPickerOpen = false,
                     drawerExpanded = false,
                     drawerTall = false,
                     activeInspector = ActiveInspector.NONE
@@ -603,6 +622,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 state.copy(
                     toolPopoverOpen = false,
+                    colorPickerOpen = false,
                     activeTab = tab,
                     drawerExpanded = true,
                     activeInspector = inspectorForTab(tab)
@@ -616,6 +636,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val opening = !state.toolPopoverOpen
             state.copy(
                 toolPopoverOpen = opening,
+                colorPickerOpen = if (opening) false else state.colorPickerOpen,
                 // Prevent visual collision with any open inspector/layers drawer
                 drawerExpanded = if (opening) false else state.drawerExpanded,
                 activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
@@ -625,6 +646,37 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissToolPopover() {
         _uiState.update { if (it.toolPopoverOpen) it.copy(toolPopoverOpen = false) else it }
+    }
+
+    fun toggleColorPicker() {
+        _uiState.update { state ->
+            val opening = !state.colorPickerOpen
+            state.copy(
+                colorPickerOpen = opening,
+                previousBrushColor = if (opening) state.activeBrushColor else state.previousBrushColor,
+                toolPopoverOpen = if (opening) false else state.toolPopoverOpen,
+                drawerExpanded = if (opening) false else state.drawerExpanded,
+                activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
+            )
+        }
+    }
+
+    fun dismissColorPicker() {
+        _uiState.update { s ->
+            if (!s.colorPickerOpen) s
+            else s.copy(
+                colorPickerOpen = false,
+                recentBrushColors = (listOf(s.activeBrushColor) + s.recentBrushColors.filterNot { it == s.activeBrushColor }).take(8)
+            )
+        }
+    }
+
+    fun savePaletteColor(color: Int) {
+        _uiState.update { s ->
+            if (color in s.savedPaletteColors) s
+            else s.copy(savedPaletteColors = (s.savedPaletteColors + color).takeLast(15))
+        }
+        showHud("Warna disimpan ke palet")
     }
 
     fun toggleDrawerExpanded() {
@@ -686,9 +738,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         toolPopoverOpen = false,
                         drawerExpanded = false,
                         activeInspector = ActiveInspector.NONE,
+                        activeTextEditor = if (tool == CanvasTool.TEXT) it.activeTextEditor else null,
                         maskPaintReveal = if (tool == CanvasTool.ERASER) false else it.maskPaintReveal,
                         loupe = it.loupe.copy(active = false)
                     )
+                }
+                if (tool == CanvasTool.TEXT) {
+                    showHud("Ketuk kanvas sekali untuk teks")
+                } else if (tool == CanvasTool.BRUSH) {
+                    showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Kuas siap · gambar di kanvas")
                 }
             }
         }
@@ -700,8 +758,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeBrushSizePx = clamped, removeBrushRadiusNorm = normRadius) }
     }
 
+    fun updateBrushOpacity(opacity: Float) {
+        _uiState.update { it.copy(activeBrushOpacity = opacity.coerceIn(0.05f, 1f)) }
+    }
+
+    fun toggleBrushMaskMode() {
+        _uiState.update { it.copy(brushPaintMaskMode = !it.brushPaintMaskMode) }
+        showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Mode: Kuas Warna")
+    }
+
     fun updateBrushColor(color: Int) {
-        _uiState.update { it.copy(activeBrushColor = color) }
+        _uiState.update { s ->
+            s.copy(
+                activeBrushColor = color,
+                recentBrushColors = (listOf(color) + s.recentBrushColors.filterNot { it == color }).take(8)
+            )
+        }
     }
 
     fun undoRemoveStroke() {
@@ -1085,8 +1157,172 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud(if (_uiState.value.maskPaintReveal) "Mask: Reveal (White)" else "Mask: Hide (Black)")
     }
 
-    /** Paints a real soft circular brush dab onto the selected layer's mask bitmap. */
+    /** Starts a real smooth brush/eraser/smudge stroke (or mask stroke when Mask mode is enabled). */
+    fun beginBrushStroke(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        lastStrokeNorm = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
+        strokeUndoRecorded = false
+        if (state.brushPaintMaskMode || state.selectionLayerSelected) {
+            pushHistory(doc)
+            strokeUndoRecorded = true
+            paintMaskSegment(normX, normY, normX, normY)
+            return
+        }
+        // Snapshot undo once per stroke before modifying pixels
+        val targetDoc = ensurePaintableLayer(doc, state.selectedLayerId)
+        pushHistory(doc)
+        strokeUndoRecorded = true
+        if (state.activeTool == CanvasTool.SMUDGE) {
+            val layer = targetDoc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId }
+                ?: targetDoc.layers.lastOrNull { it.kind == LayerKind.RASTER }
+            val bmp = layer?.bitmap?.takeIf { !it.isRecycled }
+            smudgeSampleColor = if (bmp != null) {
+                val px = (normX.coerceIn(0f, 1f) * (bmp.width - 1)).toInt()
+                val py = (normY.coerceIn(0f, 1f) * (bmp.height - 1)).toInt()
+                bmp.getPixel(px, py)
+            } else Color.TRANSPARENT
+        }
+        paintLayerSegment(targetDoc, normX, normY, normX, normY, isFirstDab = true)
+    }
+
+    /** Continues the active stroke smoothly from the previous normalized point. */
+    fun continueBrushStroke(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val prev = lastStrokeNorm ?: (normX to normY)
+        val cx = normX.coerceIn(0f, 1f)
+        val cy = normY.coerceIn(0f, 1f)
+        lastStrokeNorm = cx to cy
+
+        if (state.brushPaintMaskMode || state.selectionLayerSelected) {
+            paintMaskSegment(prev.first, prev.second, cx, cy)
+            return
+        }
+        paintLayerSegment(doc, prev.first, prev.second, cx, cy, isFirstDab = false)
+    }
+
+    /** Finalizes the active stroke and triggers a crisp immediate composite refresh. */
+    fun endBrushStroke() {
+        lastStrokeNorm = null
+        strokeUndoRecorded = false
+        smudgeSampleColor = Color.TRANSPARENT
+        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    private fun ensurePaintableLayer(doc: KromaDocument, selectedId: String?): KromaDocument {
+        val existing = doc.layers.firstOrNull { it.id == selectedId && it.kind == LayerKind.RASTER && !it.locked }
+        if (existing != null) return doc
+        val anyRaster = doc.layers.lastOrNull { it.kind == LayerKind.RASTER && !it.locked }
+        if (anyRaster != null) {
+            _uiState.update { it.copy(selectedLayerId = anyRaster.id) }
+            return doc
+        }
+        val blankBmp = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+        val newLayer = LayerNode(
+            name = "Layer Kuas",
+            kind = LayerKind.RASTER,
+            bitmap = blankBmp,
+            blendMode = BlendMode.NORMAL,
+            opacity = 1f
+        )
+        val nextDoc = doc.copy(layers = doc.layers + newLayer)
+        syncDocInState(nextDoc, markDirty = true) { it.copy(selectedLayerId = newLayer.id) }
+        return nextDoc
+    }
+
+    private fun paintLayerSegment(
+        doc: KromaDocument,
+        x0Norm: Float,
+        y0Norm: Float,
+        x1Norm: Float,
+        y1Norm: Float,
+        isFirstDab: Boolean
+    ) {
+        val state = _uiState.value
+        val targetIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
+            .takeIf { it >= 0 }
+            ?: doc.layers.indexOfLast { it.kind == LayerKind.RASTER }
+        if (targetIdx < 0) return
+        val layer = doc.layers[targetIdx]
+        val existing = layer.bitmap
+        val workBmp = if (existing != null && existing.isMutable && !existing.isRecycled && existing.config == Bitmap.Config.ARGB_8888) {
+            if (isFirstDab) existing.copy(Bitmap.Config.ARGB_8888, true) else existing
+        } else {
+            val fresh = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+            if (existing != null && !existing.isRecycled) {
+                Canvas(fresh).drawBitmap(existing, null, android.graphics.Rect(0, 0, doc.width, doc.height), null)
+            }
+            fresh
+        }
+
+        val brushPreset = state.brushes.firstOrNull { it.id == state.activeBrushId }
+        val hardness = brushPreset?.hardness ?: 0.85f
+        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f)).coerceIn(2f, 260f)
+        val alphaInt = (state.activeBrushOpacity.coerceIn(0.05f, 1f) * 255f).toInt().coerceIn(8, 255)
+        val x0 = x0Norm * workBmp.width
+        val y0 = y0Norm * workBmp.height
+        val x1 = x1Norm * workBmp.width
+        val y1 = y1Norm * workBmp.height
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            this.strokeWidth = strokeWidth
+            style = if (isFirstDab && x0 == x1 && y0 == y1) Paint.Style.FILL else Paint.Style.STROKE
+            when (state.activeTool) {
+                CanvasTool.ERASER -> {
+                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+                    color = Color.TRANSPARENT
+                }
+                CanvasTool.SMUDGE -> {
+                    val c = if (Color.alpha(smudgeSampleColor) > 8) smudgeSampleColor else state.activeBrushColor
+                    color = Color.argb((alphaInt * 0.42f).toInt().coerceIn(10, 140), Color.red(c), Color.green(c), Color.blue(c))
+                    maskFilter = android.graphics.BlurMaskFilter((strokeWidth * 0.45f).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    if (layer.alphaLock) {
+                        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+                    }
+                }
+                else -> {
+                    color = Color.argb(
+                        alphaInt,
+                        Color.red(state.activeBrushColor),
+                        Color.green(state.activeBrushColor),
+                        Color.blue(state.activeBrushColor)
+                    )
+                    if (hardness < 0.85f) {
+                        maskFilter = android.graphics.BlurMaskFilter(
+                            (strokeWidth * 0.35f * (1f - hardness * 0.7f)).coerceAtLeast(1.5f),
+                            android.graphics.BlurMaskFilter.Blur.NORMAL
+                        )
+                    }
+                    if (layer.alphaLock) {
+                        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+                    }
+                }
+            }
+        }
+
+        val canvas = Canvas(workBmp)
+        if (paint.style == Paint.Style.FILL) {
+            canvas.drawCircle(x1, y1, strokeWidth * 0.5f, paint)
+        } else {
+            canvas.drawLine(x0, y0, x1, y1, paint)
+        }
+
+        val updatedLayers = doc.layers.toMutableList()
+        updatedLayers[targetIdx] = layer.copy(bitmap = workBmp)
+        val updatedDoc = doc.copy(layers = updatedLayers)
+        syncDocInState(updatedDoc, markDirty = true)
+        scheduleRender(updatedDoc, immediate = false)
+    }
+
+    /** Paints a soft interpolated stroke onto the selected layer's mask bitmap. */
     fun paintMaskStroke(normX: Float, normY: Float) {
+        paintMaskSegment(normX, normY, normX, normY)
+    }
+
+    private fun paintMaskSegment(x0Norm: Float, y0Norm: Float, x1Norm: Float, y1Norm: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
         val targetId = state.selectedLayerId ?: doc.layers.lastOrNull()?.id ?: return
@@ -1110,23 +1346,123 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             fresh
         }
 
-        val cx = (normX.coerceIn(0f, 1f)) * maskBmp.width
-        val cy = (normY.coerceIn(0f, 1f)) * maskBmp.height
-        val radius = (brush.diameterPx * (maskBmp.width / 540f)).coerceIn(8f, 180f)
+        val strokeW = (state.activeBrushSizePx * (maskBmp.width / 320f)).coerceIn(4f, 220f)
         val shade = if (reveal) 255 else 0
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((brush.opacity * 115f).toInt().coerceIn(18, 180), shade, shade, shade)
+            color = Color.argb((state.activeBrushOpacity * 160f).toInt().coerceIn(20, 220), shade, shade, shade)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = strokeW
             maskFilter = if (brush.hardness < 0.85f) {
-                android.graphics.BlurMaskFilter((radius * (1f - brush.hardness * 0.7f)).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
+                android.graphics.BlurMaskFilter((strokeW * 0.3f * (1f - brush.hardness * 0.7f)).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
             } else null
         }
-        Canvas(maskBmp).drawCircle(cx, cy, radius, paint)
+        val c = Canvas(maskBmp)
+        c.drawLine(x0Norm * maskBmp.width, y0Norm * maskBmp.height, x1Norm * maskBmp.width, y1Norm * maskBmp.height, paint)
 
         val updatedLayers = doc.layers.toMutableList()
         updatedLayers[layerIdx] = layer.copy(mask = (layer.mask ?: LayerMask(enabled = true)).copy(enabled = true, bitmap = maskBmp))
         val updatedDoc = doc.copy(layers = updatedLayers)
         syncDocInState(updatedDoc, markDirty = true)
         scheduleRender(updatedDoc, immediate = false)
+    }
+
+    /** Single-tap Text Tool: opens live editable TextBoxState right at the tapped coordinate. */
+    fun openTextEditorAt(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        // Re-edit existing native text layer if user taps directly over it
+        val hitExisting = doc.layers.lastOrNull { layer ->
+            val ts = layer.textState ?: return@lastOrNull false
+            val halfW = (ts.boxWidthNorm * 0.55f).coerceAtLeast(0.14f)
+            val dx = kotlin.math.abs(normX - ts.centerNormX)
+            val dy = kotlin.math.abs(normY - ts.centerNormY)
+            dx <= halfW && dy <= 0.14f
+        }
+        val initial = hitExisting?.textState?.copy(
+            editingLayerId = hitExisting.id,
+            activeTab = TextPanelTab.TEXT
+        ) ?: TextBoxState(
+            editingLayerId = null,
+            text = "",
+            centerNormX = normX.coerceIn(0.12f, 0.88f),
+            centerNormY = normY.coerceIn(0.12f, 0.88f),
+            textColor = state.activeBrushColor,
+            activeTab = TextPanelTab.TEXT
+        )
+        _uiState.update {
+            it.copy(
+                activeTextEditor = initial,
+                drawerExpanded = false,
+                toolPopoverOpen = false,
+                colorPickerOpen = false,
+                activeInspector = ActiveInspector.NONE
+            )
+        }
+    }
+
+    fun updateTextEditor(transform: (TextBoxState) -> TextBoxState) {
+        _uiState.update { s ->
+            val cur = s.activeTextEditor ?: return@update s
+            s.copy(activeTextEditor = transform(cur))
+        }
+    }
+
+    fun cancelTextEditor() {
+        _uiState.update { it.copy(activeTextEditor = null) }
+    }
+
+    fun moveEditingTextLayerOrder(delta: Int) {
+        val editingId = _uiState.value.activeTextEditor?.editingLayerId ?: return
+        moveLayerOrder(editingId, delta)
+    }
+
+    fun commitTextEditor() {
+        val state = _uiState.value
+        val editor = state.activeTextEditor ?: return
+        val doc = state.document ?: return
+        if (editor.text.isBlank()) {
+            _uiState.update { it.copy(activeTextEditor = null) }
+            showHud("Teks kosong dibatalkan")
+            return
+        }
+        viewModelScope.launch {
+            val rendered = withContext(Dispatchers.Default) {
+                TextRenderer.renderLayerBitmap(doc.width, doc.height, editor)
+            }
+            val cleanName = editor.text.lineSequence().firstOrNull()?.trim()?.take(20).orEmpty().ifBlank { "Teks" }
+            val existingId = editor.editingLayerId
+            if (existingId != null && doc.layers.any { it.id == existingId }) {
+                val updatedState = editor.copy(editingLayerId = existingId)
+                mutateDocument(recordUndo = true, immediate = true) { d ->
+                    d.copy(layers = d.layers.map { l ->
+                        if (l.id == existingId) l.copy(name = cleanName, bitmap = rendered, textState = updatedState) else l
+                    })
+                }
+                _uiState.update { it.copy(activeTextEditor = null, selectedLayerId = existingId) }
+                showHud("Teks diperbarui")
+            } else {
+                val newId = java.util.UUID.randomUUID().toString()
+                val newLayer = LayerNode(
+                    id = newId,
+                    name = cleanName,
+                    kind = LayerKind.TYPE_LAYER,
+                    bitmap = rendered,
+                    textState = editor.copy(editingLayerId = newId),
+                    blendMode = BlendMode.NORMAL,
+                    opacity = 1f
+                )
+                val selectedId = state.selectedLayerId
+                mutateDocument(recordUndo = true, immediate = true) { d ->
+                    val idx = d.layers.indexOfFirst { it.id == selectedId }
+                    val next = d.layers.toMutableList()
+                    if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
+                    d.copy(layers = next)
+                }
+                _uiState.update { it.copy(activeTextEditor = null, selectedLayerId = newId) }
+                showHud("Teks ditambahkan")
+            }
+        }
     }
 
     fun toggleCompareSplit() {
@@ -1575,6 +1911,46 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         hudJob = viewModelScope.launch {
             delay(2200L)
             _uiState.update { it.copy(hudMessage = null) }
+        }
+    }
+
+    fun installFontUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FontRepository.importFontFromUri(context, uri)
+            }
+            result.onSuccess { rec ->
+                _uiState.update { s ->
+                    val nextFonts = listOf(rec) + s.customFonts.filterNot { it.id == rec.id }
+                    val nextEditor = s.activeTextEditor?.copy(
+                        customFontId = rec.id,
+                        customFontName = rec.name
+                    )
+                    s.copy(customFonts = nextFonts, activeTextEditor = nextEditor)
+                }
+                showHud("Fon dipasang: ${rec.name}")
+            }.onFailure { err ->
+                showHud(err.message ?: "Gagal memasang fon")
+            }
+        }
+    }
+
+    fun deleteCustomFont(context: Context, record: CustomFontRecord) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                FontRepository.deleteFont(context, record.id)
+            }
+            _uiState.update { s ->
+                val nextEditor = s.activeTextEditor?.let { ed ->
+                    if (ed.customFontId == record.id) {
+                        ed.copy(customFontId = null, customFontName = null)
+                    } else {
+                        ed
+                    }
+                }
+                s.copy(customFonts = updated, activeTextEditor = nextEditor)
+            }
+            showHud("Fon dihapus: ${record.name}")
         }
     }
 
