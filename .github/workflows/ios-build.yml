@@ -57,7 +57,24 @@ jobs:
           done
           xcrun -sdk iphonesimulator metallib "${AIR_FILES[@]}" -o build/ios/shaders/kroma_ios_sim.metallib
 
+      - name: Check Xcode project presence
+        id: xcode_check
+        run: |
+          if [ -d "${IOS_WORKSPACE}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "flag=-workspace" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_WORKSPACE}" >> "$GITHUB_OUTPUT"
+          elif [ -d "${IOS_PROJECT}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "flag=-project" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_PROJECT}" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Project Xcode belum ditemukan di ${IOS_WORKSPACE} atau ${IOS_PROJECT}. Validasi Metal shader tetap dijalankan; build Simulator dilewati."
+          fi
+
       - name: Cache SwiftPM & DerivedData
+        if: steps.xcode_check.outputs.present == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -68,19 +85,9 @@ jobs:
             ios-spm-${{ runner.os }}-
 
       - name: Build iOS app for Simulator (CODE_SIGNING_ALLOWED=NO)
+        if: steps.xcode_check.outputs.present == 'true'
         run: |
-          if [ -d "${IOS_WORKSPACE}" ]; then
-            CONTAINER_FLAG="-workspace"
-            CONTAINER_PATH="${IOS_WORKSPACE}"
-          elif [ -d "${IOS_PROJECT}" ]; then
-            CONTAINER_FLAG="-project"
-            CONTAINER_PATH="${IOS_PROJECT}"
-          else
-            echo "::error::Project Xcode belum ditemukan di ${IOS_WORKSPACE} atau ${IOS_PROJECT}."
-            exit 1
-          fi
-
-          xcodebuild "${CONTAINER_FLAG}" "${CONTAINER_PATH}" \
+          xcodebuild "${{ steps.xcode_check.outputs.flag }}" "${{ steps.xcode_check.outputs.path }}" \
             -scheme "${IOS_SCHEME}" \
             -configuration Debug \
             -destination "${SIMULATOR_DESTINATION}" \
@@ -123,7 +130,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check iOS signing secrets
+      - name: Check Xcode project & iOS signing secrets
         id: ios_signing
         env:
           HAS_CERT: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 != '' }}
@@ -133,8 +140,22 @@ jobs:
           HAS_EXPORT_PLIST: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 != '' }}
           HAS_TEAM_ID: ${{ secrets.IOS_TEAM_ID != '' }}
         run: |
-          if [ "$HAS_CERT" = "true" ] && [ "$HAS_P12_PW" = "true" ] && [ "$HAS_PROFILE" = "true" ] && \
-             [ "$HAS_KEYCHAIN_PW" = "true" ] && [ "$HAS_EXPORT_PLIST" = "true" ] && [ "$HAS_TEAM_ID" = "true" ]; then
+          HAS_XCODE="false"
+          if [ -d "${IOS_WORKSPACE}" ]; then
+            HAS_XCODE="true"
+            echo "flag=-workspace" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_WORKSPACE}" >> "$GITHUB_OUTPUT"
+          elif [ -d "${IOS_PROJECT}" ]; then
+            HAS_XCODE="true"
+            echo "flag=-project" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_PROJECT}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$HAS_XCODE" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signed IPA dilewati karena project Xcode belum ada di ${IOS_WORKSPACE} atau ${IOS_PROJECT}."
+          elif [ "$HAS_CERT" = "true" ] && [ "$HAS_P12_PW" = "true" ] && [ "$HAS_PROFILE" = "true" ] && \
+               [ "$HAS_KEYCHAIN_PW" = "true" ] && [ "$HAS_EXPORT_PLIST" = "true" ] && [ "$HAS_TEAM_ID" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -180,18 +201,7 @@ jobs:
         env:
           DEVELOPMENT_TEAM: ${{ secrets.IOS_TEAM_ID }}
         run: |
-          if [ -d "${IOS_WORKSPACE}" ]; then
-            CONTAINER_FLAG="-workspace"
-            CONTAINER_PATH="${IOS_WORKSPACE}"
-          elif [ -d "${IOS_PROJECT}" ]; then
-            CONTAINER_FLAG="-project"
-            CONTAINER_PATH="${IOS_PROJECT}"
-          else
-            echo "::error::Project Xcode belum ditemukan di ${IOS_WORKSPACE} atau ${IOS_PROJECT}."
-            exit 1
-          fi
-
-          xcodebuild "${CONTAINER_FLAG}" "${CONTAINER_PATH}" \
+          xcodebuild "${{ steps.ios_signing.outputs.flag }}" "${{ steps.ios_signing.outputs.path }}" \
             -scheme "${IOS_SCHEME}" \
             -configuration Release \
             -destination "${DEVICE_DESTINATION}" \
