@@ -519,27 +519,16 @@ private fun KromaStudioScreen(
         val isExpandedWidth = maxWidth >= 760.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal 42dp top utility micro-header (NO title, NO +, NO Export button)
-            Box(
+            // Dark status-bar band so system icons remain crisp over bright/white comic strips
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(StudioBackdrop)
                     .windowInsetsPadding(WindowInsets.statusBars)
-            ) {
-                StudioMicroHeader(
-                    canUndo = state.canUndo,
-                    canRedo = state.canRedo,
-                    compareActive = state.compareSplitEnabled,
-                    openDocCount = state.openDocuments.size,
-                    onUndo = vm::undo,
-                    onRedo = vm::redo,
-                    onToggleCompare = vm::toggleCompareSplit,
-                    onOpenOverflow = { overflowSheetOpen = true }
-                )
-            }
+            )
 
-            // Photoshop-style horizontal Document Tab Strip directly below micro-header
-            if (state.openDocuments.isNotEmpty()) {
+            // Photoshop-style Document Tab Strip only when 2+ documents are open (keeps single-doc view pure ibisPaint)
+            if (state.openDocuments.size > 1) {
                 DocumentTabStrip(
                     openDocuments = state.openDocuments,
                     activeDocId = state.activeDocId,
@@ -641,6 +630,40 @@ private fun KromaStudioScreen(
                                             onCommit = vm::commitPlacement
                                         )
                                     }
+                                }
+                                if (state.activeTextEditor == null) {
+                                    StudioMicroHeader(
+                                        canUndo = state.canUndo,
+                                        canRedo = state.canRedo,
+                                        compareActive = state.compareSplitEnabled,
+                                        selectionActive = state.selectionState != null ||
+                                            state.activeTool == CanvasTool.RECT_SELECT ||
+                                            state.activeTool == CanvasTool.ELLIPSE_SELECT ||
+                                            state.activeTool == CanvasTool.LASSO ||
+                                            state.activeTool == CanvasTool.MAGIC_SELECT,
+                                        handActive = state.activeTool == CanvasTool.HAND,
+                                        shapeActive = state.activeTool == CanvasTool.SHAPE,
+                                        rulerActive = state.canvasAppearance.showRuler,
+                                        openDocCount = state.openDocuments.size,
+                                        onUndo = vm::undo,
+                                        onRedo = vm::redo,
+                                        onToggleCompare = vm::toggleCompareSplit,
+                                        onToggleSelection = {
+                                            val next = if (state.activeTool == CanvasTool.RECT_SELECT) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
+                                            vm.selectTool(next)
+                                        },
+                                        onToggleHand = {
+                                            val next = if (state.activeTool == CanvasTool.HAND) CanvasTool.BRUSH else CanvasTool.HAND
+                                            vm.selectTool(next)
+                                        },
+                                        onToggleShape = {
+                                            val next = if (state.activeTool == CanvasTool.SHAPE) CanvasTool.BRUSH else CanvasTool.SHAPE
+                                            vm.selectTool(next)
+                                        },
+                                        onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
+                                        onOpenOverflow = { overflowSheetOpen = true },
+                                        modifier = Modifier.align(Alignment.TopCenter)
+                                    )
                                 }
                             }
                             VerticalDivider(color = StudioDivider, thickness = 1.dp)
@@ -759,6 +782,40 @@ private fun KromaStudioScreen(
                                         onCommit = vm::commitPlacement
                                     )
                                 }
+                            }
+                            if (state.activeTextEditor == null) {
+                                StudioMicroHeader(
+                                    canUndo = state.canUndo,
+                                    canRedo = state.canRedo,
+                                    compareActive = state.compareSplitEnabled,
+                                    selectionActive = state.selectionState != null ||
+                                        state.activeTool == CanvasTool.RECT_SELECT ||
+                                        state.activeTool == CanvasTool.ELLIPSE_SELECT ||
+                                        state.activeTool == CanvasTool.LASSO ||
+                                        state.activeTool == CanvasTool.MAGIC_SELECT,
+                                    handActive = state.activeTool == CanvasTool.HAND,
+                                    shapeActive = state.activeTool == CanvasTool.SHAPE,
+                                    rulerActive = state.canvasAppearance.showRuler,
+                                    openDocCount = state.openDocuments.size,
+                                    onUndo = vm::undo,
+                                    onRedo = vm::redo,
+                                    onToggleCompare = vm::toggleCompareSplit,
+                                    onToggleSelection = {
+                                        val next = if (state.activeTool == CanvasTool.RECT_SELECT) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
+                                        vm.selectTool(next)
+                                    },
+                                    onToggleHand = {
+                                        val next = if (state.activeTool == CanvasTool.HAND) CanvasTool.BRUSH else CanvasTool.HAND
+                                        vm.selectTool(next)
+                                    },
+                                    onToggleShape = {
+                                        val next = if (state.activeTool == CanvasTool.SHAPE) CanvasTool.BRUSH else CanvasTool.SHAPE
+                                        vm.selectTool(next)
+                                    },
+                                    onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
+                                    onOpenOverflow = { overflowSheetOpen = true },
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                )
                             }
                         }
 
@@ -945,8 +1002,8 @@ private fun KromaStudioScreen(
                         null -> Alignment.TopCenter
                     }
                     val coachPadding = when (coachStep) {
-                        CoachMarkStep.UNDO_REDO -> Modifier.padding(start = 10.dp, top = 52.dp)
-                        CoachMarkStep.PINCH_ZOOM -> Modifier.padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                        CoachMarkStep.UNDO_REDO -> Modifier.padding(start = 10.dp, top = 60.dp)
+                        CoachMarkStep.PINCH_ZOOM -> Modifier.padding(top = 62.dp, start = 12.dp, end = 12.dp)
                         CoachMarkStep.BRUSH_BAR -> Modifier.padding(bottom = 54.dp, start = 12.dp, end = 12.dp)
                         null -> Modifier
                     }

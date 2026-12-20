@@ -163,6 +163,8 @@ fun CanvasViewport(
     onCommitShape: (isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) -> Unit = { _, _, _ -> },
     onCommitCrop: (leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) -> Unit = { _, _, _, _ -> },
     onUpdateLoupe: (LoupeState) -> Unit,
+    showFloatingUndoRedo: Boolean = false,
+    topOverlayInset: androidx.compose.ui.unit.Dp = 58.dp,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1003,7 +1005,9 @@ fun CanvasViewport(
         // Before / After floating pills
         if (compareSplitEnabled) {
             Row(
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topOverlayInset + 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CanvasPill("Original", InkSecondary)
@@ -1018,7 +1022,7 @@ fun CanvasViewport(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = if (compareSplitEnabled) 46.dp else if (appearance.showRuler) 24.dp else 10.dp)
+                .padding(top = topOverlayInset + if (compareSplitEnabled) 40.dp else if (appearance.showRuler) 22.dp else 6.dp)
         ) {
             val shapeLabel = when (selectionState?.shape) {
                 SelectionShape.RECT -> "Kotak"
@@ -1074,54 +1078,59 @@ fun CanvasViewport(
             }
         }
 
-        // Top-left floating Undo / Redo circular buttons
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = if (appearance.showRuler) 24.dp else 10.dp, top = if (appearance.showRuler) 24.dp else 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        // Top-left floating Undo / Redo circular buttons (disabled by default since ibisPaint header hosts them)
+        if (showFloatingUndoRedo) {
+            Row(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(StudioCardElevated.copy(alpha = 0.8f))
-                    .border(1.dp, StudioDivider, CircleShape)
-                    .clickable(enabled = canUndo) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTwoFingerUndo()
-                    },
-                contentAlignment = Alignment.Center
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = if (appearance.showRuler) 24.dp else 10.dp,
+                        top = topOverlayInset + if (appearance.showRuler) 22.dp else 6.dp
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", tint = if (canUndo) InkPrimary else InkMuted.copy(alpha = 0.35f), modifier = Modifier.size(16.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(StudioCardElevated.copy(alpha = 0.8f))
-                    .border(1.dp, StudioDivider, CircleShape)
-                    .clickable(enabled = canRedo) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onThreeFingerRedo()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (canRedo) InkPrimary else InkMuted.copy(alpha = 0.35f), modifier = Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(StudioBackdrop.copy(alpha = 0.84f))
+                        .border(1.dp, InkPrimary.copy(alpha = 0.28f), CircleShape)
+                        .clickable(enabled = canUndo) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTwoFingerUndo()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", tint = if (canUndo) InkPrimary else InkPrimary.copy(alpha = 0.34f), modifier = Modifier.size(16.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(StudioBackdrop.copy(alpha = 0.84f))
+                        .border(1.dp, InkPrimary.copy(alpha = 0.28f), CircleShape)
+                        .clickable(enabled = canRedo) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onThreeFingerRedo()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (canRedo) InkPrimary else InkPrimary.copy(alpha = 0.34f), modifier = Modifier.size(16.dp))
+                }
             }
         }
 
-        // Top-right real-time Zoom % readout pill (tapping opens Canvas Appearance & Zoom sheet)
+        // Top-right real-time Zoom % readout pill (high-contrast dark frosted pill below floating header)
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = if (appearance.showRuler) 24.dp else 10.dp)
+                .padding(end = 10.dp, top = topOverlayInset + if (appearance.showRuler) 22.dp else 4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(StudioCardElevated.copy(alpha = 0.84f))
-                .border(1.dp, StudioDivider, RoundedCornerShape(50))
+                .background(StudioBackdrop.copy(alpha = 0.84f))
+                .border(1.dp, InkPrimary.copy(alpha = 0.28f), RoundedCornerShape(50))
                 .clickable(onClick = onOpenCanvasSettings)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
                 .testTag("canvas_zoom_pill")
         ) {
             Text(
@@ -1192,7 +1201,8 @@ private fun CanvasPill(text: String, textColor: Color) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(StudioCardElevated.copy(alpha = 0.88f))
+            .background(StudioBackdrop.copy(alpha = 0.84f))
+            .border(1.dp, InkPrimary.copy(alpha = 0.24f), RoundedCornerShape(50))
             .padding(horizontal = 12.dp, vertical = 5.dp)
     ) {
         Text(text = text, style = MaterialTheme.typography.labelMedium, color = textColor)
