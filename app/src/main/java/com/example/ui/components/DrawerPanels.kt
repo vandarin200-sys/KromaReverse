@@ -1034,7 +1034,8 @@ fun StudioPillButton(
     selected: Boolean,
     onClick: () -> Unit,
     tag: String,
-    destructive: Boolean = false
+    destructive: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     val bg = when {
         destructive -> AccentCoralSoft
@@ -1047,7 +1048,7 @@ fun StudioPillButton(
         else -> InkPrimary
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .height(34.dp)
             .clip(RoundedCornerShape(50))

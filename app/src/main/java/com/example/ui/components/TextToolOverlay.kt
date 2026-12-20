@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -27,17 +28,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SpaceBar
-import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
@@ -49,6 +51,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,11 +66,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -80,14 +83,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.data.CustomFontRecord
+import com.example.engine.data.GoogleFontResult
+import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.TextBoxState
-import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextPanelTab
+import com.example.engine.model.TextTransformHandle
+import com.example.engine.model.TextTransformMatrix
 import com.example.engine.shader.TextRenderer
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
@@ -97,12 +105,10 @@ import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.NumericReadoutStyle
 import com.example.ui.theme.StudioBackdrop
 import com.example.ui.theme.StudioCard
-import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -118,19 +124,10 @@ private val TextSwatchPalette = listOf(
     0xFF2A2E36.toInt()
 )
 
-private enum class TextHandleMode {
-    NONE,
-    MOVE,
-    ROTATE,
-    RESIZE_WIDTH
-}
-
 /**
- * On-canvas live Text bounding box matching the ibisPaint reference screenshot:
- * - Dashed red/white box around live wrapped text (horizontal or vertical)
- * - Top circular black Rotate handle (connected by thin vertical stem)
- * - Right circular black Width Resize handle (<->)
- * - Dragging inside the box moves the text freely with center X/Y snap guides
+ * On-canvas live Text transform overlay synced to CanvasViewport's EXACT single-source
+ * CanvasViewportTransform so bounding box, corners, pivot, rotate stem, and glyphs never
+ * drift during zoom (50%/100%/200%+), pan, rotation (45°/90°/any), IME open/close, or resize.
  */
 @Composable
 fun TextCanvasOverlay(
@@ -139,6 +136,7 @@ fun TextCanvasOverlay(
     docHeight: Int,
     zoom: Float,
     panOffset: Offset,
+    viewportTransform: CanvasViewportTransform = CanvasViewportTransform(),
     onUpdate: ((TextBoxState) -> TextBoxState) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -148,17 +146,27 @@ fun TextCanvasOverlay(
     val latestState by rememberUpdatedState(state)
     val latestZoom by rememberUpdatedState(zoom)
     val latestPan by rememberUpdatedState(panOffset)
+    val latestTransform by rememberUpdatedState(viewportTransform)
     val latestOnUpdate by rememberUpdatedState(onUpdate)
 
     var snapX by remember { mutableStateOf(false) }
     var snapY by remember { mutableStateOf(false) }
     var snapAngle by remember { mutableStateOf(false) }
+    var activeHandle by remember { mutableStateOf(TextTransformHandle.NONE) }
 
-    fun computeDocRect(vpW: Float, vpH: Float): Rect {
-        val pad = with(density) { 16.dp.toPx() }
+    fun resolveDocRect(vpW: Float, vpH: Float): Rect {
+        val vt = latestTransform
+        if (vt.isValid && abs(vt.viewportWidthPx - vpW) < 2f && abs(vt.viewportHeightPx - vpH) < 2f) {
+            return Rect(vt.docLeft, vt.docTop, vt.docLeft + vt.docWidthPx, vt.docTop + vt.docHeightPx)
+        }
+        // Identical fallback geometry matching CanvasViewport's 18.dp padding
+        val pad = with(density) { 18.dp.toPx() }
         val availW = (vpW - pad * 2f).coerceAtLeast(1f)
         val availH = (vpH - pad * 2f).coerceAtLeast(1f)
-        val fitScale = minOf(availW / docWidth.toFloat().coerceAtLeast(1f), availH / docHeight.toFloat().coerceAtLeast(1f))
+        val fitScale = minOf(
+            availW / docWidth.toFloat().coerceAtLeast(1f),
+            availH / docHeight.toFloat().coerceAtLeast(1f)
+        )
         val drawW = docWidth * fitScale * latestZoom
         val drawH = docHeight * fitScale * latestZoom
         val left = (vpW - drawW) * 0.5f + latestPan.x
@@ -166,94 +174,74 @@ fun TextCanvasOverlay(
         return Rect(left, top, left + drawW, top + drawH)
     }
 
-    fun snapRotation(deg: Float): Pair<Float, Boolean> {
-        val norm = ((deg + 180f) % 360f + 360f) % 360f - 180f
-        val targets = floatArrayOf(-180f, -135f, -90f, -45f, 0f, 45f, 90f, 135f, 180f)
-        for (t in targets) {
-            if (abs(norm - t) <= 4.5f) return t to true
-        }
-        return norm to false
-    }
-
     Canvas(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(docWidth, docHeight) {
-                val handleHitRadius = with(density) { 28.dp.toPx() }
-                val stemLen = with(density) { 36.dp.toPx() }
+                val handleHitRadius = with(density) { 26.dp.toPx() }
+                val stemLen = with(density) { 38.dp.toPx() }
+                val widthGap = with(density) { 24.dp.toPx() }
+                val boxHitPad = with(density) { 16.dp.toPx() }
+
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val s = latestState
-                    val rect = computeDocRect(size.width.toFloat(), size.height.toFloat())
+                    val rect = resolveDocRect(size.width.toFloat(), size.height.toFloat())
                     if (rect.width <= 1f || rect.height <= 1f) return@awaitEachGesture
 
-                    val cx = rect.left + s.centerNormX * rect.width
-                    val cy = rect.top + s.centerNormY * rect.height
                     val measured = TextRenderer.measure(s, rect.width, fallbackPlaceholder = "Teks")
                     val halfW = measured.widthPx * 0.5f
                     val halfH = measured.heightPx * 0.5f
-                    val rad = s.rotationDeg * PI / 180.0
-                    val cosA = cos(rad).toFloat()
-                    val sinA = sin(rad).toFloat()
+                    val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
 
-                    // Rotate handle at top center + stem
-                    val rotLocalX = 0f
-                    val rotLocalY = -(halfH + stemLen)
-                    val rotScreen = Offset(
-                        cx + rotLocalX * cosA - rotLocalY * sinA,
-                        cy + rotLocalX * sinA + rotLocalY * cosA
+                    val mode = matrix.hitTestHandle(
+                        screenX = down.position.x,
+                        screenY = down.position.y,
+                        unscaledHalfW = halfW,
+                        unscaledHalfH = halfH,
+                        stemLenPx = stemLen,
+                        widthGapPx = widthGap,
+                        handleHitRadiusPx = handleHitRadius,
+                        boxHitPadPx = boxHitPad
                     )
+                    if (mode == TextTransformHandle.NONE) return@awaitEachGesture
 
-                    // Width resize handle at right center
-                    val sizeGap = with(density) { 22.dp.toPx() }
-                    val resLocalX = halfW + sizeGap
-                    val resLocalY = 0f
-                    val resScreen = Offset(
-                        cx + resLocalX * cosA - resLocalY * sinA,
-                        cy + resLocalX * sinA + resLocalY * cosA
-                    )
-
-                    // Local coords of down pointer inside text box
-                    val dx = down.position.x - cx
-                    val dy = down.position.y - cy
-                    val localX = dx * cosA + dy * sinA
-                    val localY = -dx * sinA + dy * cosA
-                    val boxPad = with(density) { 18.dp.toPx() }
-
-                    val mode = when {
-                        (down.position - rotScreen).getDistance() <= handleHitRadius -> TextHandleMode.ROTATE
-                        (down.position - resScreen).getDistance() <= handleHitRadius -> TextHandleMode.RESIZE_WIDTH
-                        abs(localX) <= halfW + boxPad && abs(localY) <= halfH + boxPad -> TextHandleMode.MOVE
-                        else -> TextHandleMode.MOVE
-                    }
-
-                    if (mode == TextHandleMode.ROTATE || mode == TextHandleMode.RESIZE_WIDTH) {
+                    activeHandle = mode
+                    if (mode != TextTransformHandle.MOVE) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
 
-                    val startAngle = Math.toDegrees(atan2((down.position.y - cy).toDouble(), (down.position.x - cx).toDouble())).toFloat()
+                    val pivotX = matrix.centerX
+                    val pivotY = matrix.centerY
+                    val startAngle = TextTransformMatrix.angleDegAroundPivot(down.position.x, down.position.y, pivotX, pivotY)
                     val startRot = s.rotationDeg
+                    val startScaleX = s.scaleX
+                    val startScaleY = s.scaleY
                     val startWidthNorm = s.boxWidthNorm
                     val startCenterX = s.centerNormX
                     val startCenterY = s.centerNormY
                     val startDown = down.position
+                    val lockAspect = s.lockAspectRatio
+                    val startRad = startRot * PI / 180.0
+                    val startCos = cos(startRad).toFloat()
+                    val startSin = sin(startRad).toFloat()
 
                     var lastPos = down.position
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Main)
                         val ch = event.changes.firstOrNull { it.pressed } ?: break
                         val curPos = ch.position
-                        if ((curPos - lastPos).getDistance() < 0.4f) continue
+                        if ((curPos - lastPos).getDistance() < 0.35f) continue
                         lastPos = curPos
                         ch.consume()
 
                         when (mode) {
-                            TextHandleMode.MOVE -> {
+                            TextTransformHandle.MOVE -> {
                                 val delta = curPos - startDown
-                                var nx = (startCenterX + delta.x / rect.width).coerceIn(0.05f, 0.95f)
-                                var ny = (startCenterY + delta.y / rect.height).coerceIn(0.05f, 0.95f)
-                                val hitX = abs(nx - 0.5f) < 0.02f
-                                val hitY = abs(ny - 0.5f) < 0.02f
+                                var nx = (startCenterX + delta.x / rect.width).coerceIn(0.02f, 0.98f)
+                                var ny = (startCenterY + delta.y / rect.height).coerceIn(0.02f, 0.98f)
+                                val hitX = abs(nx - 0.5f) < 0.018f
+                                val hitY = abs(ny - 0.5f) < 0.018f
                                 if (hitX) nx = 0.5f
                                 if (hitY) ny = 0.5f
                                 if ((hitX && !snapX) || (hitY && !snapY)) {
@@ -263,35 +251,60 @@ fun TextCanvasOverlay(
                                 snapY = hitY
                                 latestOnUpdate { it.copy(centerNormX = nx, centerNormY = ny) }
                             }
-                            TextHandleMode.ROTATE -> {
-                                val curAngle = Math.toDegrees(atan2((curPos.y - cy).toDouble(), (curPos.x - cx).toDouble())).toFloat()
+
+                            TextTransformHandle.ROTATE -> {
+                                val curAngle = TextTransformMatrix.angleDegAroundPivot(curPos.x, curPos.y, pivotX, pivotY)
                                 val raw = startRot + (curAngle - startAngle)
-                                val (snapped, didSnap) = snapRotation(raw)
+                                val (snapped, didSnap) = TextTransformMatrix.snapRotation(raw)
                                 if (didSnap && !snapAngle) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 snapAngle = didSnap
                                 latestOnUpdate { it.copy(rotationDeg = snapped) }
                             }
-                            TextHandleMode.RESIZE_WIDTH -> {
+
+                            TextTransformHandle.RESIZE_WIDTH -> {
                                 val dX = curPos.x - startDown.x
                                 val dY = curPos.y - startDown.y
-                                val projected = dX * cosA + dY * sinA
-                                val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.14f, 0.96f)
+                                val projected = (dX * startCos + dY * startSin) / startScaleX.coerceAtLeast(0.2f)
+                                val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.12f, 0.96f)
                                 latestOnUpdate { it.copy(boxWidthNorm = nextW) }
                             }
-                            TextHandleMode.NONE -> Unit
+
+                            TextTransformHandle.CORNER_TL,
+                            TextTransformHandle.CORNER_TR,
+                            TextTransformHandle.CORNER_BR,
+                            TextTransformHandle.CORNER_BL -> {
+                                val (nextSX, nextSY) = TextTransformMatrix.computeCornerResize(
+                                    pivotX = pivotX,
+                                    pivotY = pivotY,
+                                    rotationDeg = startRot,
+                                    startScaleX = startScaleX,
+                                    startScaleY = startScaleY,
+                                    unscaledHalfW = halfW,
+                                    unscaledHalfH = halfH,
+                                    startTouchX = startDown.x,
+                                    startTouchY = startDown.y,
+                                    curTouchX = curPos.x,
+                                    curTouchY = curPos.y,
+                                    lockAspect = lockAspect
+                                )
+                                latestOnUpdate { it.copy(scaleX = nextSX, scaleY = nextSY) }
+                            }
+
+                            TextTransformHandle.NONE -> Unit
                         }
                     } while (event.changes.any { it.pressed })
 
                     snapX = false
                     snapY = false
                     snapAngle = false
+                    activeHandle = TextTransformHandle.NONE
                 }
             }
             .testTag("text_canvas_overlay")
     ) {
-        val rect = computeDocRect(size.width, size.height)
+        val rect = resolveDocRect(size.width, size.height)
         if (rect.width <= 1f || rect.height <= 1f) return@Canvas
 
         val cx = rect.left + state.centerNormX * rect.width
@@ -315,7 +328,7 @@ fun TextCanvasOverlay(
             )
         }
 
-        // Draw live wrapped text via shared TextRenderer
+        // Single authoritative live render via shared TextRenderer (Translate * Rotate * Scale)
         var measuredW = 0f
         var measuredH = 0f
         drawIntoCanvas { canvas ->
@@ -331,119 +344,116 @@ fun TextCanvasOverlay(
             measuredH = m.heightPx
         }
 
-        val halfW = measuredW * 0.5f
-        val halfH = measuredH * 0.5f
-        val stemLen = 36.dp.toPx()
-        val sizeGap = 22.dp.toPx()
-        val handleR = 14.dp.toPx()
+        // Scaled extents in the rotated local frame (keeps handle circles crisp & un-stretched!)
+        val scaledW = measuredW * abs(state.scaleX)
+        val scaledH = measuredH * abs(state.scaleY)
+        val halfW = scaledW * 0.5f
+        val halfH = scaledH * 0.5f
+        val stemLen = 38.dp.toPx()
+        val widthGap = 24.dp.toPx()
+        val handleR = 13.dp.toPx()
+        val cornerR = 6.5.dp.toPx()
 
         withTransform({
             translate(cx, cy)
             rotate(state.rotationDeg)
         }) {
-            // Dashed white base + coral/red dashes matching the ibisPaint screenshot
-            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f)
             drawRect(
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.88f),
                 topLeft = Offset(-halfW, -halfH),
-                size = androidx.compose.ui.geometry.Size(measuredW, measuredH),
-                style = Stroke(width = 1.6.dp.toPx())
+                size = Size(scaledW, scaledH),
+                style = Stroke(width = 1.5.dp.toPx())
             )
             drawRect(
-                color = if (snapAngle) AccentIvory else AccentCoral,
+                color = if (snapAngle || activeHandle != TextTransformHandle.NONE) AccentIvory else AccentCoral,
                 topLeft = Offset(-halfW, -halfH),
-                size = androidx.compose.ui.geometry.Size(measuredW, measuredH),
-                style = Stroke(width = 1.6.dp.toPx(), pathEffect = dashEffect)
+                size = Size(scaledW, scaledH),
+                style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashEffect)
             )
+
+            // Center pivot marker
+            drawCircle(
+                color = AccentCoral.copy(alpha = 0.8f),
+                radius = 2.6.dp.toPx(),
+                center = Offset.Zero
+            )
+
+            // 4 corner resize handles (locked to rotated bounding box corners)
+            val cornerOffsets = listOf(
+                Offset(-halfW, -halfH),
+                Offset(halfW, -halfH),
+                Offset(halfW, halfH),
+                Offset(-halfW, halfH)
+            )
+            cornerOffsets.forEach { corner ->
+                drawCircle(color = StudioBackdrop, radius = cornerR + 1.dp.toPx(), center = corner)
+                drawCircle(color = AccentIvory, radius = cornerR, center = corner)
+                drawCircle(
+                    color = AccentCoral,
+                    radius = cornerR,
+                    center = corner,
+                    style = Stroke(width = 1.3.dp.toPx())
+                )
+            }
 
             // Vertical stem to top Rotate handle
             drawLine(
-                color = InkPrimary.copy(alpha = 0.8f),
+                color = InkPrimary.copy(alpha = 0.85f),
                 start = Offset(0f, -halfH),
                 end = Offset(0f, -(halfH + stemLen - handleR)),
                 strokeWidth = 1.2.dp.toPx()
             )
 
-            // Top circular dark Rotate handle
+            // Top circular Rotate handle
             val rotCenter = Offset(0f, -(halfH + stemLen))
             drawCircle(color = StudioBackdrop, radius = handleR, center = rotCenter)
             drawCircle(
-                color = if (snapAngle) AccentCoral else AccentIvory.copy(alpha = 0.9f),
+                color = if (snapAngle || activeHandle == TextTransformHandle.ROTATE) AccentCoral else AccentIvory.copy(alpha = 0.92f),
                 radius = handleR,
                 center = rotCenter,
-                style = Stroke(width = 1.2.dp.toPx())
+                style = Stroke(width = 1.3.dp.toPx())
             )
-            // Circular rotate arrow glyph inside handle
             drawArc(
                 color = AccentIvory,
                 startAngle = 30f,
                 sweepAngle = 290f,
                 useCenter = false,
-                topLeft = Offset(rotCenter.x - 6.dp.toPx(), rotCenter.y - 6.dp.toPx()),
-                size = androidx.compose.ui.geometry.Size(12.dp.toPx(), 12.dp.toPx()),
-                style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
+                topLeft = Offset(rotCenter.x - 5.5.dp.toPx(), rotCenter.y - 5.5.dp.toPx()),
+                size = Size(11.dp.toPx(), 11.dp.toPx()),
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
             )
             drawLine(
                 color = AccentIvory,
-                start = Offset(rotCenter.x + 5.2.dp.toPx(), rotCenter.y + 3.dp.toPx()),
-                end = Offset(rotCenter.x + 6.8.dp.toPx(), rotCenter.y - 0.5.dp.toPx()),
-                strokeWidth = 1.7.dp.toPx(),
+                start = Offset(rotCenter.x + 4.8.dp.toPx(), rotCenter.y + 2.8.dp.toPx()),
+                end = Offset(rotCenter.x + 6.4.dp.toPx(), rotCenter.y - 0.6.dp.toPx()),
+                strokeWidth = 1.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
-            // Right circular dark Width Resize handle (<->)
-            val resCenter = Offset(halfW + sizeGap, 0f)
+            // Right circular Width Resize (<->) handle
+            val resCenter = Offset(halfW + widthGap, 0f)
             drawCircle(color = StudioBackdrop, radius = handleR * 0.92f, center = resCenter)
             drawCircle(
-                color = AccentIvory.copy(alpha = 0.9f),
+                color = if (activeHandle == TextTransformHandle.RESIZE_WIDTH) AccentCoral else AccentIvory.copy(alpha = 0.92f),
                 radius = handleR * 0.92f,
                 center = resCenter,
                 style = Stroke(width = 1.2.dp.toPx())
             )
-            val arrowHalf = 6.dp.toPx()
-            drawLine(
-                color = AccentIvory,
-                start = Offset(resCenter.x - arrowHalf, resCenter.y),
-                end = Offset(resCenter.x + arrowHalf, resCenter.y),
-                strokeWidth = 1.7.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = AccentIvory,
-                start = Offset(resCenter.x - arrowHalf, resCenter.y),
-                end = Offset(resCenter.x - arrowHalf + 3.dp.toPx(), resCenter.y - 3.dp.toPx()),
-                strokeWidth = 1.7.dp.toPx(),
-                cap = StrokeCap.Round,
-                pathEffect = null
-            )
-            drawLine(
-                color = AccentIvory,
-                start = Offset(resCenter.x - arrowHalf, resCenter.y),
-                end = Offset(resCenter.x - arrowHalf + 3.dp.toPx(), resCenter.y + 3.dp.toPx()),
-                strokeWidth = 1.7.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = AccentIvory,
-                start = Offset(resCenter.x + arrowHalf, resCenter.y),
-                end = Offset(resCenter.x + arrowHalf - 3.dp.toPx(), resCenter.y - 3.dp.toPx()),
-                strokeWidth = 1.7.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = AccentIvory,
-                start = Offset(resCenter.x + arrowHalf, resCenter.y),
-                end = Offset(resCenter.x + arrowHalf - 3.dp.toPx(), resCenter.y + 3.dp.toPx()),
-                strokeWidth = 1.7.dp.toPx(),
-                cap = StrokeCap.Round
-            )
+            val ah = 5.5.dp.toPx()
+            drawLine(AccentIvory, Offset(resCenter.x - ah, resCenter.y), Offset(resCenter.x + ah, resCenter.y), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(AccentIvory, Offset(resCenter.x - ah, resCenter.y), Offset(resCenter.x - ah + 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(AccentIvory, Offset(resCenter.x - ah, resCenter.y), Offset(resCenter.x - ah + 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
         }
     }
 }
 
 /**
- * Floating "Teks" editor sheet matching the user's ibisPaint screenshot, adapted to KromaReverse's
- * calm darkroom/atelier surface hierarchy with crisp borders and zero ads.
+ * Floating "Teks" editor sheet providing full non-destructive controls:
+ * Text/Weight/Align, Size/Scale/Aspect-Lock, Style (B/I/U/S/Outline/Shadow/Opacity),
+ * Background (Color/Opacity/Padding/Corner/Border), Spacing (Letter/Line/Paragraph), and Order/Rotation.
  */
 @Composable
 fun TextEditorPanel(
@@ -456,13 +466,19 @@ fun TextEditorPanel(
     onMoveLayerOrder: (Int) -> Unit,
     onCancel: () -> Unit,
     onCommit: () -> Unit,
+    googleFontResults: List<GoogleFontResult> = emptyList(),
+    googleFontSearching: Boolean = false,
+    googleFontInstallingFamily: String? = null,
+    googleFontError: String? = null,
+    onSearchGoogleFonts: (String) -> Unit = {},
+    onInstallGoogleFont: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
     var fontDialogOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.editingLayerId) {
+    LaunchedEffect(state.id) {
         if (state.activeTab == TextPanelTab.TEXT) {
             runCatching { focusRequester.requestFocus() }
         }
@@ -477,7 +493,7 @@ fun TextEditorPanel(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .testTag("text_editor_panel")
     ) {
-        // Header row: "Teks" left, Cancel × and Apply ✓ right (48dp touch targets)
+        // Header row: "Teks" left + layer name preview, Cancel × and Apply ✓ right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -485,12 +501,20 @@ fun TextEditorPanel(
                 .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Teks",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = InkPrimary,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (state.editingLayerId != null) "Edit Teks" else "Teks Baru",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${state.rotationDeg.roundToInt()}° · ${(state.scaleX * 100).roundToInt()}%×${(state.scaleY * 100).roundToInt()}%",
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = InkMuted
+                )
+            }
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -513,29 +537,30 @@ fun TextEditorPanel(
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Active Tab Body
+        // Active Tab Body (scrollable within compact height so keyboard never crowds canvas)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 216.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             when (state.activeTab) {
                 TextPanelTab.TEXT -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Crisp white multiline input box (high legibility just like screenshot)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(104.dp)
+                                .height(86.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xFFF6F6F4))
                                 .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             if (state.text.isEmpty()) {
                                 Text(
                                     text = "Ketik teks di sini...",
-                                    style = TextStyle(color = Color(0xFF8A8E96), fontSize = 18.sp)
+                                    style = TextStyle(color = Color(0xFF8A8E96), fontSize = 17.sp)
                                 )
                             }
                             BasicTextField(
@@ -543,8 +568,15 @@ fun TextEditorPanel(
                                 onValueChange = { next -> onUpdate { it.copy(text = next) } },
                                 textStyle = TextStyle(
                                     color = Color(0xFF111214),
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontSize = 17.sp,
+                                    fontWeight = if (state.bold || state.fontWeight >= 600) FontWeight.Bold else FontWeight.Medium,
+                                    fontStyle = if (state.italic) FontStyle.Italic else FontStyle.Normal,
+                                    textDecoration = when {
+                                        state.underline && state.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                                        state.underline -> TextDecoration.Underline
+                                        state.strikethrough -> TextDecoration.LineThrough
+                                        else -> TextDecoration.None
+                                    }
                                 ),
                                 cursorBrush = SolidColor(AccentCoral),
                                 modifier = Modifier
@@ -554,7 +586,6 @@ fun TextEditorPanel(
                             )
                         }
 
-                        // 3 Darkroom pill buttons directly below input: Fon | Rata Kiri/Tengah/Kanan | Horisontal/Vertikal
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -564,7 +595,7 @@ fun TextEditorPanel(
                                 label = "Fon · $activeFontLabel",
                                 onClick = { fontDialogOpen = true },
                                 testTag = "text_font_pill",
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1.2f)
                             )
                             TextOptionPill(
                                 label = state.align.label,
@@ -573,7 +604,7 @@ fun TextEditorPanel(
                                     onUpdate { it.copy(align = it.align.next()) }
                                 },
                                 testTag = "text_align_pill",
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.95f)
                             )
                             TextOptionPill(
                                 label = state.orientation.label,
@@ -582,77 +613,114 @@ fun TextEditorPanel(
                                     onUpdate { it.copy(orientation = it.orientation.toggle()) }
                                 },
                                 testTag = "text_orientation_pill",
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.95f)
                             )
+                        }
+
+                        // Weight selector row
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Bobot", style = MaterialTheme.typography.labelSmall, color = InkMuted, modifier = Modifier.padding(end = 2.dp))
+                            listOf(400 to "Reg", 500 to "Med", 600 to "Semi", 700 to "Bold", 900 to "Black").forEach { (w, lbl) ->
+                                val selected = state.fontWeight == w
+                                TextToggleChip(
+                                    label = lbl,
+                                    selected = selected,
+                                    onClick = { onUpdate { it.copy(fontWeight = w, bold = w >= 700) } },
+                                    tag = "text_weight_$w"
+                                )
+                            }
                         }
                     }
                 }
 
                 TextPanelTab.SIZE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextSliderRow("Ukuran", state.fontSizePx, 16f..220f, "${state.fontSizePx.roundToInt()} px") { v ->
+                            onUpdate { it.copy(fontSizePx = v) }
+                        }
+                        TextSliderRow("Lebar Box", state.boxWidthNorm, 0.14f..0.96f, "${(state.boxWidthNorm * 100).roundToInt()}%") { v ->
+                            onUpdate { it.copy(boxWidthNorm = v) }
+                        }
+                        TextSliderRow("Tinggi Min", state.boxHeightNorm, 0f..0.75f, if (state.boxHeightNorm <= 0.01f) "Auto" else "${(state.boxHeightNorm * 100).roundToInt()}%") { v ->
+                            onUpdate { it.copy(boxHeightNorm = v) }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Ukuran Fon", style = MaterialTheme.typography.labelMedium, color = InkSecondary, modifier = Modifier.weight(1f))
-                            Text("${state.fontSizePx.roundToInt()} px", style = NumericReadoutStyle.copy(fontSize = 12.sp), color = InkPrimary)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IconButton(
-                                onClick = { onUpdate { it.copy(fontSizePx = (it.fontSizePx - 4f).coerceIn(16f, 220f)) } }
-                            ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = "Perkecil teks", tint = InkPrimary)
-                            }
-                            Slider(
-                                value = state.fontSizePx,
-                                onValueChange = { v -> onUpdate { it.copy(fontSizePx = v) } },
-                                valueRange = 16f..220f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = AccentIvory,
-                                    activeTrackColor = AccentIvory,
-                                    inactiveTrackColor = StudioDivider
-                                ),
-                                modifier = Modifier.weight(1f)
+                            TextToggleChip(
+                                label = if (state.lockAspectRatio) "Rasio Terkunci" else "Bebas (Free)",
+                                selected = state.lockAspectRatio,
+                                icon = if (state.lockAspectRatio) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                onClick = { onUpdate { it.copy(lockAspectRatio = !it.lockAspectRatio) } },
+                                tag = "text_aspect_lock"
                             )
-                            IconButton(
-                                onClick = { onUpdate { it.copy(fontSizePx = (it.fontSizePx + 4f).coerceIn(16f, 220f)) } }
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Perbesar teks", tint = InkPrimary)
+                            Spacer(Modifier.weight(1f))
+                            TextToggleChip(
+                                label = "Reset Skala",
+                                selected = false,
+                                onClick = { onUpdate { it.copy(scaleX = 1f, scaleY = 1f, boxHeightNorm = 0f) } },
+                                tag = "text_reset_scale"
+                            )
+                        }
+                        TextSliderRow("Skala X", state.scaleX, 0.25f..4.0f, "${(state.scaleX * 100).roundToInt()}%") { v ->
+                            onUpdate { cur ->
+                                if (cur.lockAspectRatio) {
+                                    val ratio = if (cur.scaleX > 0.01f) v / cur.scaleX else 1f
+                                    cur.copy(scaleX = v, scaleY = (cur.scaleY * ratio).coerceIn(0.25f, 4.0f))
+                                } else cur.copy(scaleX = v)
+                            }
+                        }
+                        TextSliderRow("Skala Y", state.scaleY, 0.25f..4.0f, "${(state.scaleY * 100).roundToInt()}%") { v ->
+                            onUpdate { cur ->
+                                if (cur.lockAspectRatio) {
+                                    val ratio = if (cur.scaleY > 0.01f) v / cur.scaleY else 1f
+                                    cur.copy(scaleY = v, scaleX = (cur.scaleX * ratio).coerceIn(0.25f, 4.0f))
+                                } else cur.copy(scaleY = v)
                             }
                         }
                     }
                 }
 
                 TextPanelTab.STYLE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Warna Teks", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
-                        SwatchStrip(
-                            selectedColor = state.textColor,
-                            onSelect = { c -> onUpdate { it.copy(textColor = c) } }
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("Garis Luar (Stroke)", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.weight(1f))
-                            Text("${state.strokeWidthPx.roundToInt()} px", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkPrimary)
+                            TextToggleChip("B", state.bold, { onUpdate { it.copy(bold = !it.bold, fontWeight = if (!it.bold) 700 else 400) } }, "text_bold_btn")
+                            TextToggleChip("I", state.italic, { onUpdate { it.copy(italic = !it.italic) } }, "text_italic_btn")
+                            TextToggleChip("U", state.underline, { onUpdate { it.copy(underline = !it.underline) } }, "text_underline_btn")
+                            TextToggleChip("S", state.strikethrough, { onUpdate { it.copy(strikethrough = !it.strikethrough) } }, "text_strike_btn")
+                            TextToggleChip("Bayangan", state.shadowEnabled, { onUpdate { it.copy(shadowEnabled = !it.shadowEnabled) } }, "text_shadow_toggle")
                         }
-                        Slider(
-                            value = state.strokeWidthPx,
-                            onValueChange = { v -> onUpdate { it.copy(strokeWidthPx = v) } },
-                            valueRange = 0f..18f,
-                            colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider)
-                        )
+                        Text("Warna Teks", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                        SwatchStrip(state.textColor) { c -> onUpdate { it.copy(textColor = c) } }
+                        TextSliderRow("Opasitas", state.opacity, 0.05f..1f, "${(state.opacity * 100).roundToInt()}%") { v ->
+                            onUpdate { it.copy(opacity = v) }
+                        }
+                        TextSliderRow("Outline", state.strokeWidthPx, 0f..18f, "${state.strokeWidthPx.roundToInt()} px") { v ->
+                            onUpdate { it.copy(strokeWidthPx = v) }
+                        }
                         if (state.strokeWidthPx > 0.2f) {
-                            SwatchStrip(
-                                selectedColor = state.strokeColor,
-                                onSelect = { c -> onUpdate { it.copy(strokeColor = c) } }
-                            )
+                            SwatchStrip(state.strokeColor) { c -> onUpdate { it.copy(strokeColor = c) } }
+                        }
+                        if (state.shadowEnabled) {
+                            TextSliderRow("Blur Shadow", state.shadowBlurPx, 0f..28f, "${state.shadowBlurPx.roundToInt()} px") { v ->
+                                onUpdate { it.copy(shadowBlurPx = v) }
+                            }
+                            TextSliderRow("Offset X", state.shadowOffsetX, -20f..20f, "${state.shadowOffsetX.roundToInt()}") { v ->
+                                onUpdate { it.copy(shadowOffsetX = v) }
+                            }
+                            TextSliderRow("Offset Y", state.shadowOffsetY, -20f..20f, "${state.shadowOffsetY.roundToInt()}") { v ->
+                                onUpdate { it.copy(shadowOffsetY = v) }
+                            }
+                            SwatchStrip(state.shadowColor) { c -> onUpdate { it.copy(shadowColor = (0x99 shl 24) or (c and 0x00FFFFFF)) } }
                         }
                     }
                 }
@@ -690,79 +758,60 @@ fun TextEditorPanel(
                             )
                         }
                         if (state.bgEnabled) {
-                            SwatchStrip(
-                                selectedColor = state.bgColor,
-                                onSelect = { c -> onUpdate { it.copy(bgColor = c) } }
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Sudut", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.width(64.dp))
-                                Slider(
-                                    value = state.bgCornerRadiusPx,
-                                    onValueChange = { v -> onUpdate { it.copy(bgCornerRadiusPx = v) } },
-                                    valueRange = 0f..90f,
-                                    colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-                                    modifier = Modifier.weight(1f)
-                                )
+                            SwatchStrip(state.bgColor) { c -> onUpdate { it.copy(bgColor = c) } }
+                            TextSliderRow("Opasitas", state.bgAlpha, 0.05f..1f, "${(state.bgAlpha * 100).roundToInt()}%") { v ->
+                                onUpdate { it.copy(bgAlpha = v) }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Tepi", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.width(64.dp))
-                                Slider(
-                                    value = state.bgBorderWidthPx,
-                                    onValueChange = { v -> onUpdate { it.copy(bgBorderWidthPx = v) } },
-                                    valueRange = 0f..14f,
-                                    colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-                                    modifier = Modifier.weight(1f)
-                                )
+                            TextSliderRow("Padding", state.bgPaddingPx, 4f..64f, "${state.bgPaddingPx.roundToInt()} px") { v ->
+                                onUpdate { it.copy(bgPaddingPx = v) }
+                            }
+                            TextSliderRow("Sudut", state.bgCornerRadiusPx, 0f..90f, "${state.bgCornerRadiusPx.roundToInt()} px") { v ->
+                                onUpdate { it.copy(bgCornerRadiusPx = v) }
+                            }
+                            TextSliderRow("Tepi", state.bgBorderWidthPx, 0f..14f, "${state.bgBorderWidthPx.roundToInt()} px") { v ->
+                                onUpdate { it.copy(bgBorderWidthPx = v) }
                             }
                         }
                     }
                 }
 
                 TextPanelTab.SPACING -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Huruf", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.width(64.dp))
-                            Slider(
-                                value = state.letterSpacing,
-                                onValueChange = { v -> onUpdate { it.copy(letterSpacing = v) } },
-                                valueRange = -0.05f..0.6f,
-                                colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(String.format("%.2f", state.letterSpacing), style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkPrimary, modifier = Modifier.width(38.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextSliderRow("Huruf", state.letterSpacing, -0.05f..0.6f, String.format("%.2f", state.letterSpacing)) { v ->
+                            onUpdate { it.copy(letterSpacing = v) }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Baris", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.width(64.dp))
-                            Slider(
-                                value = state.lineHeightMul,
-                                onValueChange = { v -> onUpdate { it.copy(lineHeightMul = v) } },
-                                valueRange = 0.8f..2.0f,
-                                colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(String.format("%.2f", state.lineHeightMul), style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkPrimary, modifier = Modifier.width(38.dp))
+                        TextSliderRow("Baris", state.lineHeightMul, 0.8f..2.2f, String.format("%.2f", state.lineHeightMul)) { v ->
+                            onUpdate { it.copy(lineHeightMul = v) }
+                        }
+                        TextSliderRow("Paragraf", state.paragraphSpacingPx, 0f..80f, "${state.paragraphSpacingPx.roundToInt()} px") { v ->
+                            onUpdate { it.copy(paragraphSpacingPx = v) }
                         }
                     }
                 }
 
                 TextPanelTab.ORDER -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Rotasi", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.width(56.dp))
-                            Slider(
-                                value = state.rotationDeg,
-                                onValueChange = { v -> onUpdate { it.copy(rotationDeg = v) } },
-                                valueRange = -180f..180f,
-                                colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text("${state.rotationDeg.roundToInt()}°", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkPrimary, modifier = Modifier.width(40.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextSliderRow("Rotasi", state.rotationDeg, -180f..180f, "${state.rotationDeg.roundToInt()}°") { v ->
+                            onUpdate { it.copy(rotationDeg = TextTransformMatrix.normalizeAngle(v)) }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(-90f to "-90°", 0f to "0°", 45f to "45°", 90f to "90°").forEach { (ang, lbl) ->
+                                TextToggleChip(
+                                    label = lbl,
+                                    selected = abs(state.rotationDeg - ang) < 1f,
+                                    onClick = { onUpdate { it.copy(rotationDeg = ang) } },
+                                    tag = "text_rot_${ang.toInt()}"
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            TextOptionPill("Reset 0°", onClick = { onUpdate { it.copy(rotationDeg = 0f) } }, testTag = "text_reset_rot", modifier = Modifier.weight(1f))
+                            TextOptionPill("Tampil", onClick = { onUpdate { it.copy(visible = !it.visible) } }, testTag = "text_vis_toggle", modifier = Modifier.weight(1f))
                             TextOptionPill("Naik", onClick = { onMoveLayerOrder(1) }, enabled = canMoveOrder, testTag = "text_order_up", modifier = Modifier.weight(1f))
                             TextOptionPill("Turun", onClick = { onMoveLayerOrder(-1) }, enabled = canMoveOrder, testTag = "text_order_down", modifier = Modifier.weight(1f))
                         }
@@ -773,8 +822,7 @@ fun TextEditorPanel(
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Bottom scrollable icon + label tab strip matching screenshot:
-        // Teks | Ukuran | Gaya | Latar Belakang | Jarak Spasi | Urut
+        // Bottom scrollable icon + label tab strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -809,6 +857,12 @@ fun TextEditorPanel(
             selectedBuiltIn = state.fontOption,
             selectedCustomFontId = state.customFontId,
             customFonts = customFonts,
+            googleResults = googleFontResults,
+            googleSearching = googleFontSearching,
+            googleInstallingFamily = googleFontInstallingFamily,
+            googleError = googleFontError,
+            onSearchGoogle = onSearchGoogleFonts,
+            onInstallGoogleFont = onInstallGoogleFont,
             onSelectBuiltIn = { opt ->
                 fontDialogOpen = false
                 onUpdate { it.copy(fontOption = opt, customFontId = null, customFontName = null) }
@@ -830,6 +884,77 @@ fun TextEditorPanel(
 }
 
 @Composable
+private fun TextSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    readout: String,
+    onValueChange: (Float) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = InkSecondary,
+            modifier = Modifier.width(66.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = AccentIvory,
+                activeTrackColor = AccentIvory,
+                inactiveTrackColor = StudioDivider
+            ),
+            modifier = Modifier.weight(1f).height(28.dp)
+        )
+        Text(
+            text = readout,
+            style = NumericReadoutStyle.copy(fontSize = 10.sp),
+            color = InkPrimary,
+            modifier = Modifier.width(46.dp),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun TextToggleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    icon: ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) AccentIvory else StudioBackdrop)
+            .border(1.dp, if (selected) AccentIvory else StudioDivider, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, null, tint = if (selected) StudioBackdrop else InkSecondary, modifier = Modifier.size(14.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) StudioBackdrop else InkPrimary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun TextOptionPill(
     label: String,
     onClick: () -> Unit,
@@ -839,8 +964,8 @@ private fun TextOptionPill(
 ) {
     Box(
         modifier = modifier
-            .height(48.dp)
-            .padding(vertical = 4.dp)
+            .height(44.dp)
+            .padding(vertical = 3.dp)
             .clip(RoundedCornerShape(50))
             .background(if (enabled) StudioBackdrop else StudioCard)
             .border(1.dp, StudioDivider, RoundedCornerShape(50))
@@ -868,7 +993,7 @@ private fun TextTabItem(
 ) {
     Column(
         modifier = Modifier
-            .height(56.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -901,17 +1026,18 @@ private fun SwatchStrip(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         TextSwatchPalette.forEach { argb ->
-            val selected = argb == selectedColor
+            val selected = (argb and 0x00FFFFFF) == (selectedColor and 0x00FFFFFF)
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(36.dp)
                     .clip(CircleShape)
                     .clickable { onSelect(argb) },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
                         .background(Color(argb))
                         .border(

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -17,8 +18,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Shared text layout and bitmap renderer so the live interactive canvas overlay
- * and committed LayerNode bitmap (plus PNG/JPG/PSD export) match pixel-for-pixel.
+ * Shared non-destructive text layout and renderer used by BOTH the live interactive
+ * TextCanvasOverlay and CompositorEngine (plus PNG/JPG/PSD export) so text size,
+ * wrapping, style, pivot, rotation, and scale match pixel-for-pixel at any zoom level.
  */
 object TextRenderer {
 
@@ -42,8 +44,21 @@ object TextRenderer {
         TextFontOption.COMIC -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
     }
 
-    fun typefaceForState(state: TextBoxState): Typeface =
-        customTypefaceFor(state.customFontId) ?: typefaceFor(state.fontOption)
+    fun typefaceForState(state: TextBoxState): Typeface {
+        val base = customTypefaceFor(state.customFontId) ?: typefaceFor(state.fontOption)
+        val wantBold = state.bold || state.fontWeight >= 600
+        val wantItalic = state.italic
+        val styleBits = (if (wantBold) Typeface.BOLD else 0) or (if (wantItalic) Typeface.ITALIC else 0)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val weight = when {
+                state.bold && state.fontWeight < 700 -> 700
+                else -> state.fontWeight.coerceIn(100, 900)
+            }
+            Typeface.create(base, weight, wantItalic)
+        } else {
+            Typeface.create(base, styleBits)
+        }
+    }
 
     fun layoutAlignFor(align: TextAlignMode): Layout.Alignment = when (align) {
         TextAlignMode.LEFT -> Layout.Alignment.ALIGN_NORMAL
@@ -52,13 +67,15 @@ object TextRenderer {
     }
 
     data class MeasuredBox(
-        val widthPx: Float,
-        val heightPx: Float,
-        val contentWidthPx: Float,
-        val contentHeightPx: Float,
+        val widthPx: Float,          // Unscaled bounding box width (tight around wrapped text + padding)
+        val heightPx: Float,         // Unscaled bounding box height (tight around lines + paragraph gaps + padding)
+        val contentWidthPx: Float,   // Actual wrapped glyph block width
+        val contentHeightPx: Float,  // Actual wrapped glyph block height
         val paddingPx: Float,
         val effectiveText: String,
-        val layout: StaticLayout?
+        val layout: StaticLayout?,
+        val paragraphLayouts: List<StaticLayout> = emptyList(),
+        val paragraphGapPx: Float = 0f
     )
 
     fun measure(
@@ -66,35 +83,90 @@ object TextRenderer {
         refWidthPx: Float,
         fallbackPlaceholder: String = "Teks"
     ): MeasuredBox {
-        val scale = refWidthPx / 960f
-        val fontSize = (state.fontSizePx * scale).coerceAtLeast(10f)
-        val padding = if (state.bgEnabled) (state.bgPaddingPx * scale).coerceAtLeast(4f) else (10f * scale)
+        val scale = (refWidthPx / 960f).coerceAtLeast(0.05f)
+        val fontSize = (state.fontSizePx * scale).coerceAtLeast(8f)
+        val padding = if (state.bgEnabled) (state.bgPaddingPx * scale).coerceAtLeast(4f) else (8f * scale)
         val maxBoxW = (state.boxWidthNorm * refWidthPx).coerceAtLeast(fontSize * 1.4f + padding * 2f)
-        val innerW = (maxBoxW - padding * 2f).coerceAtLeast(fontSize).roundToInt()
+        val wrapW = (maxBoxW - padding * 2f).coerceAtLeast(fontSize).roundToInt()
 
         val displayText = if (state.text.isEmpty()) fallbackPlaceholder else state.text
         val paint = createTextPaint(state, fontSize, strokePass = false)
 
         return if (state.orientation == TextOrientation.HORIZONTAL) {
-            val layout = StaticLayout.Builder
-                .obtain(displayText, 0, displayText.length, paint, innerW)
-                .setAlignment(layoutAlignFor(state.align))
-                .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.4f))
-                .setIncludePad(false)
-                .build()
-            var maxLineW = 0f
-            for (i in 0 until layout.lineCount) {
-                maxLineW = max(maxLineW, layout.getLineWidth(i))
+            val paraGap = (state.paragraphSpacingPx * scale).coerceAtLeast(0f)
+            val paragraphs = if (paraGap > 0.5f && displayText.contains('\n')) {
+                displayText.split('\n')
+            } else {
+                listOf(displayText)
             }
-            val contentW = maxLineW.coerceAtLeast(fontSize * 0.6f)
-            val contentH = layout.height.toFloat().coerceAtLeast(fontSize)
-            val boxW = maxBoxW.coerceAtLeast(contentW + padding * 2f)
-            val boxH = contentH + padding * 2f
-            MeasuredBox(boxW, boxH, innerW.toFloat(), contentH, padding, displayText, layout)
+
+            val layouts = paragraphs.map { para ->
+                val safePara = para.ifEmpty { " " }
+                StaticLayout.Builder
+                    .obtain(safePara, 0, safePara.length, paint, wrapW)
+                    .setAlignment(layoutAlignFor(state.align))
+                    .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
+                    .setIncludePad(false)
+                    .build()
+            }
+
+            var maxLineW = 0f
+            var totalH = 0f
+            layouts.forEachIndexed { idx, l ->
+                for (i in 0 until l.lineCount) {
+                    maxLineW = max(maxLineW, l.getLineWidth(i))
+                }
+                totalH += l.height.toFloat()
+                if (idx < layouts.lastIndex) totalH += paraGap
+            }
+
+            // Tight bounding box: hugs actual rendered line width (never bloated fixed box!)
+            val tightContentW = maxLineW.coerceAtLeast(fontSize * 0.6f)
+            val contentH = totalH.coerceAtLeast(fontSize)
+            val naturalBoxW = tightContentW + padding * 2f
+            val explicitBoxH = if (state.boxHeightNorm > 0.01f) state.boxHeightNorm * refWidthPx else 0f
+            val boxH = max(contentH + padding * 2f, explicitBoxH)
+
+            // Rebuild single-width aligned layout matching tightContentW so LEFT/CENTER/RIGHT align cleanly inside the tight box
+            val alignedW = tightContentW.roundToInt().coerceAtLeast(1)
+            val alignedLayouts = if (layouts.size == 1 && layouts[0].lineCount == 1) {
+                listOf(
+                    StaticLayout.Builder
+                        .obtain(displayText, 0, displayText.length, paint, alignedW)
+                        .setAlignment(layoutAlignFor(state.align))
+                        .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
+                        .setIncludePad(false)
+                        .build()
+                )
+            } else {
+                // Multi-line: keep wrapW when user aligns left/center/right across lines, but measure tight box width
+                val tightW = maxLineW.roundToInt().coerceAtLeast(1)
+                paragraphs.map { para ->
+                    val safePara = para.ifEmpty { " " }
+                    StaticLayout.Builder
+                        .obtain(safePara, 0, safePara.length, paint, tightW)
+                        .setAlignment(layoutAlignFor(state.align))
+                        .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
+                        .setIncludePad(false)
+                        .build()
+                }
+            }
+
+            MeasuredBox(
+                widthPx = naturalBoxW,
+                heightPx = boxH,
+                contentWidthPx = tightContentW,
+                contentHeightPx = contentH,
+                paddingPx = padding,
+                effectiveText = displayText,
+                layout = alignedLayouts.firstOrNull(),
+                paragraphLayouts = alignedLayouts,
+                paragraphGapPx = paraGap
+            )
         } else {
             val columns = displayText.split('\n')
             val colAdvance = fontSize * (1.15f + state.letterSpacing * 0.5f)
-            val rowAdvance = fontSize * state.lineHeightMul.coerceIn(0.85f, 2.2f)
+            val rowAdvance = fontSize * state.lineHeightMul.coerceIn(0.85f, 2.4f)
             val maxChars = columns.maxOfOrNull { it.length }?.coerceAtLeast(1) ?: 1
             val contentW = (columns.size * colAdvance).coerceAtLeast(fontSize)
             val contentH = (maxChars * rowAdvance).coerceAtLeast(fontSize)
@@ -104,6 +176,10 @@ object TextRenderer {
         }
     }
 
+    /**
+     * Draws the text object using the exact transform matrix:
+     *   M = Translate(centerX, centerY) * Rotate(rotationDeg) * Scale(scaleX, scaleY)
+     */
     fun drawTextBox(
         canvas: Canvas,
         state: TextBoxState,
@@ -112,20 +188,29 @@ object TextRenderer {
         refWidthPx: Float,
         fallbackPlaceholder: String = "Teks"
     ): MeasuredBox {
-        val scale = refWidthPx / 960f
-        val fontSize = (state.fontSizePx * scale).coerceAtLeast(10f)
         val measured = measure(state, refWidthPx, fallbackPlaceholder)
+        if (!state.visible || state.opacity <= 0.004f) return measured
 
-        canvas.save()
-        canvas.translate(centerX, centerY)
-        canvas.rotate(state.rotationDeg)
+        val scale = (refWidthPx / 960f).coerceAtLeast(0.05f)
+        val fontSize = (state.fontSizePx * scale).coerceAtLeast(8f)
 
+        val needsLayerAlpha = state.opacity < 0.996f
         val rect = RectF(
             -measured.widthPx * 0.5f,
             -measured.heightPx * 0.5f,
             measured.widthPx * 0.5f,
             measured.heightPx * 0.5f
         )
+
+        canvas.save()
+        canvas.translate(centerX, centerY)
+        canvas.rotate(state.rotationDeg)
+        canvas.scale(state.scaleX, state.scaleY)
+
+        if (needsLayerAlpha) {
+            val layerRect = RectF(rect.left - 80f, rect.top - 80f, rect.right + 80f, rect.bottom + 80f)
+            canvas.saveLayerAlpha(layerRect, (state.opacity.coerceIn(0f, 1f) * 255f).roundToInt())
+        }
 
         if (state.bgEnabled) {
             val corner = (state.bgCornerRadiusPx * scale).coerceAtLeast(0f)
@@ -151,32 +236,79 @@ object TextRenderer {
         }
 
         val strokeW = (state.strokeWidthPx * scale).coerceAtLeast(0f)
-        if (state.orientation == TextOrientation.HORIZONTAL && measured.layout != null) {
+        if (state.orientation == TextOrientation.HORIZONTAL && measured.paragraphLayouts.isNotEmpty()) {
             val drawLeft = -measured.contentWidthPx * 0.5f
             val drawTop = -measured.contentHeightPx * 0.5f
+
+            val paragraphs = if (measured.paragraphGapPx > 0.5f && measured.effectiveText.contains('\n')) {
+                measured.effectiveText.split('\n')
+            } else {
+                listOf(measured.effectiveText)
+            }
+
+            val shadowPaint = if (state.shadowEnabled) {
+                createTextPaint(state, fontSize, strokePass = false).apply {
+                    color = state.shadowColor
+                    setShadowLayer(
+                        (state.shadowBlurPx * scale).coerceAtLeast(0.5f),
+                        state.shadowOffsetX * scale,
+                        state.shadowOffsetY * scale,
+                        state.shadowColor
+                    )
+                }
+            } else null
+
+            val strokePaint = if (strokeW > 0.2f) {
+                createTextPaint(state, fontSize, strokePass = true, strokeW = strokeW)
+            } else null
+
             canvas.save()
             canvas.translate(drawLeft, drawTop)
-            if (strokeW > 0.2f) {
-                val strokePaint = createTextPaint(state, fontSize, strokePass = true, strokeW = strokeW)
-                val strokeLayout = StaticLayout.Builder
-                    .obtain(measured.effectiveText, 0, measured.effectiveText.length, strokePaint, measured.layout.width)
-                    .setAlignment(layoutAlignFor(state.align))
-                    .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.4f))
-                    .setIncludePad(false)
-                    .build()
-                strokeLayout.draw(canvas)
+            var yCursor = 0f
+            measured.paragraphLayouts.forEachIndexed { idx, paraLayout ->
+                val rawPara = paragraphs.getOrElse(idx) { "" }.ifEmpty { " " }
+                canvas.save()
+                canvas.translate(0f, yCursor)
+                if (shadowPaint != null) {
+                    val sLayout = StaticLayout.Builder
+                        .obtain(rawPara, 0, rawPara.length, shadowPaint, paraLayout.width)
+                        .setAlignment(layoutAlignFor(state.align))
+                        .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
+                        .setIncludePad(false)
+                        .build()
+                    sLayout.draw(canvas)
+                }
+                if (strokePaint != null) {
+                    val stLayout = StaticLayout.Builder
+                        .obtain(rawPara, 0, rawPara.length, strokePaint, paraLayout.width)
+                        .setAlignment(layoutAlignFor(state.align))
+                        .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
+                        .setIncludePad(false)
+                        .build()
+                    stLayout.draw(canvas)
+                }
+                paraLayout.draw(canvas)
+                canvas.restore()
+                yCursor += paraLayout.height.toFloat() + measured.paragraphGapPx
             }
-            measured.layout.draw(canvas)
             canvas.restore()
         } else {
             val columns = measured.effectiveText.split('\n')
             val colAdvance = fontSize * (1.15f + state.letterSpacing * 0.5f)
-            val rowAdvance = fontSize * state.lineHeightMul.coerceIn(0.85f, 2.2f)
+            val rowAdvance = fontSize * state.lineHeightMul.coerceIn(0.85f, 2.4f)
             val startX = measured.contentWidthPx * 0.5f - colAdvance * 0.5f
             val baseStartY = -measured.contentHeightPx * 0.5f
 
             val fillPaint = createTextPaint(state, fontSize, strokePass = false).apply {
                 textAlign = Paint.Align.CENTER
+                if (state.shadowEnabled) {
+                    setShadowLayer(
+                        (state.shadowBlurPx * scale).coerceAtLeast(0.5f),
+                        state.shadowOffsetX * scale,
+                        state.shadowOffsetY * scale,
+                        state.shadowColor
+                    )
+                }
             }
             val strokePaint = if (strokeW > 0.2f) {
                 createTextPaint(state, fontSize, strokePass = true, strokeW = strokeW).apply {
@@ -204,12 +336,16 @@ object TextRenderer {
             }
         }
 
+        if (needsLayerAlpha) {
+            canvas.restore()
+        }
         canvas.restore()
         return measured
     }
 
     fun renderLayerBitmap(docWidth: Int, docHeight: Int, state: TextBoxState): Bitmap {
         val out = Bitmap.createBitmap(docWidth.coerceAtLeast(1), docHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        if (!state.visible || state.text.isEmpty()) return out
         val canvas = Canvas(out)
         val cx = state.centerNormX * docWidth
         val cy = state.centerNormY * docHeight
@@ -226,6 +362,8 @@ object TextRenderer {
         typeface = typefaceForState(state)
         textSize = fontSize
         letterSpacing = state.letterSpacing.coerceIn(-0.1f, 0.8f)
+        isUnderlineText = state.underline && !strokePass
+        isStrikeThruText = state.strikethrough && !strokePass
         if (strokePass) {
             style = Paint.Style.STROKE
             strokeWidth = strokeW * 2f

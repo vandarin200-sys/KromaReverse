@@ -30,24 +30,34 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,9 +66,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -146,6 +158,22 @@ fun LayersAtelierPanel(
     onStyleChange: (Boolean, (LayerStyleSpec) -> LayerStyleSpec) -> Unit,
     onImportAsl: () -> Unit,
     onExport: (ExportFormat) -> Unit,
+    onRenameLayer: (String, String) -> Unit = { _, _ -> },
+    onToggleLock: (String) -> Unit = {},
+    onGroupSelected: () -> Unit = {},
+    onUngroup: (String) -> Unit = {},
+    onToggleGroupExpanded: (String) -> Unit = {},
+    onToggleMultiSelect: (String) -> Unit = {},
+    onMergeVisible: () -> Unit = {},
+    onFlattenImage: () -> Unit = {},
+    onCopyLayer: (String) -> Unit = {},
+    onPasteLayer: () -> Unit = {},
+    onClearLayer: (String) -> Unit = {},
+    onSearchChange: (String) -> Unit = {},
+    onOpenTransform: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onDeselect: () -> Unit = {},
+    onInvertSelection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -160,11 +188,37 @@ fun LayersAtelierPanel(
         return
     }
 
-    val layersTopDown = doc.layers.asReversed()
+    val layerMap = remember(doc.layers) { doc.layers.associateBy { it.id } }
+    val searchQuery = state.layerSearchQuery.trim()
+    val visibleStackTopDown = remember(doc.layers, searchQuery) {
+        val reversed = doc.layers.asReversed()
+        if (searchQuery.isNotEmpty()) {
+            reversed.filter { it.name.contains(searchQuery, ignoreCase = true) || it.kind.shortLabel.contains(searchQuery, ignoreCase = true) }
+        } else {
+            reversed.filter { layer ->
+                var parentId = layer.parentId
+                var hiddenByCollapsedGroup = false
+                var guard = 0
+                while (parentId != null && guard++ < 8) {
+                    val parent = layerMap[parentId] ?: break
+                    if (!parent.expanded) {
+                        hiddenByCollapsedGroup = true
+                        break
+                    }
+                    parentId = parent.parentId
+                }
+                !hiddenByCollapsedGroup
+            }
+        }
+    }
     val selected = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: doc.layers.lastOrNull()
     var blendMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
     var fxSheetOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<LayerNode?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -172,24 +226,100 @@ fun LayersAtelierPanel(
             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
             .background(StudioSheet)
     ) {
-        // 1. Compact Header "Lapisan"
+        // 1. Compact Header "Lapisan" with Search & Multi-Select toggles
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
-                .padding(horizontal = 14.dp),
+                .height(36.dp)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = "Lapisan",
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-                color = InkPrimary
+                color = InkPrimary,
+                modifier = Modifier.padding(start = 4.dp)
             )
+            if (state.selectedLayerIds.isNotEmpty()) {
+                Text(
+                    text = "· ${state.selectedLayerIds.size} dipilih",
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = AccentCoral
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (multiSelectMode) StudioCardElevated else Color.Transparent)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        multiSelectMode = !multiSelectMode
+                    }
+                    .testTag("layer_multiselect_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (multiSelectMode) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = "Pilih banyak layer",
+                    tint = if (multiSelectMode) AccentCoral else InkSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (searchOpen || searchQuery.isNotEmpty()) StudioCardElevated else Color.Transparent)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        searchOpen = !searchOpen
+                        if (!searchOpen && state.layerSearchQuery.isNotEmpty()) onSearchChange("")
+                    }
+                    .testTag("layer_search_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                    contentDescription = "Cari layer",
+                    tint = if (searchOpen || searchQuery.isNotEmpty()) AccentIvory else InkSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Text(
                 text = "${doc.layers.size}",
                 style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                color = InkMuted
+                color = InkMuted,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
+
+        if (searchOpen || searchQuery.isNotEmpty()) {
+            OutlinedTextField(
+                value = state.layerSearchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Cari nama atau tipe layer…", style = MaterialTheme.typography.bodySmall, color = InkMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(16.dp)) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clickable { onSearchChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Bersihkan pencarian", tint = InkSecondary, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = InkPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("layer_search_input")
             )
         }
 
@@ -312,7 +442,7 @@ fun LayersAtelierPanel(
                     item(key = "selection_layer_row") {
                         SelectionLayerRow(
                             selected = state.selectionLayerSelected,
-                            hasActiveSelection = state.removeMaskPoints.isNotEmpty(),
+                            hasActiveSelection = state.removeMaskPoints.isNotEmpty() || state.selectionState != null,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectSelectionLayer(!state.selectionLayerSelected)
@@ -320,18 +450,31 @@ fun LayersAtelierPanel(
                         )
                     }
 
-                    // Numbered Layer Stack (bottom layer = 1, top layer = N)
-                    itemsIndexed(layersTopDown, key = { _, layer -> layer.id }) { visualIdx, layer ->
-                        val layerNumber = doc.layers.size - visualIdx
+                    // Hierarchical Layer Stack (bottom layer = 1, top layer = N)
+                    itemsIndexed(visibleStackTopDown, key = { _, layer -> layer.id }) { _, layer ->
+                        val docIdx = doc.layers.indexOfFirst { it.id == layer.id }
+                        val layerNumber = if (docIdx >= 0) docIdx + 1 else 0
                         val isSelected = !state.selectionLayerSelected && layer.id == selected?.id
+                        val isMultiSelected = layer.id in state.selectedLayerIds
+                        var depth = 0
+                        var pId = layer.parentId
+                        while (pId != null && depth < 3) {
+                            depth++
+                            pId = layerMap[pId]?.parentId
+                        }
                         AtelierLayerRow(
                             number = layerNumber,
                             layer = layer,
+                            depth = depth,
                             selected = isSelected,
+                            multiSelectMode = multiSelectMode,
+                            multiSelected = isMultiSelected,
                             onSelect = {
                                 onSelectSelectionLayer(false)
-                                onSelectLayer(layer.id)
+                                if (multiSelectMode) onToggleMultiSelect(layer.id) else onSelectLayer(layer.id)
                             },
+                            onToggleMultiSelect = { onToggleMultiSelect(layer.id) },
+                            onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
                             onToggleVisibility = { onToggleVisibility(layer.id) },
                             onDragStep = { delta -> onMoveOrder(layer.id, delta) }
                         )
@@ -389,10 +532,24 @@ fun LayersAtelierPanel(
                 )
                 StripActionIcon(
                     icon = Icons.Rounded.OpenWith,
-                    cd = "Transformasi",
-                    tint = if (state.activeTool == CanvasTool.PAN) AccentIvory else InkSecondary,
-                    onClick = { onSelectTool(CanvasTool.PAN) },
+                    cd = "Transformasi numerik",
+                    tint = if (state.showTransformDialog || state.activeTool == CanvasTool.PAN) AccentIvory else InkSecondary,
+                    onClick = onOpenTransform,
                     tag = "strip_transform"
+                )
+                StripActionIcon(
+                    icon = if (selected?.locked == true) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    cd = if (selected?.locked == true) "Buka kunci layer" else "Kunci layer",
+                    tint = if (selected?.locked == true) AccentCoral else InkSecondary,
+                    onClick = { selected?.let { onToggleLock(it.id) } },
+                    tag = "strip_lock"
+                )
+                StripActionIcon(
+                    icon = Icons.Rounded.CreateNewFolder,
+                    cd = "Grup layer terpilih",
+                    tint = if (state.selectedLayerIds.size >= 2) AccentIvory else InkSecondary,
+                    onClick = onGroupSelected,
+                    tag = "strip_group"
                 )
                 StripActionIcon(
                     icon = Icons.Rounded.Download,
@@ -445,19 +602,96 @@ fun LayersAtelierPanel(
                     DropdownMenu(
                         expanded = moreMenuOpen,
                         onDismissRequest = { moreMenuOpen = false },
-                        modifier = Modifier.background(StudioCardElevated)
+                        modifier = Modifier
+                            .background(StudioCardElevated)
+                            .height(340.dp)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Gabung ke bawah (Merge Down)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
-                            onClick = { moreMenuOpen = false; onMergeDown() }
+                            text = { Text("Ganti Nama", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = {
+                                moreMenuOpen = false
+                                selected?.let {
+                                    renameTarget = it
+                                    renameText = it.name
+                                }
+                            }
                         )
                         DropdownMenuItem(
-                            text = { Text("Duplikat layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            text = {
+                                Text(
+                                    if (selected?.locked == true) "Buka Kunci Layer" else "Kunci Layer",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                            },
+                            onClick = { moreMenuOpen = false; selected?.let { onToggleLock(it.id) } }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Transform Numerik", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onOpenTransform() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplikat Layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
                             onClick = { moreMenuOpen = false; onAddDuplicate() }
                         )
                         DropdownMenuItem(
-                            text = { Text("Tambah Adjustment layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            text = { Text("Salin Layer (Copy)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; selected?.let { onCopyLayer(it.id) } }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Tempel Layer (Paste)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (state.layerClipboard != null) InkPrimary else InkMuted
+                                )
+                            },
+                            enabled = state.layerClipboard != null,
+                            onClick = { moreMenuOpen = false; onPasteLayer() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Bersihkan Layer (Clear)", style = MaterialTheme.typography.bodyMedium, color = AccentCoral) },
+                            onClick = { moreMenuOpen = false; selected?.let { onClearLayer(it.id) } }
+                        )
+                        HorizontalDivider(color = StudioDivider)
+                        DropdownMenuItem(
+                            text = { Text("Grup Layer Terpilih", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onGroupSelected() }
+                        )
+                        if (selected?.kind == LayerKind.GROUP) {
+                            DropdownMenuItem(
+                                text = { Text("Buka Grup (Ungroup)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                                onClick = { moreMenuOpen = false; onUngroup(selected.id) }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Gabung ke Bawah (Merge Down)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onMergeDown() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Gabung Terlihat (Merge Visible)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onMergeVisible() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Ratakan Gambar (Flatten)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onFlattenImage() }
+                        )
+                        HorizontalDivider(color = StudioDivider)
+                        DropdownMenuItem(
+                            text = { Text("Tambah Adjustment Layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
                             onClick = { moreMenuOpen = false; onAddAdjustment() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Seleksi Semua (Ctrl+A)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onSelectAll() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Balik Seleksi (Invert)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onInvertSelection() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Batal Seleksi (Ctrl+D)", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                            onClick = { moreMenuOpen = false; onDeselect() }
                         )
                         DropdownMenuItem(
                             text = { Text("Reset Fill ke 100%", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
@@ -712,6 +946,33 @@ fun LayersAtelierPanel(
             }
         }
     }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = StudioSheet,
+            title = { Text("Ganti Nama Layer", color = InkPrimary, style = MaterialTheme.typography.titleSmall) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("Nama layer") },
+                    modifier = Modifier.fillMaxWidth().testTag("rename_layer_input")
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = renameText.trim()
+                    if (trimmed.isNotEmpty()) onRenameLayer(target.id, trimmed)
+                    renameTarget = null
+                }) { Text("Simpan", color = AccentIvory) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Batal", color = InkSecondary) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -793,31 +1054,72 @@ private fun SelectionLayerRow(
 private fun AtelierLayerRow(
     number: Int,
     layer: LayerNode,
+    depth: Int,
     selected: Boolean,
+    multiSelectMode: Boolean,
+    multiSelected: Boolean,
     onSelect: () -> Unit,
+    onToggleMultiSelect: () -> Unit,
+    onToggleGroupExpanded: () -> Unit,
     onToggleVisibility: () -> Unit,
     onDragStep: (Int) -> Unit
 ) {
     var dragAccum by remember(layer.id) { mutableFloatStateOf(0f) }
+    val highlightColor = when {
+        selected -> AccentIvory
+        multiSelected -> AccentCoral
+        else -> Color.Transparent
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(54.dp)
+            .padding(start = (depth * 14).dp)
             .clip(RoundedCornerShape(7.dp))
-            .background(if (selected) StudioCardElevated else StudioCard)
+            .background(if (selected || multiSelected) StudioCardElevated else StudioCard)
             .border(
-                width = if (selected) 1.5.dp else 0.dp,
-                color = if (selected) AccentIvory else Color.Transparent,
+                width = if (selected || multiSelected) 1.5.dp else 0.dp,
+                color = highlightColor,
                 shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onSelect)
             .padding(horizontal = 6.dp)
             .testTag("layer_row_$number"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Checkerboard square thumbnail
+        if (multiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable(onClick = onToggleMultiSelect),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (multiSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = "Pilih layer",
+                    tint = if (multiSelected) AccentCoral else InkMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else if (layer.kind == LayerKind.GROUP) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clickable(onClick = onToggleGroupExpanded),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (layer.expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                    contentDescription = if (layer.expanded) "Tutup grup" else "Buka grup",
+                    tint = InkSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Checkerboard square thumbnail supporting bitmap, solid, gradient, group, and text layers
         Box(
             modifier = Modifier
                 .size(40.dp)
@@ -842,18 +1144,49 @@ private fun AtelierLayerRow(
                 }
             }
             val bmp = layer.bitmap
-            if (bmp != null && !bmp.isRecycled) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = layer.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (layer.kind == LayerKind.SOLID_COLOR) {
-                Box(modifier = Modifier.fillMaxSize().background(Color(layer.solidColor)))
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(layer.kind.shortLabel, style = NumericReadoutStyle.copy(fontSize = 9.sp), color = InkSecondary)
+            when {
+                layer.kind == LayerKind.GROUP -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (layer.expanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                            contentDescription = layer.name,
+                            tint = AccentIvory,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                bmp != null && !bmp.isRecycled -> {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = layer.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                layer.kind == LayerKind.SOLID_COLOR -> {
+                    Box(modifier = Modifier.fillMaxSize().background(Color(layer.solidColor)))
+                }
+                layer.kind == LayerKind.GRADIENT_FILL && layer.gradientColors.size >= 2 -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.linearGradient(layer.gradientColors.map { Color(it) }))
+                    )
+                }
+                layer.kind == LayerKind.TYPE_LAYER -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF15171C).copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Title, contentDescription = "Teks", tint = AccentIvory, modifier = Modifier.size(20.dp))
+                    }
+                }
+                else -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(layer.kind.shortLabel, style = NumericReadoutStyle.copy(fontSize = 9.sp), color = InkSecondary)
+                    }
                 }
             }
         }
@@ -864,10 +1197,21 @@ private fun AtelierLayerRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "$number",
-                    style = NumericReadoutStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = InkPrimary
+                    text = layer.name,
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (layer.visible) InkPrimary else InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                if (layer.locked) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Terkunci",
+                        tint = AccentCoral,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
                 if (layer.clippedToBelow) {
                     Icon(
                         imageVector = Icons.Rounded.SubdirectoryArrowRight,

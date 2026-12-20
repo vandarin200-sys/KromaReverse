@@ -159,7 +159,7 @@ sealed interface DescriptorValue {
 }
 
 object AdobeDescriptorParser {
-    fun readDescriptor(reader: BinaryReader, maxDepth: Int = 6): DescriptorValue.ObjVal? {
+    fun readDescriptor(reader: BinaryReader, maxDepth: Int = 12): DescriptorValue.ObjVal? {
         if (maxDepth <= 0 || !reader.hasRemaining(8)) return null
         val name = reader.readUnicodeString()
         val classId = reader.readIdString()

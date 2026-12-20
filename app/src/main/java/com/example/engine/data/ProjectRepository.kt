@@ -7,6 +7,10 @@ import com.example.engine.model.BlendMode
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerNode
+import com.example.engine.model.TextAlignMode
+import com.example.engine.model.TextBoxState
+import com.example.engine.model.TextFontOption
+import com.example.engine.model.TextOrientation
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -24,8 +28,9 @@ data class ProjectRecord(
 )
 
 /**
- * Persists recent project metadata, thumbnails, and flattened snapshots locally in app storage
- * so projects remain available across sessions with zero permissions or sign-in gates.
+ * Persists recent project metadata, thumbnails, flattened snapshots, AND non-destructive
+ * layer manifests (preserving TYPE_LAYER TextBoxState, transform matrices, styles, and raster layers)
+ * locally in app storage so reopening a project restores editable text layers without duplication.
  */
 object ProjectRepository {
 
@@ -37,6 +42,12 @@ object ProjectRepository {
 
     private fun indexFile(context: Context): File =
         File(projectDir(context), INDEX_FILE)
+
+    private fun manifestFile(dir: File, docId: String): File =
+        File(dir, "${docId}_manifest.json")
+
+    private fun layerPngFile(dir: File, docId: String, layerId: String): File =
+        File(dir, "${docId}_layer_${layerId}.png")
 
     fun loadProjects(context: Context): List<ProjectRecord> {
         val file = indexFile(context)
@@ -90,13 +101,102 @@ object ProjectRepository {
         val cleaned = existing.filterNot { it.id in sampleIds || it.samplePlate != null }
         if (cleaned.size != existing.size) {
             existing.filter { it.id in sampleIds || it.samplePlate != null }.forEach { rec ->
-                File(dir, "${rec.id}_thumb.jpg").delete()
-                File(dir, "${rec.id}_image.png").delete()
+                deleteProjectFiles(dir, rec.id)
             }
             writeIndex(context, cleaned)
         }
         return cleaned
     }
+
+    fun textStateToJson(ts: TextBoxState): JSONObject = JSONObject().apply {
+        put("id", ts.id)
+        if (ts.editingLayerId != null) put("editingLayerId", ts.editingLayerId)
+        put("text", ts.text)
+        put("centerNormX", ts.centerNormX.toDouble())
+        put("centerNormY", ts.centerNormY.toDouble())
+        put("boxWidthNorm", ts.boxWidthNorm.toDouble())
+        put("boxHeightNorm", ts.boxHeightNorm.toDouble())
+        put("rotationDeg", ts.rotationDeg.toDouble())
+        put("scaleX", ts.scaleX.toDouble())
+        put("scaleY", ts.scaleY.toDouble())
+        put("lockAspectRatio", ts.lockAspectRatio)
+        put("opacity", ts.opacity.toDouble())
+        put("visible", ts.visible)
+        put("fontOption", ts.fontOption.name)
+        if (ts.customFontId != null) put("customFontId", ts.customFontId)
+        if (ts.customFontName != null) put("customFontName", ts.customFontName)
+        put("fontWeight", ts.fontWeight)
+        put("bold", ts.bold)
+        put("italic", ts.italic)
+        put("underline", ts.underline)
+        put("strikethrough", ts.strikethrough)
+        put("align", ts.align.name)
+        put("orientation", ts.orientation.name)
+        put("fontSizePx", ts.fontSizePx.toDouble())
+        put("textColor", ts.textColor)
+        put("strokeWidthPx", ts.strokeWidthPx.toDouble())
+        put("strokeColor", ts.strokeColor)
+        put("shadowEnabled", ts.shadowEnabled)
+        put("shadowColor", ts.shadowColor)
+        put("shadowBlurPx", ts.shadowBlurPx.toDouble())
+        put("shadowOffsetX", ts.shadowOffsetX.toDouble())
+        put("shadowOffsetY", ts.shadowOffsetY.toDouble())
+        put("bgEnabled", ts.bgEnabled)
+        put("bgColor", ts.bgColor)
+        put("bgAlpha", ts.bgAlpha.toDouble())
+        put("bgCornerRadiusPx", ts.bgCornerRadiusPx.toDouble())
+        put("bgPaddingPx", ts.bgPaddingPx.toDouble())
+        put("bgBorderWidthPx", ts.bgBorderWidthPx.toDouble())
+        put("bgBorderColor", ts.bgBorderColor)
+        put("letterSpacing", ts.letterSpacing.toDouble())
+        put("lineHeightMul", ts.lineHeightMul.toDouble())
+        put("paragraphSpacingPx", ts.paragraphSpacingPx.toDouble())
+    }
+
+    fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
+        id = o.optString("id", java.util.UUID.randomUUID().toString()),
+        editingLayerId = o.optString("editingLayerId", "").takeIf { it.isNotBlank() },
+        text = o.optString("text", ""),
+        centerNormX = o.optDouble("centerNormX", 0.5).toFloat(),
+        centerNormY = o.optDouble("centerNormY", 0.42).toFloat(),
+        boxWidthNorm = o.optDouble("boxWidthNorm", 0.46).toFloat(),
+        boxHeightNorm = o.optDouble("boxHeightNorm", 0.0).toFloat(),
+        rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
+        scaleX = o.optDouble("scaleX", 1.0).toFloat(),
+        scaleY = o.optDouble("scaleY", 1.0).toFloat(),
+        lockAspectRatio = o.optBoolean("lockAspectRatio", true),
+        opacity = o.optDouble("opacity", 1.0).toFloat(),
+        visible = o.optBoolean("visible", true),
+        fontOption = runCatching { TextFontOption.valueOf(o.optString("fontOption", "SANS_BOLD")) }.getOrDefault(TextFontOption.SANS_BOLD),
+        customFontId = o.optString("customFontId", "").takeIf { it.isNotBlank() },
+        customFontName = o.optString("customFontName", "").takeIf { it.isNotBlank() },
+        fontWeight = o.optInt("fontWeight", 700),
+        bold = o.optBoolean("bold", false),
+        italic = o.optBoolean("italic", false),
+        underline = o.optBoolean("underline", false),
+        strikethrough = o.optBoolean("strikethrough", false),
+        align = runCatching { TextAlignMode.valueOf(o.optString("align", "CENTER")) }.getOrDefault(TextAlignMode.CENTER),
+        orientation = runCatching { TextOrientation.valueOf(o.optString("orientation", "HORIZONTAL")) }.getOrDefault(TextOrientation.HORIZONTAL),
+        fontSizePx = o.optDouble("fontSizePx", 64.0).toFloat(),
+        textColor = o.optInt("textColor", 0xFF111214.toInt()),
+        strokeWidthPx = o.optDouble("strokeWidthPx", 0.0).toFloat(),
+        strokeColor = o.optInt("strokeColor", 0xFFFFFFFF.toInt()),
+        shadowEnabled = o.optBoolean("shadowEnabled", false),
+        shadowColor = o.optInt("shadowColor", 0x99000000.toInt()),
+        shadowBlurPx = o.optDouble("shadowBlurPx", 8.0).toFloat(),
+        shadowOffsetX = o.optDouble("shadowOffsetX", 4.0).toFloat(),
+        shadowOffsetY = o.optDouble("shadowOffsetY", 5.0).toFloat(),
+        bgEnabled = o.optBoolean("bgEnabled", false),
+        bgColor = o.optInt("bgColor", 0xFFFFFFFF.toInt()),
+        bgAlpha = o.optDouble("bgAlpha", 0.96).toFloat(),
+        bgCornerRadiusPx = o.optDouble("bgCornerRadiusPx", 26.0).toFloat(),
+        bgPaddingPx = o.optDouble("bgPaddingPx", 24.0).toFloat(),
+        bgBorderWidthPx = o.optDouble("bgBorderWidthPx", 0.0).toFloat(),
+        bgBorderColor = o.optInt("bgBorderColor", 0xFF111214.toInt()),
+        letterSpacing = o.optDouble("letterSpacing", 0.0).toFloat(),
+        lineHeightMul = o.optDouble("lineHeightMul", 1.15).toFloat(),
+        paragraphSpacingPx = o.optDouble("paragraphSpacingPx", 0.0).toFloat()
+    )
 
     fun saveSnapshot(
         context: Context,
@@ -115,6 +215,60 @@ object ProjectRepository {
                     renderedPreview.compress(Bitmap.CompressFormat.PNG, 95, out)
                 }
             }
+        }
+
+        // Persist non-destructive layer manifest + raster layer PNGs
+        runCatching {
+            val activePngNames = mutableSetOf<String>()
+            val layersArr = JSONArray()
+            doc.layers.forEach { layer ->
+                val obj = JSONObject().apply {
+                    put("id", layer.id)
+                    put("name", layer.name)
+                    put("kind", layer.kind.name)
+                    put("visible", layer.visible)
+                    put("locked", layer.locked)
+                    put("opacity", layer.opacity.toDouble())
+                    put("fill", layer.fill.toDouble())
+                    put("blendMode", layer.blendMode.name)
+                    put("clippedToBelow", layer.clippedToBelow)
+                    put("alphaLock", layer.alphaLock)
+                    put("offsetX", layer.offsetX)
+                    put("offsetY", layer.offsetY)
+                    put("scaleX", layer.scaleX.toDouble())
+                    put("scaleY", layer.scaleY.toDouble())
+                    put("rotationDeg", layer.rotationDeg.toDouble())
+                    put("solidColor", layer.solidColor)
+                    if (layer.parentId != null) put("parentId", layer.parentId)
+                    if (layer.textState != null) {
+                        put("textState", textStateToJson(layer.textState))
+                    } else if (layer.bitmap != null && !layer.bitmap.isRecycled) {
+                        val f = layerPngFile(dir, doc.id, layer.id)
+                        FileOutputStream(f).use { out ->
+                            layer.bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        }
+                        put("bitmapFile", f.name)
+                        activePngNames.add(f.name)
+                    }
+                    put("style", ActionStyleLibraryRepository.styleSpecToJson(layer.style))
+                }
+                layersArr.put(obj)
+            }
+
+            // Clean up orphaned layer PNG files for deleted layers
+            val prefix = "${doc.id}_layer_"
+            dir.listFiles()?.forEach { f ->
+                if (f.name.startsWith(prefix) && f.name !in activePngNames) f.delete()
+            }
+
+            val root = JSONObject().apply {
+                put("id", doc.id)
+                put("name", doc.name)
+                put("width", doc.width)
+                put("height", doc.height)
+                put("layers", layersArr)
+            }
+            manifestFile(dir, doc.id).writeText(root.toString())
         }
 
         val current = loadProjects(context).toMutableList()
@@ -139,16 +293,74 @@ object ProjectRepository {
     }
 
     fun loadSavedDocument(context: Context, record: ProjectRecord): KromaDocument? {
+        val dir = projectDir(context)
+
+        // 1. Prefer non-destructive manifest so TYPE_LAYER TextBoxState & transforms survive reload
+        val manifest = manifestFile(dir, record.id)
+        if (manifest.exists()) {
+            val restored = runCatching {
+                val root = JSONObject(manifest.readText())
+                val arr = root.getJSONArray("layers")
+                val layers = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val id = o.optString("id", java.util.UUID.randomUUID().toString())
+                        val kind = runCatching { LayerKind.valueOf(o.optString("kind", "RASTER")) }.getOrDefault(LayerKind.RASTER)
+                        val ts = o.optJSONObject("textState")?.let { textStateFromJson(it).copy(editingLayerId = id) }
+                        val bmp = o.optString("bitmapFile", "").takeIf { it.isNotBlank() }?.let { fname ->
+                            val f = File(dir, fname)
+                            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                        }
+                        val style = o.optJSONObject("style")?.let { ActionStyleLibraryRepository.styleSpecFromJson(it) }
+                            ?: com.example.engine.model.LayerStyleSpec()
+                        add(
+                            LayerNode(
+                                id = id,
+                                name = o.optString("name", "Layer ${i + 1}"),
+                                kind = kind,
+                                visible = o.optBoolean("visible", true),
+                                locked = o.optBoolean("locked", false),
+                                opacity = o.optDouble("opacity", 1.0).toFloat(),
+                                fill = o.optDouble("fill", 1.0).toFloat(),
+                                blendMode = runCatching { BlendMode.valueOf(o.optString("blendMode", "NORMAL")) }.getOrDefault(BlendMode.NORMAL),
+                                clippedToBelow = o.optBoolean("clippedToBelow", false),
+                                alphaLock = o.optBoolean("alphaLock", false),
+                                offsetX = o.optInt("offsetX", 0),
+                                offsetY = o.optInt("offsetY", 0),
+                                scaleX = o.optDouble("scaleX", 1.0).toFloat(),
+                                scaleY = o.optDouble("scaleY", 1.0).toFloat(),
+                                rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
+                                solidColor = o.optInt("solidColor", 0xFF1C1E22.toInt()),
+                                parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
+                                bitmap = bmp,
+                                textState = ts,
+                                style = style
+                            )
+                        )
+                    }
+                }
+                if (layers.isEmpty()) null
+                else KromaDocument(
+                    id = record.id,
+                    name = root.optString("name", record.name),
+                    width = root.optInt("width", record.width),
+                    height = root.optInt("height", record.height),
+                    layers = layers
+                )
+            }.getOrNull()
+            if (restored != null) return restored
+        }
+
         record.samplePlate?.let { plateName ->
             runCatching { SamplePlate.valueOf(plateName) }.getOrNull()?.let { plate ->
                 val sample = StudioPresets.loadSampleDocument(context, plate)
-                val savedFile = File(projectDir(context), "${record.id}_image.png")
+                val savedFile = File(dir, "${record.id}_image.png")
                 if (!savedFile.exists()) {
                     return sample.copy(id = record.id, name = record.name)
                 }
             }
         }
-        val imageFile = File(projectDir(context), "${record.id}_image.png")
+        val imageFile = File(dir, "${record.id}_image.png")
         if (!imageFile.exists()) return null
         val bmp = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return null
         return KromaDocument(
@@ -171,11 +383,20 @@ object ProjectRepository {
 
     fun deleteProject(context: Context, id: String): List<ProjectRecord> {
         val dir = projectDir(context)
-        File(dir, "${id}_thumb.jpg").delete()
-        File(dir, "${id}_image.png").delete()
+        deleteProjectFiles(dir, id)
         val updated = loadProjects(context).filterNot { it.id == id }
         writeIndex(context, updated)
         return updated
+    }
+
+    private fun deleteProjectFiles(dir: File, id: String) {
+        File(dir, "${id}_thumb.jpg").delete()
+        File(dir, "${id}_image.png").delete()
+        manifestFile(dir, id).delete()
+        val prefix = "${id}_layer_"
+        dir.listFiles()?.forEach { f ->
+            if (f.name.startsWith(prefix)) f.delete()
+        }
     }
 
     private fun saveThumbnail(source: Bitmap, outFile: File) {

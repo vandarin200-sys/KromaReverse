@@ -42,11 +42,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +68,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,27 +83,32 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
+import com.example.engine.model.CanvasTool
+import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.DrawerTab
 import com.example.ui.AppScreen
 import com.example.ui.KromaUiState
 import com.example.ui.KromaViewModel
-import com.example.ui.components.ActionsPanel
+import com.example.ui.components.ActionsStudioPanel
 import com.example.ui.components.AdjustCurvesPanel
 import com.example.ui.components.AssetsVaultPanel
 import com.example.ui.components.BottomToolBar
+import com.example.ui.components.CanvasSettingsSheet
 import com.example.ui.components.CanvasViewport
 import com.example.ui.components.ColorPickerPanel
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
+import com.example.ui.components.HistorySheet
 import com.example.ui.components.ImagePlacementOverlay
 import com.example.ui.components.LandingScreen
 import com.example.ui.components.LayersAtelierPanel
+import com.example.ui.components.LayerStylesStudioPanel
 import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
-import com.example.ui.components.StylesPanel
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.ToolGridPopover
+import com.example.ui.components.TransformLayerDialog
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -202,6 +217,37 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.exportToUri(context, uri, ExportFormat.PSD, docId)
     }
 
+    var pendingExportActionId by remember { mutableStateOf<String?>(null) }
+    var pendingExportStyleId by remember { mutableStateOf<String?>(null) }
+
+    val atnExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val setId = pendingExportActionId
+        pendingExportActionId = null
+        if (uri != null) vm.exportAtnToUri(context, uri, setId)
+    }
+
+    val actionsJsonExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) vm.exportActionsJsonToUri(context, uri)
+    }
+
+    val aslExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val styleId = pendingExportStyleId
+        pendingExportStyleId = null
+        if (uri != null) vm.exportAslToUri(context, uri, styleId)
+    }
+
+    val patternPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) vm.importPatternUri(context, uri)
+    }
+
     val launchExportForDoc: (String?, ExportFormat) -> Unit = { docId, format ->
         val targetDoc = if (docId != null) {
             state.openDocuments.firstOrNull { it.id == docId } ?: state.document
@@ -254,6 +300,20 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     onDeleteFont = { rec -> vm.deleteCustomFont(context, rec) },
                     onExport = { fmt -> launchExportForDoc(state.activeDocId, fmt) },
                     onExportDoc = { docId, fmt -> launchExportForDoc(docId, fmt) },
+                    onExportAtn = { setId ->
+                        pendingExportActionId = setId
+                        val name = state.actionSets.firstOrNull { it.id == setId }?.name?.replace(' ', '_') ?: "kroma_actions"
+                        atnExporter.launch("${name}.atn")
+                    },
+                    onExportActionsJson = { actionsJsonExporter.launch("kroma_actions.json") },
+                    onExportAsl = { styleId ->
+                        pendingExportStyleId = styleId
+                        val name = state.importedStyles.firstOrNull { it.id == styleId }?.name?.replace(' ', '_') ?: "kroma_styles"
+                        aslExporter.launch("${name}.asl")
+                    },
+                    onImportPattern = {
+                        patternPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
                     onBackToHome = vm::returnToHome
                 )
             }
@@ -274,16 +334,39 @@ private fun KromaStudioScreen(
     onDeleteFont: (CustomFontRecord) -> Unit,
     onExport: (ExportFormat) -> Unit,
     onExportDoc: (String, ExportFormat) -> Unit,
+    onExportAtn: (String?) -> Unit,
+    onExportActionsJson: () -> Unit,
+    onExportAsl: (String?) -> Unit,
+    onImportPattern: () -> Unit,
     onBackToHome: () -> Unit
 ) {
+    val context = LocalContext.current
     var overflowSheetOpen by remember { mutableStateOf(false) }
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioBackdrop)
+            .onPreviewKeyEvent { event ->
+                if (state.activeTextEditor != null || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z -> { vm.redo(); true }
+                    event.isCtrlPressed && event.key == Key.Z -> { vm.undo(); true }
+                    event.isCtrlPressed && event.key == Key.A -> { vm.selectAll(); true }
+                    event.isCtrlPressed && event.key == Key.D -> { vm.deselect(); true }
+                    event.isCtrlPressed && event.key == Key.J -> { vm.duplicateSelectedLayer(); true }
+                    event.isCtrlPressed && event.key == Key.T -> { vm.toggleTransformDialog(true); true }
+                    !event.isCtrlPressed && event.key == Key.B -> { vm.selectTool(CanvasTool.BRUSH); true }
+                    !event.isCtrlPressed && event.key == Key.E -> { vm.selectTool(CanvasTool.ERASER); true }
+                    !event.isCtrlPressed && event.key == Key.V -> { vm.selectTool(CanvasTool.PAN); true }
+                    !event.isCtrlPressed && event.key == Key.H -> { vm.selectTool(CanvasTool.HAND); true }
+                    !event.isCtrlPressed && event.key == Key.Z -> { vm.selectTool(CanvasTool.ZOOM); true }
+                    else -> false
+                }
+            }
     ) {
         val isExpandedWidth = maxWidth >= 760.dp
 
@@ -339,6 +422,11 @@ private fun KromaStudioScreen(
                                     loupe = state.loupe,
                                     hudMessage = state.hudMessage,
                                     canvasBackdropMode = state.canvasBackdropMode,
+                                    appearance = state.canvasAppearance,
+                                    selectionState = state.selectionState,
+                                    zoomCommand = state.zoomCommand,
+                                    docWidthOverride = state.document?.width,
+                                    docHeightOverride = state.document?.height,
                                     canUndo = state.canUndo,
                                     canRedo = state.canRedo,
                                     brushColor = state.activeBrushColor,
@@ -354,16 +442,22 @@ private fun KromaStudioScreen(
                                     onTwoFingerUndo = { vm.undo() },
                                     onThreeFingerRedo = { vm.redo() },
                                     onZoomChange = vm::updateZoomReadout,
+                                    suppressTapText = state.activeTextEditor != null,
+                                    onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
                                     onViewportTransformChange = { z, p ->
                                         canvasZoom = z
                                         canvasPanOffset = p
                                     },
+                                    onViewportTransform = { viewportTransform = it },
                                     onStrokeStart = vm::beginBrushStroke,
                                     onStrokeMove = vm::continueBrushStroke,
                                     onStrokeEnd = vm::endBrushStroke,
                                     onPaintRemove = vm::appendRemoveStrokePoint,
                                     onPaintClone = vm::paintCloneStroke,
                                     onTapText = vm::openTextEditorAt,
+                                    onCommitSelection = vm::setSelection,
+                                    onCommitShape = vm::drawShapeOnActiveLayer,
+                                    onCommitCrop = vm::cropDocument,
                                     onUpdateLoupe = vm::updateLoupe,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -376,6 +470,7 @@ private fun KromaStudioScreen(
                                             docHeight = doc.height,
                                             zoom = canvasZoom,
                                             panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform,
                                             onUpdate = vm::updateTextEditor
                                         )
                                     }
@@ -411,6 +506,10 @@ private fun KromaStudioScreen(
                                     onImportAsset = onImportFile,
                                     onImportPhoto = onImportPhoto,
                                     onExport = onExport,
+                                    onExportAtn = onExportAtn,
+                                    onExportActionsJson = onExportActionsJson,
+                                    onExportAsl = onExportAsl,
+                                    onImportPattern = onImportPattern,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -436,6 +535,11 @@ private fun KromaStudioScreen(
                                 loupe = state.loupe,
                                 hudMessage = state.hudMessage,
                                 canvasBackdropMode = state.canvasBackdropMode,
+                                appearance = state.canvasAppearance,
+                                selectionState = state.selectionState,
+                                zoomCommand = state.zoomCommand,
+                                docWidthOverride = state.document?.width,
+                                docHeightOverride = state.document?.height,
                                 canUndo = state.canUndo,
                                 canRedo = state.canRedo,
                                 brushColor = state.activeBrushColor,
@@ -451,16 +555,22 @@ private fun KromaStudioScreen(
                                 onTwoFingerUndo = { vm.undo() },
                                 onThreeFingerRedo = { vm.redo() },
                                 onZoomChange = vm::updateZoomReadout,
+                                suppressTapText = state.activeTextEditor != null,
+                                onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
                                 onViewportTransformChange = { z, p ->
                                     canvasZoom = z
                                     canvasPanOffset = p
                                 },
+                                onViewportTransform = { viewportTransform = it },
                                 onStrokeStart = vm::beginBrushStroke,
                                 onStrokeMove = vm::continueBrushStroke,
                                 onStrokeEnd = vm::endBrushStroke,
                                 onPaintRemove = vm::appendRemoveStrokePoint,
                                 onPaintClone = vm::paintCloneStroke,
                                 onTapText = vm::openTextEditorAt,
+                                onCommitSelection = vm::setSelection,
+                                onCommitShape = vm::drawShapeOnActiveLayer,
+                                onCommitCrop = vm::cropDocument,
                                 onUpdateLoupe = vm::updateLoupe,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -473,6 +583,7 @@ private fun KromaStudioScreen(
                                         docHeight = doc.height,
                                         zoom = canvasZoom,
                                         panOffset = canvasPanOffset,
+                                        viewportTransform = viewportTransform,
                                         onUpdate = vm::updateTextEditor
                                     )
                                 }
@@ -522,6 +633,10 @@ private fun KromaStudioScreen(
                                     onImportAsset = onImportFile,
                                     onImportPhoto = onImportPhoto,
                                     onExport = onExport,
+                                    onExportAtn = onExportAtn,
+                                    onExportActionsJson = onExportActionsJson,
+                                    onExportAsl = onExportAsl,
+                                    onImportPattern = onImportPattern,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -652,6 +767,12 @@ private fun KromaStudioScreen(
                 onDeleteFont = onDeleteFont,
                 onCancel = vm::cancelTextEditor,
                 onCommit = vm::commitTextEditor,
+                googleFontResults = state.googleFontResults,
+                googleFontSearching = state.googleFontSearching,
+                googleFontInstallingFamily = state.googleFontInstallingFamily,
+                googleFontError = state.googleFontError,
+                onSearchGoogleFonts = vm::searchGoogleFonts,
+                onInstallGoogleFont = { fam -> vm.installGoogleFont(context, fam) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .widthIn(max = 560.dp)
@@ -720,6 +841,21 @@ private fun KromaStudioScreen(
 
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
+                SheetActionRow(Icons.Rounded.Tune, "Kanvas & Zoom (Guide / Grid / Ruler)", InkPrimary) {
+                    overflowSheetOpen = false
+                    vm.toggleCanvasSettingsSheet(true)
+                }
+                SheetActionRow(Icons.Rounded.History, "Riwayat Perubahan (History)", InkPrimary) {
+                    overflowSheetOpen = false
+                    vm.toggleHistorySheet(true)
+                }
+                SheetActionRow(Icons.Rounded.OpenWith, "Transformasi Numerik (Ctrl+T)", InkPrimary) {
+                    overflowSheetOpen = false
+                    vm.toggleTransformDialog(true)
+                }
+
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+
                 SheetActionRow(Icons.Rounded.Image, "Simpan sebagai PNG", InkPrimary) {
                     overflowSheetOpen = false
                     onExport(ExportFormat.PNG)
@@ -743,6 +879,44 @@ private fun KromaStudioScreen(
             }
         }
     }
+
+    if (state.showCanvasSettingsSheet) {
+        CanvasSettingsSheet(
+            zoomPercent = (state.zoomReadout * 100f).toInt(),
+            appearance = state.canvasAppearance,
+            onZoomCommand = vm::sendZoomCommand,
+            onUpdateAppearance = vm::updateCanvasAppearance,
+            onAddHGuide = { vm.addHorizontalGuide(0.5f) },
+            onAddVGuide = { vm.addVerticalGuide(0.5f) },
+            onClearGuides = vm::clearGuides,
+            onDismiss = { vm.toggleCanvasSettingsSheet(false) }
+        )
+    }
+
+    if (state.showHistorySheet) {
+        HistorySheet(
+            entries = state.historyEntries,
+            activeIndex = state.historyIndex,
+            onJumpToIndex = vm::jumpToHistory,
+            onDismiss = { vm.toggleHistorySheet(false) }
+        )
+    }
+
+    if (state.showTransformDialog) {
+        val targetLayer = state.document?.layers?.firstOrNull { it.id == state.selectedLayerId }
+            ?: state.document?.layers?.lastOrNull()
+        if (targetLayer != null) {
+            TransformLayerDialog(
+                layer = targetLayer,
+                onFlipH = vm::flipSelectedLayerHorizontal,
+                onFlipV = vm::flipSelectedLayerVertical,
+                onApply = { ox, oy, sx, sy, rot ->
+                    vm.updateLayerTransform(targetLayer.id, ox, oy, sx, sy, rot, recordUndo = true)
+                },
+                onDismiss = { vm.toggleTransformDialog(false) }
+            )
+        }
+    }
 }
 
 @Composable
@@ -752,6 +926,10 @@ private fun DrawerContent(
     onImportAsset: () -> Unit,
     onImportPhoto: () -> Unit,
     onExport: (ExportFormat) -> Unit,
+    onExportAtn: (String?) -> Unit,
+    onExportActionsJson: () -> Unit,
+    onExportAsl: (String?) -> Unit,
+    onImportPattern: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
@@ -819,7 +997,23 @@ private fun DrawerContent(
                     onSelectBackdrop = vm::setCanvasBackdropMode,
                     onStyleChange = vm::updateSelectedStyle,
                     onImportAsl = onImportAsset,
-                    onExport = onExport
+                    onExport = onExport,
+                    onRenameLayer = vm::renameLayer,
+                    onToggleLock = vm::toggleLayerLock,
+                    onGroupSelected = vm::groupSelectedLayers,
+                    onUngroup = vm::ungroupLayer,
+                    onToggleGroupExpanded = vm::toggleGroupExpanded,
+                    onToggleMultiSelect = vm::toggleMultiSelectLayer,
+                    onMergeVisible = vm::mergeVisibleLayers,
+                    onFlattenImage = vm::flattenImage,
+                    onCopyLayer = vm::copyLayer,
+                    onPasteLayer = vm::pasteLayer,
+                    onClearLayer = vm::clearLayer,
+                    onSearchChange = vm::updateLayerSearchQuery,
+                    onOpenTransform = { vm.toggleTransformDialog(true) },
+                    onSelectAll = vm::selectAll,
+                    onDeselect = vm::deselect,
+                    onInvertSelection = vm::invertSelection
                 )
                 DrawerTab.ADJUST -> AdjustCurvesPanel(
                     state = state,
@@ -828,19 +1022,51 @@ private fun DrawerContent(
                     onResetCurve = vm::resetActiveCurve,
                     onAdjustChange = vm::updateActiveAdjustment
                 )
-                DrawerTab.STYLES -> StylesPanel(
+                DrawerTab.STYLES -> LayerStylesStudioPanel(
                     state = state,
                     onStyleChange = vm::updateSelectedStyle,
                     onApplyImportedStyle = vm::applyImportedStyle,
-                    onImportAsl = onImportAsset
+                    onSavePreset = vm::saveCurrentStylePreset,
+                    onDuplicatePreset = vm::duplicateStylePreset,
+                    onRenamePreset = vm::renameStylePreset,
+                    onDeletePreset = vm::deleteStylePreset,
+                    onToggleFavorite = vm::toggleStyleFavorite,
+                    onResetAll = vm::resetSelectedLayerStyle,
+                    onRasterize = vm::rasterizeSelectedLayerStyle,
+                    onSearchChange = vm::updateStyleSearchQuery,
+                    onFilterChange = vm::updateStyleFilterTab,
+                    onSortChange = vm::updateStyleSortMode,
+                    onImportAsl = onImportAsset,
+                    onExportAsl = onExportAsl,
+                    onImportPattern = onImportPattern
                 )
-                DrawerTab.ACTIONS -> ActionsPanel(
+                DrawerTab.ACTIONS -> ActionsStudioPanel(
                     state = state,
                     onSelectSet = vm::selectActionSet,
-                    onToggleStep = vm::toggleActionStepEnabled,
+                    onToggleExpanded = vm::toggleActionExpanded,
+                    onToggleFavorite = vm::toggleActionFavorite,
+                    onCreateAction = vm::createNewAction,
+                    onRenameAction = vm::renameAction,
+                    onDuplicateAction = vm::duplicateAction,
+                    onDeleteAction = vm::deleteAction,
+                    onStartRecording = vm::startRecordingAction,
+                    onStopRecording = vm::stopRecordingAction,
+                    onStopPlayback = vm::stopPlayback,
                     onRunSet = vm::runActionSet,
+                    onPlayFolder = vm::playEntireFolder,
                     onRunStep = vm::runSingleActionStep,
-                    onImportAtn = onImportAsset
+                    onSelectStep = vm::selectActionStep,
+                    onToggleStep = vm::toggleActionStepEnabled,
+                    onToggleStepDialog = vm::toggleActionStepDialog,
+                    onMoveStep = vm::moveActionStep,
+                    onDeleteStep = vm::deleteActionStep,
+                    onUpdateStepOp = vm::updateActionStepOp,
+                    onSearchChange = vm::updateActionSearchQuery,
+                    onFilterChange = vm::updateActionFilterTab,
+                    onDismissReport = vm::dismissPlaybackReport,
+                    onImportFile = onImportAsset,
+                    onExportAtn = onExportAtn,
+                    onExportJson = onExportActionsJson
                 )
                 DrawerTab.ASSETS -> AssetsVaultPanel(
                     state = state,

@@ -5,9 +5,11 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import com.example.engine.retouch.SelectionEngine
 import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.BlendMode
 import com.example.engine.model.CurvePoint
@@ -38,20 +40,33 @@ object CompositorEngine {
         doc: KromaDocument,
         lutCatalog: Map<String, Lut3D>,
         maxDim: Int = 720,
-        showFallbackWireframe: Boolean = true
+        showFallbackWireframe: Boolean = true,
+        excludedLayerIds: Set<String> = emptySet()
     ): Bitmap {
-        val scale = if (maxOf(doc.width, doc.height) > maxDim) {
-            maxDim.toFloat() / maxOf(doc.width, doc.height).toFloat()
-        } else 1f
+        val scale = SelectionEngine.computeSmartPreviewScale(doc.width, doc.height, maxDim = maxDim)
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 
         val accum = IntArray(w * h) // Transparent starting canvas
         val fallbackOverlays = mutableListOf<Pair<LayerNode, RectF>>()
+        val layerById = doc.layers.associateBy { it.id }
+
+        fun isEffectivelyVisible(layer: LayerNode): Boolean {
+            if (layer.id in excludedLayerIds) return false
+            var cur: LayerNode? = layer
+            var guard = 0
+            while (cur != null && guard < 16) {
+                if (!cur.visible) return false
+                cur = cur.parentId?.let { layerById[it] }
+                guard++
+            }
+            return true
+        }
 
         for (index in doc.layers.indices) {
             val layer = doc.layers[index]
-            if (!layer.visible || layer.opacity <= 0.001f) continue
+            if (layer.kind == LayerKind.GROUP) continue
+            if (!isEffectivelyVisible(layer) || layer.opacity <= 0.001f) continue
 
             val effAlpha = (layer.opacity * layer.fill).coerceIn(0f, 1f)
 
@@ -76,26 +91,69 @@ object CompositorEngine {
                 }
 
                 LayerKind.RASTER, LayerKind.SMART_OBJECT, LayerKind.TYPE_LAYER, LayerKind.GROUP -> {
-                    if (layer.style.hasAnyActive()) {
-                        applyOuterLayerStyles(accum, w, h, layer.style, scale)
-                    }
-                    val src = layer.bitmap
+                    val textState = layer.textState
+                    val dynamicTextBmp = if (layer.kind == LayerKind.TYPE_LAYER && textState != null) {
+                        if (!textState.visible || textState.text.isEmpty()) null
+                        else TextRenderer.renderLayerBitmap(w, h, textState)
+                    } else null
+                    val src = dynamicTextBmp ?: layer.bitmap
                     if (src != null && !src.isRecycled) {
                         val ox = (layer.offsetX * scale).toInt()
                         val oy = (layer.offsetY * scale).toInt()
-                        val targetW = w
-                        val targetH = h
-                        val scaled = if (src.width != targetW || src.height != targetH) {
-                            Bitmap.createScaledBitmap(src, targetW, targetH, true)
-                        } else src
-                        blendBitmap(accum, w, h, scaled, ox, oy, effAlpha, layer.blendMode, layer.mask, layer.clippedToBelow)
-                        if (scaled !== src) scaled.recycle()
-                    }
-                    if (layer.style.colorOverlayEnabled || layer.style.gradientOverlayEnabled ||
-                        layer.style.innerShadowEnabled || layer.style.innerGlowEnabled ||
-                        layer.style.satinEnabled || layer.style.strokeEnabled || layer.style.bevelEmbossDeclared
-                    ) {
-                        applyForegroundLayerStyles(accum, w, h, layer.style, scale)
+                        val hasTransform = abs(layer.scaleX - 1f) > 0.005f ||
+                            abs(layer.scaleY - 1f) > 0.005f ||
+                            abs(layer.rotationDeg) > 0.25f
+
+                        // Materialize positioned/scaled layer into document-sized canvas for silhouette-accurate FX
+                        val needsStyle = layer.style.hasAnyActive()
+                        val workingBmp: Bitmap
+                        val ownsWorking: Boolean
+                        if (hasTransform || needsStyle) {
+                            workingBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val tc = Canvas(workingBmp)
+                            val m = Matrix().apply {
+                                val sx = (w.toFloat() / src.width.coerceAtLeast(1)) * layer.scaleX
+                                val sy = (h.toFloat() / src.height.coerceAtLeast(1)) * layer.scaleY
+                                postTranslate(-src.width * 0.5f, -src.height * 0.5f)
+                                postScale(sx, sy)
+                                postRotate(layer.rotationDeg)
+                                postTranslate(w * 0.5f + ox, h * 0.5f + oy)
+                            }
+                            tc.drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                            ownsWorking = true
+                        } else {
+                            workingBmp = if (src.width != w || src.height != h) {
+                                Bitmap.createScaledBitmap(src, w, h, true)
+                            } else src
+                            ownsWorking = workingBmp !== src
+                        }
+
+                        // 1. Under-layer silhouette effects (Drop Shadow, Outer Glow, Outside/Center Stroke)
+                        if (needsStyle) {
+                            LayerStyleRenderer.renderUnderEffects(workingBmp, layer.style, scale)?.let { under ->
+                                val underMode = if (layer.style.dropShadowEnabled) layer.style.dropShadowBlend else layer.style.outerGlowBlend
+                                blendBitmap(accum, w, h, under, 0, 0, layer.opacity.coerceIn(0f, 1f), underMode, layer.mask, layer.clippedToBelow)
+                                under.recycle()
+                            }
+                        }
+
+                        // 2. Main layer + Interior silhouette effects (Overlays, Pattern, Satin, Inner Shadow/Glow, Bevel, Inside Stroke)
+                        val styledMain = if (needsStyle) LayerStyleRenderer.renderOverlayEffects(workingBmp, layer.style, scale) else null
+                        val mainToBlend = styledMain ?: workingBmp
+                        val effMode = if (layer.blendMode == BlendMode.NORMAL && layer.style.generalBlendMode != BlendMode.NORMAL) {
+                            layer.style.generalBlendMode
+                        } else layer.blendMode
+                        val effStyleAlpha = (effAlpha * layer.style.advancedBlendOpacity).coerceIn(0f, 1f)
+                        blendBitmap(
+                            accum, w, h, mainToBlend,
+                            if (hasTransform || needsStyle) 0 else ox,
+                            if (hasTransform || needsStyle) 0 else oy,
+                            effStyleAlpha, effMode, layer.mask, layer.clippedToBelow,
+                            blendIfStyle = if (layer.style.hasBlendIfActive()) layer.style else null
+                        )
+                        styledMain?.recycle()
+                        if (ownsWorking) workingBmp.recycle()
+                        dynamicTextBmp?.recycle()
                     }
                     if (showFallbackWireframe && (layer.kind == LayerKind.SMART_OBJECT || (layer.kind == LayerKind.TYPE_LAYER && layer.textState == null))) {
                         fallbackOverlays.add(layer to RectF(w * 0.08f, h * 0.08f, w * 0.92f, h * 0.92f))
@@ -361,7 +419,8 @@ object CompositorEngine {
         opacity: Float,
         mode: BlendMode,
         mask: com.example.engine.model.LayerMask?,
-        clippedToBelow: Boolean
+        clippedToBelow: Boolean,
+        blendIfStyle: LayerStyleSpec? = null
     ) {
         val srcPixels = IntArray(src.width * src.height)
         src.getPixels(srcPixels, 0, src.width, 0, 0, src.width, src.height)
@@ -383,20 +442,27 @@ object CompositorEngine {
                 val bg = accum[i]
                 val ba = ((bg ushr 24) and 0xFF) / 255f
                 if (clippedToBelow && ba <= 0.001f) continue
-                val a = (fgA * opacity * m).coerceIn(0f, 1f)
-                if (a <= 0.001f) continue
 
                 val sr = ((fg ushr 16) and 0xFF) / 255f
                 val sg = ((fg ushr 8) and 0xFF) / 255f
                 val sb = (fg and 0xFF) / 255f
+                val br = ((bg ushr 16) and 0xFF) / 255f
+                val bgr = ((bg ushr 8) and 0xFF) / 255f
+                val bb = (bg and 0xFF) / 255f
+
+                val blendIfA = if (blendIfStyle != null) {
+                    val srcLum = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+                    val dstLum = 0.2126f * br + 0.7152f * bgr + 0.0722f * bb
+                    LayerStyleRenderer.computeBlendIfAlpha(srcLum, dstLum, blendIfStyle)
+                } else 1f
+
+                val a = (fgA * opacity * m * blendIfA).coerceIn(0f, 1f)
+                if (a <= 0.001f) continue
 
                 if (ba <= 0.001f) {
                     accum[i] = packArgb(a, sr, sg, sb)
                     continue
                 }
-                val br = ((bg ushr 16) and 0xFF) / 255f
-                val bgr = ((bg ushr 8) and 0xFF) / 255f
-                val bb = (bg and 0xFF) / 255f
                 val (or, og, ob) = applyBlend(br, bgr, bb, sr, sg, sb, mode, i)
                 val outR = br + (or - br) * a
                 val outG = bgr + (og - bgr) * a

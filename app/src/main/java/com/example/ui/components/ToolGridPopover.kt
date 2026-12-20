@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -24,13 +27,19 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Polyline
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Square
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,18 +75,24 @@ private data class PopoverToolEntry(
 
 private val PopoverRows: List<Pair<PopoverToolEntry, PopoverToolEntry>> = listOf(
     PopoverToolEntry(CanvasTool.PAN, "Transformasi", Icons.Rounded.OpenWith) to
-        PopoverToolEntry(CanvasTool.MAGIC_SELECT, "Tongkat", Icons.Rounded.AutoAwesome),
+        PopoverToolEntry(CanvasTool.HAND, "Tangan", Icons.Rounded.PanTool),
+    PopoverToolEntry(CanvasTool.ZOOM, "Zoom", Icons.Rounded.ZoomIn) to
+        PopoverToolEntry(CanvasTool.CROP, "Potong", Icons.Rounded.Crop),
+    PopoverToolEntry(CanvasTool.RECT_SELECT, "Kotak Sel", Icons.Rounded.SelectAll) to
+        PopoverToolEntry(CanvasTool.ELLIPSE_SELECT, "Elips Sel", Icons.Rounded.RadioButtonUnchecked),
     PopoverToolEntry(CanvasTool.LASSO, "Laso", Icons.Rounded.Gesture) to
-        PopoverToolEntry(CanvasTool.FX_FILTER, "Filter FX", Icons.Rounded.AutoFixHigh),
+        PopoverToolEntry(CanvasTool.MAGIC_SELECT, "Tongkat", Icons.Rounded.AutoAwesome),
     PopoverToolEntry(CanvasTool.BRUSH, "Kuas", Icons.Rounded.Brush) to
         PopoverToolEntry(CanvasTool.ERASER, "Hapus", Icons.Rounded.CleaningServices),
     PopoverToolEntry(CanvasTool.REMOVE, "Remove", Icons.Rounded.Healing) to
         PopoverToolEntry(CanvasTool.CLONE, "Clone", Icons.Rounded.ContentCopy),
     PopoverToolEntry(CanvasTool.SMUDGE, "Noda", Icons.Rounded.BlurOn) to
         PopoverToolEntry(CanvasTool.FILL, "Ember Cat", Icons.Rounded.FormatColorFill),
-    PopoverToolEntry(CanvasTool.VECTOR, "Vektor", Icons.Rounded.Polyline) to
+    PopoverToolEntry(CanvasTool.SHAPE, "Bentuk", Icons.Rounded.Square) to
         PopoverToolEntry(CanvasTool.TEXT, "Teks", Icons.Rounded.TextFields),
-    PopoverToolEntry(CanvasTool.LOUPE, "Pipet", Icons.Rounded.Colorize) to
+    PopoverToolEntry(CanvasTool.VECTOR, "Vektor", Icons.Rounded.Polyline) to
+        PopoverToolEntry(CanvasTool.LOUPE, "Pipet", Icons.Rounded.Colorize),
+    PopoverToolEntry(CanvasTool.FX_FILTER, "Filter FX", Icons.Rounded.AutoFixHigh) to
         PopoverToolEntry(CanvasTool.ACTIONS, "Actions", Icons.Rounded.PlayCircle)
 )
 
@@ -86,6 +101,10 @@ private val PopoverRows: List<Pair<PopoverToolEntry, PopoverToolEntry>> = listOf
  */
 fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
     CanvasTool.PAN -> Icons.Rounded.OpenWith
+    CanvasTool.HAND -> Icons.Rounded.PanTool
+    CanvasTool.ZOOM -> Icons.Rounded.ZoomIn
+    CanvasTool.RECT_SELECT -> Icons.Rounded.SelectAll
+    CanvasTool.ELLIPSE_SELECT -> Icons.Rounded.RadioButtonUnchecked
     CanvasTool.MAGIC_SELECT -> Icons.Rounded.AutoAwesome
     CanvasTool.LASSO -> Icons.Rounded.Gesture
     CanvasTool.FX_FILTER -> Icons.Rounded.AutoFixHigh
@@ -95,9 +114,11 @@ fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
     CanvasTool.CLONE -> Icons.Rounded.ContentCopy
     CanvasTool.SMUDGE -> Icons.Rounded.BlurOn
     CanvasTool.FILL -> Icons.Rounded.FormatColorFill
+    CanvasTool.SHAPE -> Icons.Rounded.Square
     CanvasTool.VECTOR -> Icons.Rounded.Polyline
     CanvasTool.TEXT -> Icons.Rounded.TextFields
     CanvasTool.LOUPE -> Icons.Rounded.Colorize
+    CanvasTool.CROP -> Icons.Rounded.Crop
     CanvasTool.ACTIONS -> Icons.Rounded.PlayCircle
 }
 
@@ -124,9 +145,11 @@ fun ToolGridPopover(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 420.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(StudioSheet.copy(alpha = 0.96f))
                 .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {

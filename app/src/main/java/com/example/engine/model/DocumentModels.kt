@@ -92,104 +92,207 @@ enum class StrokePosition(val id: String, val label: String) {
 }
 
 data class LayerStyleSpec(
+    // --- Blending Options & Blend If ---
+    val generalBlendMode: BlendMode = BlendMode.NORMAL,
+    val advancedBlendOpacity: Float = 1f,
+    val blendIfThisBlack: Float = 0f,
+    val blendIfThisWhite: Float = 1f,
+    val blendIfUnderBlack: Float = 0f,
+    val blendIfUnderWhite: Float = 1f,
+    val blendIfFeather: Float = 0.08f,
+
+    // --- Drop Shadow ---
     val dropShadowEnabled: Boolean = false,
     val dropShadowColor: Int = 0xFF000000.toInt(),
     val dropShadowOpacity: Float = 0.55f,
     val dropShadowBlend: BlendMode = BlendMode.MULTIPLY,
     val dropShadowAngleDeg: Float = 135f,
+    val dropShadowUseGlobalLight: Boolean = true,
     val dropShadowDistancePx: Float = 12f,
     val dropShadowSpread: Float = 0f,
     val dropShadowBlurPx: Float = 18f,
+    val dropShadowContour: ContourCurve = ContourCurve.LINEAR,
+    val dropShadowNoise: Float = 0f,
+    val dropShadowKnockOut: Boolean = true,
 
+    // --- Inner Shadow ---
     val innerShadowEnabled: Boolean = false,
     val innerShadowColor: Int = 0xFF000000.toInt(),
     val innerShadowOpacity: Float = 0.35f,
     val innerShadowBlend: BlendMode = BlendMode.MULTIPLY,
     val innerShadowAngleDeg: Float = 135f,
+    val innerShadowUseGlobalLight: Boolean = true,
     val innerShadowDistancePx: Float = 6f,
+    val innerShadowChoke: Float = 0f,
     val innerShadowBlurPx: Float = 10f,
+    val innerShadowContour: ContourCurve = ContourCurve.LINEAR,
+    val innerShadowNoise: Float = 0f,
 
+    // --- Outer Glow ---
     val outerGlowEnabled: Boolean = false,
     val outerGlowColor: Int = 0xFFD99B26.toInt(),
+    val outerGlowUseGradient: Boolean = false,
+    val outerGlowGradientColors: IntArray = intArrayOf(0xFFD99B26.toInt(), 0xFFFFF3C4.toInt()),
     val outerGlowOpacity: Float = 0.45f,
     val outerGlowBlend: BlendMode = BlendMode.SCREEN,
+    val outerGlowTechnique: GlowTechnique = GlowTechnique.SOFTER,
     val outerGlowSpread: Float = 0f,
     val outerGlowBlurPx: Float = 20f,
+    val outerGlowContour: ContourCurve = ContourCurve.LINEAR,
+    val outerGlowRange: Float = 0.5f,
+    val outerGlowNoise: Float = 0f,
+    val outerGlowJitter: Float = 0f,
 
+    // --- Inner Glow ---
     val innerGlowEnabled: Boolean = false,
     val innerGlowColor: Int = 0xFFFFFFFF.toInt(),
+    val innerGlowUseGradient: Boolean = false,
+    val innerGlowGradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
     val innerGlowOpacity: Float = 0.35f,
     val innerGlowBlend: BlendMode = BlendMode.SCREEN,
+    val innerGlowTechnique: GlowTechnique = GlowTechnique.SOFTER,
+    val innerGlowSource: InnerGlowSource = InnerGlowSource.EDGE,
+    val innerGlowChoke: Float = 0f,
     val innerGlowBlurPx: Float = 12f,
+    val innerGlowContour: ContourCurve = ContourCurve.LINEAR,
+    val innerGlowRange: Float = 0.5f,
+    val innerGlowNoise: Float = 0f,
+    val innerGlowJitter: Float = 0f,
 
+    // --- Color Overlay ---
     val colorOverlayEnabled: Boolean = false,
     val colorOverlayColor: Int = 0xFFD99B26.toInt(),
     val colorOverlayOpacity: Float = 0.22f,
     val colorOverlayBlend: BlendMode = BlendMode.COLOR,
 
+    // --- Gradient Overlay ---
     val gradientOverlayEnabled: Boolean = false,
     val gradientOverlayColors: IntArray = intArrayOf(0xFF000000.toInt(), 0xFFD99B26.toInt()),
+    val gradientOverlayColorStops: List<GradientColorStop> = listOf(
+        GradientColorStop(0f, 0xFF000000.toInt()),
+        GradientColorStop(1f, 0xFFD99B26.toInt())
+    ),
+    val gradientOverlayOpacityStops: List<GradientOpacityStop> = listOf(
+        GradientOpacityStop(0f, 1f),
+        GradientOpacityStop(1f, 1f)
+    ),
+    val gradientOverlayStyle: GradientOverlayStyle = GradientOverlayStyle.LINEAR,
     val gradientOverlayOpacity: Float = 0.45f,
     val gradientOverlayAngleDeg: Float = 90f,
+    val gradientOverlayScale: Float = 1f,
+    val gradientOverlayAlignWithLayer: Boolean = true,
+    val gradientOverlayReverse: Boolean = false,
+    val gradientOverlayDither: Boolean = true,
     val gradientOverlayBlend: BlendMode = BlendMode.OVERLAY,
 
+    // --- Pattern Overlay ---
+    val patternOverlayEnabled: Boolean = false,
+    val patternOverlayId: String = "pat_halftone",
+    val patternOverlayKind: PatternStyleKind = PatternStyleKind.HALFTONE,
+    val patternOverlayBlend: BlendMode = BlendMode.NORMAL,
+    val patternOverlayOpacity: Float = 0.45f,
+    val patternOverlayScale: Float = 1f,
+    val patternOverlayLinkWithLayer: Boolean = true,
+
+    // --- Satin ---
     val satinEnabled: Boolean = false,
     val satinColor: Int = 0xFF000000.toInt(),
+    val satinBlend: BlendMode = BlendMode.MULTIPLY,
     val satinOpacity: Float = 0.35f,
     val satinAngleDeg: Float = 19f,
     val satinDistancePx: Float = 11f,
     val satinBlurPx: Float = 14f,
+    val satinContour: ContourCurve = ContourCurve.LINEAR,
+    val satinAntiAliased: Boolean = true,
+    val satinInvert: Boolean = true,
 
+    // --- Stroke ---
     val strokeEnabled: Boolean = false,
     val strokeColor: Int = 0xFFE8E8E6.toInt(),
     val strokeWidthPx: Float = 3f,
     val strokeOpacity: Float = 0.85f,
     val strokePosition: StrokePosition = StrokePosition.OUTSIDE,
     val strokeBlend: BlendMode = BlendMode.NORMAL,
+    val strokeFillType: StrokeFillType = StrokeFillType.COLOR,
+    val strokeGradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
+    val strokePatternKind: PatternStyleKind = PatternStyleKind.HALFTONE,
 
+    // --- Bevel & Emboss ---
     val bevelEmbossDeclared: Boolean = false,
+    val bevelStyle: BevelStyle = BevelStyle.INNER_BEVEL,
+    val bevelTechnique: GlowTechnique = GlowTechnique.SOFTER,
+    val bevelDirection: BevelDirection = BevelDirection.UP,
     val bevelDepth: Float = 0.5f,
     val bevelSizePx: Float = 6f,
+    val bevelSoftenPx: Float = 1f,
     val bevelAngleDeg: Float = 120f,
+    val bevelAltitudeDeg: Float = 30f,
+    val bevelUseGlobalLight: Boolean = true,
+    val bevelGlossContour: ContourCurve = ContourCurve.LINEAR,
+    val bevelAntiAliased: Boolean = true,
+    val bevelHighlightMode: BlendMode = BlendMode.SCREEN,
+    val bevelHighlightColor: Int = 0xFFFFFFFF.toInt(),
     val bevelHighlightOpacity: Float = 0.65f,
+    val bevelShadowMode: BlendMode = BlendMode.MULTIPLY,
+    val bevelShadowColor: Int = 0xFF000000.toInt(),
     val bevelShadowOpacity: Float = 0.55f,
+    val bevelContourEnabled: Boolean = false,
+    val bevelTextureEnabled: Boolean = false,
+    val bevelTextureKind: PatternStyleKind = PatternStyleKind.FILM_GRAIN,
+    val bevelTextureDepth: Float = 0.35f,
 
     val globalLightAngleDeg: Float = 120f
 ) {
+    fun hasBlendIfActive(): Boolean =
+        blendIfThisBlack > 0.005f || blendIfThisWhite < 0.995f ||
+            blendIfUnderBlack > 0.005f || blendIfUnderWhite < 0.995f
+
     fun hasAnyActive(): Boolean =
         dropShadowEnabled || innerShadowEnabled || outerGlowEnabled || innerGlowEnabled ||
-            colorOverlayEnabled || gradientOverlayEnabled || satinEnabled ||
-            strokeEnabled || bevelEmbossDeclared
+            colorOverlayEnabled || gradientOverlayEnabled || patternOverlayEnabled ||
+            satinEnabled || strokeEnabled || bevelEmbossDeclared || hasBlendIfActive()
 
     fun activeCount(): Int = listOf(
         dropShadowEnabled, innerShadowEnabled, outerGlowEnabled, innerGlowEnabled,
-        colorOverlayEnabled, gradientOverlayEnabled, satinEnabled, strokeEnabled, bevelEmbossDeclared
+        colorOverlayEnabled, gradientOverlayEnabled, patternOverlayEnabled,
+        satinEnabled, strokeEnabled, bevelEmbossDeclared, hasBlendIfActive()
     ).count { it }
 
     fun activeTier(): CompatibilityTier = when {
-        bevelEmbossDeclared || satinEnabled -> CompatibilityTier.EMULATED
-        innerShadowEnabled || innerGlowEnabled || outerGlowEnabled || gradientOverlayEnabled -> CompatibilityTier.EMULATED
+        bevelEmbossDeclared || satinEnabled || patternOverlayEnabled -> CompatibilityTier.EMULATED
+        innerShadowEnabled || innerGlowEnabled || outerGlowEnabled || gradientOverlayEnabled || hasBlendIfActive() -> CompatibilityTier.EMULATED
         else -> CompatibilityTier.NATIVE_GPU
     }
 
     fun summaryLabels(): List<String> = buildList {
+        if (hasBlendIfActive()) add("Blend If")
         if (dropShadowEnabled) add("Drop Shadow")
         if (innerShadowEnabled) add("Inner Shadow")
         if (outerGlowEnabled) add("Outer Glow")
         if (innerGlowEnabled) add("Inner Glow")
+        if (bevelEmbossDeclared) add("Bevel")
+        if (satinEnabled) add("Satin")
         if (colorOverlayEnabled) add("Color Overlay")
         if (gradientOverlayEnabled) add("Gradient")
-        if (satinEnabled) add("Satin")
+        if (patternOverlayEnabled) add("Pattern")
         if (strokeEnabled) add("Stroke ${strokeWidthPx.toInt()}px")
-        if (bevelEmbossDeclared) add("Bevel")
     }
+
+    fun effectiveDropShadowAngle(): Float = if (dropShadowUseGlobalLight) globalLightAngleDeg else dropShadowAngleDeg
+    fun effectiveInnerShadowAngle(): Float = if (innerShadowUseGlobalLight) globalLightAngleDeg else innerShadowAngleDeg
+    fun effectiveBevelAngle(): Float = if (bevelUseGlobalLight) globalLightAngleDeg else bevelAngleDeg
 }
 
 data class ImportedLayerStyle(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val sourceFile: String,
-    val spec: LayerStyleSpec
+    val spec: LayerStyleSpec,
+    val category: LibrarySourceCategory = LibrarySourceCategory.IMPORTED,
+    val favorite: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val lastUsedAtMs: Long = 0L,
+    val warnings: List<String> = emptyList()
 )
 
 data class LayerMask(
@@ -239,21 +342,38 @@ enum class TextPanelTab(val label: String) {
 }
 
 data class TextBoxState(
+    val id: String = UUID.randomUUID().toString(),
     val editingLayerId: String? = null,
     val text: String = "",
     val centerNormX: Float = 0.5f,
     val centerNormY: Float = 0.42f,
-    val boxWidthNorm: Float = 0.42f,
+    val boxWidthNorm: Float = 0.46f,
+    val boxHeightNorm: Float = 0f, // 0 = auto fit wrapped text height
     val rotationDeg: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val lockAspectRatio: Boolean = true,
+    val opacity: Float = 1f,
+    val visible: Boolean = true,
     val fontOption: TextFontOption = TextFontOption.SANS_BOLD,
     val customFontId: String? = null,
     val customFontName: String? = null,
+    val fontWeight: Int = 700, // 400 normal, 500 medium, 600 semibold, 700 bold, 900 black
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strikethrough: Boolean = false,
     val align: TextAlignMode = TextAlignMode.CENTER,
     val orientation: TextOrientation = TextOrientation.HORIZONTAL,
     val fontSizePx: Float = 64f,
     val textColor: Int = 0xFF111214.toInt(),
     val strokeWidthPx: Float = 0f,
     val strokeColor: Int = 0xFFFFFFFF.toInt(),
+    val shadowEnabled: Boolean = false,
+    val shadowColor: Int = 0x99000000.toInt(),
+    val shadowBlurPx: Float = 8f,
+    val shadowOffsetX: Float = 4f,
+    val shadowOffsetY: Float = 5f,
     val bgEnabled: Boolean = false,
     val bgColor: Int = 0xFFFFFFFF.toInt(),
     val bgAlpha: Float = 0.96f,
@@ -263,8 +383,23 @@ data class TextBoxState(
     val bgBorderColor: Int = 0xFF111214.toInt(),
     val letterSpacing: Float = 0f,
     val lineHeightMul: Float = 1.15f,
+    val paragraphSpacingPx: Float = 0f,
     val activeTab: TextPanelTab = TextPanelTab.TEXT
-)
+) {
+    fun buildTransformMatrix(docRectLeft: Float, docRectTop: Float, docRectW: Float, docRectH: Float): TextTransformMatrix =
+        TextTransformMatrix(
+            centerX = docRectLeft + centerNormX * docRectW,
+            centerY = docRectTop + centerNormY * docRectH,
+            rotationDeg = rotationDeg,
+            scaleX = scaleX,
+            scaleY = scaleY
+        )
+
+    fun layerDisplayName(fallback: String = "Teks"): String {
+        val line = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        return if (line.isBlank()) fallback else line.take(24)
+    }
+}
 
 data class LayerNode(
     val id: String = UUID.randomUUID().toString(),
@@ -287,7 +422,12 @@ data class LayerNode(
     val adjustment: AdjustmentParams? = null,
     val style: LayerStyleSpec = LayerStyleSpec(),
     val textState: TextBoxState? = null,
-    val fallbackNote: String? = null
+    val fallbackNote: String? = null,
+    val parentId: String? = null,
+    val expanded: Boolean = true,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val rotationDeg: Float = 0f
 ) {
     fun effectiveTier(): CompatibilityTier = when {
         kind == LayerKind.TYPE_LAYER && textState != null -> CompatibilityTier.NATIVE_GPU
@@ -421,6 +561,28 @@ sealed interface ActionOp {
     data class DuplicateLayer(val suffix: String = "Copy") : ActionOp
     data class FlipLayer(val horizontal: Boolean) : ActionOp
     data object MergeDown : ActionOp
+    // Extended Photoshop-grade recorded & playable operations
+    data class RenameLayer(val newName: String) : ActionOp
+    data class DeleteLayer(val layerName: String? = null) : ActionOp
+    data class MoveLayerOrder(val delta: Int) : ActionOp
+    data class TransformLayer(
+        val offsetX: Int = 0,
+        val offsetY: Int = 0,
+        val scaleX: Float = 1f,
+        val scaleY: Float = 1f,
+        val rotationDeg: Float = 0f
+    ) : ActionOp
+    data class ResizeDocument(val width: Int, val height: Int, val isCanvasResize: Boolean = false) : ActionOp
+    data class CropNormalized(val left: Float, val top: Float, val right: Float, val bottom: Float) : ActionOp
+    data class RotateDocument(val angleDeg: Float) : ActionOp
+    data class GaussianBlur(val radiusPx: Float) : ActionOp
+    data class Sharpen(val amount: Float) : ActionOp
+    data class LevelsAdjust(val gamma: Float = 1f, val blackPoint: Float = 0f, val whitePoint: Float = 1f) : ActionOp
+    data class ColorBalanceAdjust(val cyanRed: Float = 0f, val magentaGreen: Float = 0f, val yellowBlue: Float = 0f) : ActionOp
+    data class HueSaturationAdjust(val hueDeg: Float = 0f, val saturation: Float = 0f, val lightness: Float = 0f) : ActionOp
+    data class FillColor(val color: Int, val opacity: Float = 1f) : ActionOp
+    data class SelectOp(val shape: SelectionShape = SelectionShape.ALL, val clear: Boolean = false) : ActionOp
+    data class AddTextOp(val text: String, val fontSizePx: Float = 64f, val color: Int = 0xFF111214.toInt()) : ActionOp
     data class UnsupportedAdobeStep(val eventId: String, val reason: String) : ActionOp
 }
 
@@ -433,14 +595,22 @@ data class ActionStep(
     val enabled: Boolean = true,
     val status: ActionStepStatus = ActionStepStatus.IDLE,
     val lastDurationMs: Long = 0L,
-    val paramsSummary: String = ""
+    val paramsSummary: String = "",
+    val withDialog: Boolean = false,
+    val targetLayerName: String? = null,
+    val lastError: String? = null
 )
 
 data class ActionSet(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val source: String = "Built-in .atn IR",
-    val steps: List<ActionStep>
+    val steps: List<ActionStep>,
+    val category: LibrarySourceCategory = LibrarySourceCategory.BUILT_IN,
+    val expanded: Boolean = true,
+    val favorite: Boolean = false,
+    val folderName: String = "Default Set",
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 data class KromaDocument(
@@ -469,6 +639,10 @@ data class PixelDiffMetrics(
 
 enum class CanvasTool(val label: String) {
     PAN("Transformasi"),
+    HAND("Tangan"),
+    ZOOM("Zoom"),
+    RECT_SELECT("Kotak"),
+    ELLIPSE_SELECT("Elips"),
     MAGIC_SELECT("Tongkat"),
     LASSO("Laso"),
     FX_FILTER("Filter"),
@@ -478,9 +652,11 @@ enum class CanvasTool(val label: String) {
     CLONE("Clone"),
     SMUDGE("Noda"),
     FILL("Ember Cat"),
+    SHAPE("Bentuk"),
     VECTOR("Vektor"),
     TEXT("Teks"),
     LOUPE("Pipet"),
+    CROP("Potong"),
     ACTIONS("Actions")
 }
 
@@ -515,3 +691,67 @@ data class LoupeState(
     val sampledColor: Int = Color.BLACK,
     val hex: String = "#000000"
 )
+
+data class CanvasAppearanceSettings(
+    val workspaceColor: Int = 0xFF14161A.toInt(),
+    val showBorder: Boolean = true,
+    val showShadow: Boolean = true,
+    val showRuler: Boolean = false,
+    val showGrid: Boolean = false,
+    val gridSizePx: Int = 64,
+    val snapToGrid: Boolean = false,
+    val showCenterGuide: Boolean = true,
+    val horizontalGuidesNorm: List<Float> = emptyList(),
+    val verticalGuidesNorm: List<Float> = emptyList()
+)
+
+enum class ZoomAction {
+    FIT_SCREEN,
+    FIT_WIDTH,
+    FIT_HEIGHT,
+    ACTUAL_100,
+    ZOOM_IN,
+    ZOOM_OUT,
+    RESET,
+    CENTER,
+    CUSTOM
+}
+
+data class ZoomCommandEvent(
+    val id: Long = System.nanoTime(),
+    val action: ZoomAction,
+    val customPercent: Float = 100f
+)
+
+data class HistoryEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+enum class SelectionShape {
+    RECT,
+    ELLIPSE,
+    LASSO,
+    ALL
+}
+
+data class CanvasSelection(
+    val shape: SelectionShape,
+    val leftNorm: Float = 0f,
+    val topNorm: Float = 0f,
+    val rightNorm: Float = 1f,
+    val bottomNorm: Float = 1f,
+    val polygonNorm: List<Pair<Float, Float>> = emptyList(),
+    val inverted: Boolean = false,
+    val featherPx: Float = 0f,
+    val expandPx: Float = 0f
+) {
+    fun normalizedRect(): android.graphics.RectF = android.graphics.RectF(
+        minOf(leftNorm, rightNorm).coerceIn(0f, 1f),
+        minOf(topNorm, bottomNorm).coerceIn(0f, 1f),
+        maxOf(leftNorm, rightNorm).coerceIn(0f, 1f),
+        maxOf(topNorm, bottomNorm).coerceIn(0f, 1f)
+    )
+}
+

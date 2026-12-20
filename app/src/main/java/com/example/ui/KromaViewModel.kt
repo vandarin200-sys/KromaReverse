@@ -11,40 +11,60 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.FontRepository
+import com.example.engine.data.GoogleFontResult
 import com.example.engine.data.ProjectRecord
 import com.example.engine.data.ProjectRepository
 import com.example.engine.data.SamplePlate
 import com.example.engine.data.StudioPresets
 import com.example.engine.export.ExportFormat
 import com.example.engine.export.PsdExporter
+import com.example.engine.model.ActionOp
+import com.example.engine.model.ActionPlaybackReport
 import com.example.engine.model.ActionSet
+import com.example.engine.model.ActionStep
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.BlendMode
 import com.example.engine.model.BrushTipPreset
+import com.example.engine.model.CanvasAppearanceSettings
+import com.example.engine.model.CanvasSelection
 import com.example.engine.model.CanvasTool
+import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.CompatibilityTier
 import com.example.engine.model.CurveChannel
 import com.example.engine.model.CurvePoint
 import com.example.engine.model.DrawerTab
 import com.example.engine.model.FallbackNotice
 import com.example.engine.model.GradientPreset
+import com.example.engine.model.HistoryEntry
 import com.example.engine.model.ImportedLayerStyle
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerMask
 import com.example.engine.model.LayerNode
 import com.example.engine.model.LayerStyleSpec
+import com.example.engine.model.LibraryFilterTab
+import com.example.engine.model.LibrarySortMode
+import com.example.engine.model.LibrarySourceCategory
 import com.example.engine.model.LoupeState
 import com.example.engine.model.Lut3D
 import com.example.engine.model.PatternPreset
+import com.example.engine.model.PatternStyleKind
 import com.example.engine.model.PixelDiffMetrics
+import com.example.engine.model.SelectionShape
+import com.example.engine.model.StylePatternItem
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
+import com.example.engine.model.TextTransformMatrix
+import com.example.engine.model.ZoomAction
+import com.example.engine.model.ZoomCommandEvent
+import com.example.engine.retouch.SelectionEngine
 import com.example.engine.parser.AbrParser
 import com.example.engine.parser.AslParser
+import com.example.engine.parser.AtnAslWriter
 import com.example.engine.parser.AtnParser
 import com.example.engine.parser.CubeLutParser
 import com.example.engine.parser.GrdParser
@@ -53,7 +73,9 @@ import com.example.engine.parser.PsdParser
 import com.example.engine.shader.ActionRunner
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.DiffValidator
+import com.example.engine.shader.LayerStyleRenderer
 import com.example.engine.shader.TextRenderer
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -157,7 +179,44 @@ data class KromaUiState(
     val placementState: PlacementState? = null,
     // Interactive live "Teks" tool overlay & bottom panel (ibisPaint single-tap flow)
     val activeTextEditor: TextBoxState? = null,
-    val customFonts: List<CustomFontRecord> = emptyList()
+    val customFonts: List<CustomFontRecord> = emptyList(),
+    // Live Google Fonts catalog search & download state
+    val googleFontResults: List<GoogleFontResult> = emptyList(),
+    val googleFontSearching: Boolean = false,
+    val googleFontInstallingFamily: String? = null,
+    val googleFontError: String? = null,
+    // Advanced Canvas appearance, zoom commands & rulers/guides
+    val canvasAppearance: CanvasAppearanceSettings = CanvasAppearanceSettings(),
+    val zoomCommand: ZoomCommandEvent? = null,
+    val showCanvasSettingsSheet: Boolean = false,
+    // Advanced Layer management, multi-select, clipboard & search
+    val selectedLayerIds: Set<String> = emptySet(),
+    val layerClipboard: LayerNode? = null,
+    val layerSearchQuery: String = "",
+    // Selection & editing dynamics
+    val selectionState: CanvasSelection? = null,
+    val secondaryColor: Int = Color.WHITE,
+    val brushHardness: Float = 0.85f,
+    val brushFlow: Float = 1.0f,
+    val brushSpacing: Float = 0.15f,
+    // History panel & numeric transform / crop dialogs
+    val historyEntries: List<HistoryEntry> = listOf(HistoryEntry(label = "Dokumen dibuka")),
+    val historyIndex: Int = 0,
+    val showHistorySheet: Boolean = false,
+    val showTransformDialog: Boolean = false,
+    // Advanced Actions Studio & Recording Engine
+    val isRecordingAction: Boolean = false,
+    val recordingActionId: String? = null,
+    val selectedActionStepId: String? = null,
+    val actionPlaybackReport: ActionPlaybackReport? = null,
+    val activePlaybackStepLabel: String? = null,
+    val actionSearchQuery: String = "",
+    val actionFilterTab: LibraryFilterTab = LibraryFilterTab.ALL,
+    // Advanced Layer Styles Studio & Pattern Library
+    val stylePatterns: List<StylePatternItem> = ActionStyleLibraryRepository.defaultPatterns(),
+    val styleSearchQuery: String = "",
+    val styleFilterTab: LibraryFilterTab = LibraryFilterTab.ALL,
+    val styleSortMode: LibrarySortMode = LibrarySortMode.NEWEST
 )
 
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
@@ -177,6 +236,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastStrokeNorm: Pair<Float, Float>? = null
     private var strokeUndoRecorded = false
     private var smudgeSampleColor: Int = Color.TRANSPARENT
+    private var isCommittingText = false
+    private var textEditInitialDoc: KromaDocument? = null
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -302,13 +363,30 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val (projects, fonts) = withContext(Dispatchers.IO) {
-                ProjectRepository.seedIfNeeded(getApplication()) to
-                    FontRepository.loadAndRegister(getApplication())
+            val ctx = getApplication<Application>()
+            val (projects, fonts, savedActions, savedStyles, savedPatterns) = withContext(Dispatchers.IO) {
+                Tuple5(
+                    ProjectRepository.seedIfNeeded(ctx),
+                    FontRepository.loadAndRegister(ctx),
+                    ActionStyleLibraryRepository.loadActions(ctx),
+                    ActionStyleLibraryRepository.loadStyles(ctx),
+                    ActionStyleLibraryRepository.loadPatterns(ctx)
+                )
             }
-            _uiState.update { it.copy(recentProjects = projects, customFonts = fonts) }
+            _uiState.update {
+                it.copy(
+                    recentProjects = projects,
+                    customFonts = fonts,
+                    actionSets = if (!savedActions.isNullOrEmpty()) savedActions else it.actionSets,
+                    activeActionSetId = savedActions?.firstOrNull()?.id ?: it.activeActionSetId,
+                    importedStyles = savedStyles,
+                    stylePatterns = savedPatterns
+                )
+            }
         }
     }
+
+    private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 
     fun openProject(record: ProjectRecord) {
         viewModelScope.launch {
@@ -484,13 +562,32 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun pushHistory(previous: KromaDocument) {
+    private val historyLabelStacks = mutableMapOf<String, MutableList<HistoryEntry>>()
+
+    private fun historyLabelsFor(docId: String): MutableList<HistoryEntry> =
+        historyLabelStacks.getOrPut(docId) { mutableListOf(HistoryEntry(label = "Dokumen dibuka")) }
+
+    private fun pushHistory(previous: KromaDocument, label: String = "Perubahan") {
         val uStack = undoStackFor(previous.id)
         val rStack = redoStackFor(previous.id)
-        if (uStack.size >= 24) uStack.removeFirst()
+        val labels = historyLabelsFor(previous.id)
+        if (uStack.size >= 24) {
+            uStack.removeFirst()
+            if (labels.size > 1) labels.removeAt(1)
+        }
         uStack.addLast(previous)
         rStack.clear()
-        _uiState.update { it.copy(canUndo = uStack.isNotEmpty(), canRedo = false) }
+        // Trim any redo history labels beyond current index
+        while (labels.size > uStack.size) labels.removeAt(labels.lastIndex)
+        labels.add(HistoryEntry(label = label))
+        _uiState.update {
+            it.copy(
+                canUndo = uStack.isNotEmpty(),
+                canRedo = false,
+                historyEntries = labels.toList(),
+                historyIndex = labels.lastIndex
+            )
+        }
     }
 
     private fun syncDocInState(
@@ -526,14 +623,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val prev = uStack.removeLast()
         rStack.addLast(current)
+        val labels = historyLabelsFor(current.id)
         syncDocInState(prev, markDirty = true) {
             it.copy(
                 selectedLayerId = prev.layers.firstOrNull { l -> l.id == it.selectedLayerId }?.id
-                    ?: prev.layers.lastOrNull()?.id
+                    ?: prev.layers.lastOrNull()?.id,
+                historyEntries = labels.toList(),
+                historyIndex = uStack.size.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
             )
         }
         scheduleRender(prev, immediate = true)
-        showHud("Undo · ${uStack.size} left")
+        showHud("Undo · ${uStack.size} tersisa")
         return true
     }
 
@@ -547,15 +647,28 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val next = rStack.removeLast()
         uStack.addLast(current)
+        val labels = historyLabelsFor(current.id)
         syncDocInState(next, markDirty = true) {
             it.copy(
                 selectedLayerId = next.layers.firstOrNull { l -> l.id == it.selectedLayerId }?.id
-                    ?: next.layers.lastOrNull()?.id
+                    ?: next.layers.lastOrNull()?.id,
+                historyEntries = labels.toList(),
+                historyIndex = uStack.size.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
             )
         }
         scheduleRender(next, immediate = true)
-        showHud("Redo · ${rStack.size} ahead")
+        showHud("Redo · ${rStack.size} di depan")
         return true
+    }
+
+    fun jumpToHistory(targetIndex: Int) {
+        val currentIdx = _uiState.value.historyIndex
+        if (targetIndex == currentIdx) return
+        if (targetIndex < currentIdx) {
+            repeat(currentIdx - targetIndex) { if (!undo()) return }
+        } else {
+            repeat(targetIndex - currentIdx) { if (!redo()) return }
+        }
     }
 
     private fun mutateDocument(
@@ -571,16 +684,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         scheduleRender(next, immediate = immediate)
     }
 
-    private fun scheduleRender(doc: KromaDocument, immediate: Boolean = false) {
+    private fun scheduleRender(
+        doc: KromaDocument,
+        immediate: Boolean = false,
+        excludedOverride: Set<String>? = null
+    ) {
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
             if (!immediate) delay(36L)
             _uiState.update { it.copy(isRendering = true) }
             val lutMap = _uiState.value.luts.associateBy { it.id }
             val wireframe = _uiState.value.showFallbackWireframe
+            val excludedIds = excludedOverride ?: setOfNotNull(_uiState.value.activeTextEditor?.editingLayerId)
             val result = withContext(Dispatchers.Default) {
                 val t0 = System.nanoTime()
-                val bmp = CompositorEngine.composite(doc, lutMap, maxDim = 680, showFallbackWireframe = wireframe)
+                val bmp = CompositorEngine.composite(
+                    doc = doc,
+                    lutCatalog = lutMap,
+                    maxDim = 680,
+                    showFallbackWireframe = wireframe,
+                    excludedLayerIds = excludedIds
+                )
                 val hist = CompositorEngine.computeHistogram(bmp)
                 val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val diff = if (_uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
@@ -588,7 +712,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 Triple(bmp, hist, Pair(dur, diff))
             }
-            warmProxyCache[doc.id] = result.first
+            if (excludedIds.isEmpty()) {
+                warmProxyCache[doc.id] = result.first
+            }
             _uiState.update {
                 it.copy(
                     renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
@@ -794,8 +920,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateLayerOpacity(id: String, opacity: Float, recordUndo: Boolean = false) {
+        val clamped = opacity.coerceIn(0f, 1f)
         mutateDocument(recordUndo = recordUndo) { doc ->
-            doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(opacity = opacity.coerceIn(0f, 1f)) else it })
+            doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(opacity = clamped) else it })
+        }
+        if (recordUndo) {
+            recordActionIfActive("Layer Opacity", "Opct", ActionOp.SetLayerOpacity(clamped), "${(clamped * 100).toInt()}%")
         }
     }
 
@@ -803,6 +933,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(blendMode = mode) else it })
         }
+        val op = _uiState.value.document?.layers?.firstOrNull { it.id == id }?.opacity ?: 1f
+        recordActionIfActive("Blend Mode", "Md  ", ActionOp.SetTopBlendMode(mode, op), mode.displayName)
         showHud("Blend · ${mode.displayName}")
     }
 
@@ -858,6 +990,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true) { d ->
             d.copy(layers = d.layers.map { if (it.id == targetId) it.copy(bitmap = flipped) else it })
         }
+        recordActionIfActive(if (horizontal) "Flip Horizontal" else "Flip Vertical", if (horizontal) "FlpH" else "FlpV", ActionOp.FlipLayer(horizontal))
         showHud(if (horizontal) "Layer dibalik horizontal" else "Layer dibalik vertikal")
     }
 
@@ -892,6 +1025,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = nextLayers)
         }
         _uiState.update { it.copy(selectedLayerId = bottom.id) }
+        recordActionIfActive("Merge Down", "Mrg2", ActionOp.MergeDown)
         showHud("Layer digabung ke bawah")
     }
 
@@ -926,6 +1060,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSelectedLayer() {
         val sel = _uiState.value.selectedLayerId ?: return
+        val delName = _uiState.value.document?.layers?.firstOrNull { it.id == sel }?.name
         mutateDocument(recordUndo = true, immediate = true) { doc ->
             if (doc.layers.size <= 1) {
                 showHud("Keep at least 1 base layer")
@@ -935,6 +1070,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(selectedLayerId = nextLayers.lastOrNull()?.id) }
             doc.copy(layers = nextLayers)
         }
+        recordActionIfActive("Delete Layer", "Dlt ", ActionOp.DeleteLayer(delName), delName.orEmpty())
     }
 
     fun addAdjustmentLayer() {
@@ -970,6 +1106,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = next)
         }
         _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
+        recordActionIfActive("New Layer", "Mk  ", ActionOp.AddBlankLayer(newLayer.name), newLayer.name)
         showHud("Layer kosong ditambahkan di atas")
     }
 
@@ -1009,6 +1146,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = next)
         }
         _uiState.update { it.copy(selectedLayerId = copyLayer.id) }
+        recordActionIfActive("Duplicate Layer", "Dplc", ActionOp.DuplicateLayer("Copy"), copyLayer.name)
         showHud("Duplicated layer")
     }
 
@@ -1107,45 +1245,81 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyImportedStyle(preset: ImportedLayerStyle) {
         updateSelectedStyle(recordUndo = true) { preset.spec }
+        val now = System.currentTimeMillis()
+        _uiState.update { s ->
+            val updated = s.importedStyles.map { if (it.id == preset.id) it.copy(lastUsedAtMs = now) else it }
+            viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveStyles(getApplication(), updated) }
+            s.copy(importedStyles = updated)
+        }
+        recordActionIfActive(
+            name = "Apply Style: ${preset.name}",
+            eventId = "setd",
+            op = ActionOp.ApplyLayerStyle(preset.name, preset.spec),
+            paramsSummary = preset.spec.summaryLabels().joinToString(" · ").ifBlank { preset.name }
+        )
         showHud("Gaya diterapkan: ${preset.name}")
     }
 
     fun selectActionSet(id: String) {
-        _uiState.update { it.copy(activeActionSetId = id) }
+        _uiState.update { it.copy(activeActionSetId = id, selectedActionStepId = null) }
     }
 
     fun toggleActionStepEnabled(setId: String, stepId: String) {
         _uiState.update { s ->
-            s.copy(actionSets = s.actionSets.map { set ->
+            val nextSets = s.actionSets.map { set ->
                 if (set.id != setId) set else set.copy(steps = set.steps.map { st ->
                     if (st.id == stepId) st.copy(enabled = !st.enabled) else st
                 })
-            })
+            }
+            persistActionsAsync(nextSets)
+            s.copy(actionSets = nextSets)
         }
     }
 
-    fun runActionSet(setId: String) {
-        val doc = _uiState.value.document ?: return
-        val set = _uiState.value.actionSets.firstOrNull { it.id == setId } ?: return
-        pushHistory(doc)
-        val result = ActionRunner.executeSet(doc, set)
+    fun runActionSet(setId: String, fromStepId: String? = null) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val set = state.actionSets.firstOrNull { it.id == setId } ?: return
+        pushHistory(doc, "Run Action: ${set.name}")
+        val result = ActionRunner.executeSet(doc, set, fromStepId = fromStepId, activeLayerId = state.selectedLayerId)
         syncDocInState(result.document, markDirty = true) { s ->
-            s.copy(actionSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it })
+            val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
+            s.copy(
+                actionSets = nextSets,
+                actionPlaybackReport = result.report,
+                activePlaybackStepLabel = null,
+                selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
+            )
         }
         scheduleRender(result.document, immediate = true)
-        val skipped = result.updatedSet.steps.count { it.status == com.example.engine.model.ActionStepStatus.SKIPPED_FALLBACK }
-        showHud(if (skipped > 0) "Done · $skipped skipped" else "Applied ${set.name}")
+        val rep = result.report
+        showHud(
+            when {
+                rep.hasFailure -> "Error di '${rep.failedStepName}': ${rep.failureReason}"
+                rep.skippedSteps.isNotEmpty() -> "Selesai · ${rep.executedSteps.size} sukses, ${rep.skippedSteps.size} dilewati"
+                else -> "Action selesai (${rep.executedSteps.size} langkah · ${rep.totalDurationMs} ms)"
+            }
+        )
     }
 
     fun runSingleActionStep(setId: String, stepId: String) {
-        val doc = _uiState.value.document ?: return
-        val set = _uiState.value.actionSets.firstOrNull { it.id == setId } ?: return
-        pushHistory(doc)
-        val result = ActionRunner.executeSingleStep(doc, set, stepId)
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val set = state.actionSets.firstOrNull { it.id == setId } ?: return
+        pushHistory(doc, "Run Step")
+        val result = ActionRunner.executeSingleStep(doc, set, stepId, activeLayerId = state.selectedLayerId)
         syncDocInState(result.document, markDirty = true) { s ->
-            s.copy(actionSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it })
+            val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
+            s.copy(
+                actionSets = nextSets,
+                actionPlaybackReport = result.report,
+                selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
+            )
         }
         scheduleRender(result.document, immediate = true)
+        if (result.report.hasFailure) {
+            showHud("Error: ${result.report.failureReason}")
+        }
     }
 
     fun selectBrush(id: String) {
@@ -1367,49 +1541,109 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         scheduleRender(updatedDoc, immediate = false)
     }
 
-    /** Single-tap Text Tool: opens live editable TextBoxState right at the tapped coordinate. */
+    /**
+     * Single-tap Text Tool:
+     * - If user taps directly inside an existing rotated/scaled text layer's bounding box, opens that layer
+     *   for non-destructive re-editing (and hides it from renderedPreview so it is NEVER duplicated).
+     * - Otherwise starts a brand-new TextBoxState with its own unique ID so every new text input creates
+     *   strictly ONE dedicated TYPE_LAYER named after the text.
+     */
     fun openTextEditorAt(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
-        // Re-edit existing native text layer if user taps directly over it
+        if (state.activeTextEditor != null || isCommittingText) return
+
+        val docW = doc.width.toFloat().coerceAtLeast(1f)
+        val docH = doc.height.toFloat().coerceAtLeast(1f)
+        val tapX = normX * docW
+        val tapY = normY * docH
+
         val hitExisting = doc.layers.lastOrNull { layer ->
+            if (!layer.visible || layer.kind != LayerKind.TYPE_LAYER) return@lastOrNull false
             val ts = layer.textState ?: return@lastOrNull false
-            val halfW = (ts.boxWidthNorm * 0.55f).coerceAtLeast(0.14f)
-            val dx = kotlin.math.abs(normX - ts.centerNormX)
-            val dy = kotlin.math.abs(normY - ts.centerNormY)
-            dx <= halfW && dy <= 0.14f
+            val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
+            val m = ts.buildTransformMatrix(0f, 0f, docW, docH)
+            m.containsScreenPoint(
+                screenX = tapX,
+                screenY = tapY,
+                unscaledHalfW = measured.widthPx * 0.5f,
+                unscaledHalfH = measured.heightPx * 0.5f,
+                extraPadPx = docW * 0.025f
+            )
         }
-        val initial = hitExisting?.textState?.copy(
-            editingLayerId = hitExisting.id,
-            activeTab = TextPanelTab.TEXT
-        ) ?: TextBoxState(
-            editingLayerId = null,
-            text = "",
-            centerNormX = normX.coerceIn(0.12f, 0.88f),
-            centerNormY = normY.coerceIn(0.12f, 0.88f),
-            textColor = state.activeBrushColor,
+
+        if (hitExisting != null) {
+            editTextLayer(hitExisting.id)
+        } else {
+            textEditInitialDoc = null
+            val initial = TextBoxState(
+                id = UUID.randomUUID().toString(),
+                editingLayerId = null,
+                text = "",
+                centerNormX = normX.coerceIn(0.08f, 0.92f),
+                centerNormY = normY.coerceIn(0.08f, 0.92f),
+                textColor = state.activeBrushColor,
+                activeTab = TextPanelTab.TEXT
+            )
+            _uiState.update {
+                it.copy(
+                    activeTextEditor = initial,
+                    drawerExpanded = false,
+                    toolPopoverOpen = false,
+                    colorPickerOpen = false,
+                    activeInspector = ActiveInspector.NONE
+                )
+            }
+        }
+    }
+
+    /** Opens an existing text layer for non-destructive editing while hiding it in the compositor preview. */
+    fun editTextLayer(layerId: String) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == layerId && it.kind == LayerKind.TYPE_LAYER } ?: return
+        val ts = layer.textState ?: return
+        textEditInitialDoc = doc
+        val editor = ts.copy(
+            editingLayerId = layer.id,
             activeTab = TextPanelTab.TEXT
         )
         _uiState.update {
             it.copy(
-                activeTextEditor = initial,
+                selectedLayerId = layer.id,
+                activeTool = CanvasTool.TEXT,
+                activeTextEditor = editor,
                 drawerExpanded = false,
                 toolPopoverOpen = false,
                 colorPickerOpen = false,
                 activeInspector = ActiveInspector.NONE
             )
         }
+        // Hide the committed text layer from renderedPreview immediately so only TextCanvasOverlay renders it
+        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id))
     }
 
     fun updateTextEditor(transform: (TextBoxState) -> TextBoxState) {
         _uiState.update { s ->
             val cur = s.activeTextEditor ?: return@update s
-            s.copy(activeTextEditor = transform(cur))
+            val updated = transform(cur)
+            // Preserve consistent object ID and editingLayerId across all style/font/transform updates
+            s.copy(
+                activeTextEditor = updated.copy(
+                    id = cur.id,
+                    editingLayerId = cur.editingLayerId
+                )
+            )
         }
     }
 
     fun cancelTextEditor() {
+        val doc = _uiState.value.document
+        textEditInitialDoc = null
         _uiState.update { it.copy(activeTextEditor = null) }
+        if (doc != null) {
+            scheduleRender(doc, immediate = true, excludedOverride = emptySet())
+        }
     }
 
     fun moveEditingTextLayerOrder(delta: Int) {
@@ -1417,50 +1651,102 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         moveLayerOrder(editingId, delta)
     }
 
+    /**
+     * Atomically commits the active TextBoxState as a single non-destructive TYPE_LAYER named
+     * after the text content. Guards against double-tap duplication and swaps renderedPreview
+     * in the SAME state update that clears activeTextEditor so zero duplicate/flicker frames occur.
+     */
     fun commitTextEditor() {
+        if (isCommittingText) return
         val state = _uiState.value
         val editor = state.activeTextEditor ?: return
         val doc = state.document ?: return
         if (editor.text.isBlank()) {
-            _uiState.update { it.copy(activeTextEditor = null) }
+            cancelTextEditor()
             showHud("Teks kosong dibatalkan")
             return
         }
+
+        isCommittingText = true
+        val prevSnapshot = textEditInitialDoc ?: doc
+        textEditInitialDoc = null
+
         viewModelScope.launch {
-            val rendered = withContext(Dispatchers.Default) {
-                TextRenderer.renderLayerBitmap(doc.width, doc.height, editor)
-            }
-            val cleanName = editor.text.lineSequence().firstOrNull()?.trim()?.take(20).orEmpty().ifBlank { "Teks" }
-            val existingId = editor.editingLayerId
-            if (existingId != null && doc.layers.any { it.id == existingId }) {
-                val updatedState = editor.copy(editingLayerId = existingId)
-                mutateDocument(recordUndo = true, immediate = true) { d ->
-                    d.copy(layers = d.layers.map { l ->
-                        if (l.id == existingId) l.copy(name = cleanName, bitmap = rendered, textState = updatedState) else l
-                    })
+            try {
+                val cleanName = editor.layerDisplayName("Teks")
+                val existingId = editor.editingLayerId
+                val existingIndex = if (existingId != null) doc.layers.indexOfFirst { it.id == existingId } else -1
+
+                val targetId: String
+                val nextDoc: KromaDocument
+                val historyLabel: String
+                val hudText: String
+
+                if (existingIndex >= 0) {
+                    targetId = existingId!!
+                    val updatedState = editor.copy(editingLayerId = targetId)
+                    val updatedLayers = doc.layers.map { l ->
+                        if (l.id == targetId) {
+                            l.copy(
+                                name = cleanName,
+                                bitmap = null, // Non-destructive: rendered directly from textState
+                                textState = updatedState,
+                                visible = updatedState.visible
+                            )
+                        } else l
+                    }
+                    nextDoc = doc.copy(layers = updatedLayers)
+                    historyLabel = "Edit teks: $cleanName"
+                    hudText = "Teks diperbarui"
+                } else {
+                    targetId = UUID.randomUUID().toString()
+                    val newState = editor.copy(id = editor.id, editingLayerId = targetId)
+                    val newLayer = LayerNode(
+                        id = targetId,
+                        name = cleanName,
+                        kind = LayerKind.TYPE_LAYER,
+                        bitmap = null, // Non-destructive vector/text layer
+                        textState = newState,
+                        blendMode = BlendMode.NORMAL,
+                        opacity = 1f,
+                        visible = newState.visible
+                    )
+                    val idx = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
+                    val nextLayers = doc.layers.toMutableList()
+                    if (idx >= 0) nextLayers.add(idx + 1, newLayer) else nextLayers.add(newLayer)
+                    nextDoc = doc.copy(layers = nextLayers)
+                    historyLabel = "Tambah teks: $cleanName"
+                    hudText = "Layer teks ditambahkan: $cleanName"
                 }
-                _uiState.update { it.copy(activeTextEditor = null, selectedLayerId = existingId) }
-                showHud("Teks diperbarui")
-            } else {
-                val newId = java.util.UUID.randomUUID().toString()
-                val newLayer = LayerNode(
-                    id = newId,
-                    name = cleanName,
-                    kind = LayerKind.TYPE_LAYER,
-                    bitmap = rendered,
-                    textState = editor.copy(editingLayerId = newId),
-                    blendMode = BlendMode.NORMAL,
-                    opacity = 1f
-                )
-                val selectedId = state.selectedLayerId
-                mutateDocument(recordUndo = true, immediate = true) { d ->
-                    val idx = d.layers.indexOfFirst { it.id == selectedId }
-                    val next = d.layers.toMutableList()
-                    if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
-                    d.copy(layers = next)
+
+                val lutMap = state.luts.associateBy { it.id }
+                val wireframe = state.showFallbackWireframe
+                val composed = withContext(Dispatchers.Default) {
+                    CompositorEngine.composite(
+                        doc = nextDoc,
+                        lutCatalog = lutMap,
+                        maxDim = 680,
+                        showFallbackWireframe = wireframe,
+                        excludedLayerIds = emptySet()
+                    )
                 }
-                _uiState.update { it.copy(activeTextEditor = null, selectedLayerId = newId) }
-                showHud("Teks ditambahkan")
+                val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
+
+                pushHistory(prevSnapshot, historyLabel)
+                warmProxyCache[nextDoc.id] = composed
+                syncDocInState(nextDoc, markDirty = true) { s ->
+                    s.copy(
+                        activeTextEditor = null,
+                        selectedLayerId = targetId,
+                        renderedPreview = if (s.activeDocId == nextDoc.id) composed else s.renderedPreview,
+                        histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
+                        cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
+                        isRendering = false
+                    )
+                }
+                showHud(hudText)
+            } finally {
+                isCommittingText = false
             }
         }
     }
@@ -1669,10 +1955,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 "atn" -> {
-                    AtnParser.parseAll(name, bytes).onSuccess { sets ->
+                    AtnParser.parseAll(name, bytes).onSuccess { rawSets ->
+                        val sets = rawSets.map {
+                            it.copy(category = LibrarySourceCategory.IMPORTED, folderName = name.substringBeforeLast('.'))
+                        }
                         _uiState.update {
+                            val nextSets = sets + it.actionSets
+                            persistActionsAsync(nextSets)
                             it.copy(
-                                actionSets = sets + it.actionSets,
+                                actionSets = nextSets,
                                 activeActionSetId = sets.first().id,
                                 activeTab = DrawerTab.ACTIONS,
                                 activeInspector = ActiveInspector.ACTION,
@@ -1681,23 +1972,48 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         val totalSteps = sets.sumOf { it.steps.size }
-                        showHud("Impor .atn · ${sets.size} action ($totalSteps langkah)")
+                        val unsup = sets.sumOf { s -> s.steps.count { st -> st.op is ActionOp.UnsupportedAdobeStep } }
+                        showHud(
+                            if (unsup > 0) "Impor .atn · ${sets.size} action ($totalSteps langkah, $unsup tidak didukung)"
+                            else "Impor .atn · ${sets.size} action ($totalSteps langkah)"
+                        )
                     }.onFailure { showHud("ATN error: ${it.message}") }
                 }
+                "json" -> {
+                    val raw = String(bytes, Charsets.UTF_8)
+                    ActionStyleLibraryRepository.deserializeActionsJson(raw).onSuccess { loaded ->
+                        val tagged = loaded.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
+                        _uiState.update {
+                            val nextSets = tagged + it.actionSets
+                            persistActionsAsync(nextSets)
+                            it.copy(
+                                actionSets = nextSets,
+                                activeActionSetId = tagged.firstOrNull()?.id ?: it.activeActionSetId,
+                                activeTab = DrawerTab.ACTIONS,
+                                activeInspector = ActiveInspector.ACTION,
+                                drawerExpanded = true
+                            )
+                        }
+                        showHud("Impor native · ${tagged.size} action")
+                    }.onFailure { showHud("Format JSON tidak valid: ${it.message}") }
+                }
                 "asl" -> {
-                    AslParser.parseLibrary(name, bytes).onSuccess { styles ->
+                    AslParser.parseLibrary(name, bytes).onSuccess { rawStyles ->
+                        val styles = rawStyles.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
                         val first = styles.first()
                         updateSelectedStyle(recordUndo = true) { first.spec }
                         _uiState.update {
+                            val nextStyles = styles + it.importedStyles
+                            persistStylesAsync(nextStyles)
                             it.copy(
-                                importedStyles = styles + it.importedStyles,
+                                importedStyles = nextStyles,
                                 activeTab = DrawerTab.STYLES,
                                 activeInspector = ActiveInspector.STYLE,
                                 drawerExpanded = true,
                                 toolPopoverOpen = false
                             )
                         }
-                        showHud("Impor .asl · ${styles.size} gaya")
+                        showHud("Impor .asl · ${styles.size} gaya tersimpan")
                     }.onFailure { showHud("ASL error: ${it.message}") }
                 }
                 "abr" -> {
@@ -1951,6 +2267,854 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 s.copy(customFonts = updated, activeTextEditor = nextEditor)
             }
             showHud("Fon dihapus: ${record.name}")
+        }
+    }
+
+    fun searchGoogleFonts(query: String) {
+        val q = query.trim()
+        if (q.length < 2) {
+            _uiState.update {
+                it.copy(googleFontResults = emptyList(), googleFontSearching = false, googleFontError = null)
+            }
+            return
+        }
+        _uiState.update { it.copy(googleFontSearching = true, googleFontError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FontRepository.searchGoogleFonts(q)
+            }
+            result.onSuccess { list ->
+                _uiState.update {
+                    it.copy(googleFontResults = list, googleFontSearching = false, googleFontError = null)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        googleFontResults = emptyList(),
+                        googleFontSearching = false,
+                        googleFontError = err.message ?: "Gagal menghubungi Google Fonts"
+                    )
+                }
+            }
+        }
+    }
+
+    fun installGoogleFont(context: Context, family: String) {
+        _uiState.update { it.copy(googleFontInstallingFamily = family, googleFontError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FontRepository.downloadAndInstallGoogleFont(context, family)
+            }
+            result.onSuccess { rec ->
+                _uiState.update { s ->
+                    val nextFonts = listOf(rec) + s.customFonts.filterNot { it.id == rec.id }
+                    val nextEditor = s.activeTextEditor?.copy(
+                        customFontId = rec.id,
+                        customFontName = rec.name
+                    )
+                    s.copy(
+                        customFonts = nextFonts,
+                        activeTextEditor = nextEditor,
+                        googleFontInstallingFamily = null,
+                        googleFontError = null
+                    )
+                }
+                showHud("Fon terpasang: ${rec.name}")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        googleFontInstallingFamily = null,
+                        googleFontError = err.message ?: "Gagal mengunduh fon $family"
+                    )
+                }
+                showHud(err.message ?: "Gagal mengunduh fon")
+            }
+        }
+    }
+
+    // --- Canvas Appearance, Zoom Commands & Guides ---
+    fun sendZoomCommand(action: ZoomAction, customPercent: Float = 100f) {
+        _uiState.update { it.copy(zoomCommand = ZoomCommandEvent(action = action, customPercent = customPercent)) }
+    }
+
+    fun updateCanvasAppearance(transform: (CanvasAppearanceSettings) -> CanvasAppearanceSettings) {
+        _uiState.update { it.copy(canvasAppearance = transform(it.canvasAppearance)) }
+    }
+
+    fun toggleCanvasSettingsSheet(open: Boolean? = null) {
+        _uiState.update { it.copy(showCanvasSettingsSheet = open ?: !it.showCanvasSettingsSheet) }
+    }
+
+    fun addHorizontalGuide(normY: Float = 0.5f) {
+        val clamped = normY.coerceIn(0.02f, 0.98f)
+        _uiState.update { s ->
+            s.copy(canvasAppearance = s.canvasAppearance.copy(horizontalGuidesNorm = s.canvasAppearance.horizontalGuidesNorm + clamped))
+        }
+        showHud("Guide horizontal ditambahkan")
+    }
+
+    fun addVerticalGuide(normX: Float = 0.5f) {
+        val clamped = normX.coerceIn(0.02f, 0.98f)
+        _uiState.update { s ->
+            s.copy(canvasAppearance = s.canvasAppearance.copy(verticalGuidesNorm = s.canvasAppearance.verticalGuidesNorm + clamped))
+        }
+        showHud("Guide vertikal ditambahkan")
+    }
+
+    fun clearGuides() {
+        _uiState.update { s ->
+            s.copy(canvasAppearance = s.canvasAppearance.copy(horizontalGuidesNorm = emptyList(), verticalGuidesNorm = emptyList()))
+        }
+        showHud("Semua guide dibersihkan")
+    }
+
+    // --- History / Transform Dialog toggles ---
+    fun toggleHistorySheet(open: Boolean? = null) {
+        _uiState.update { it.copy(showHistorySheet = open ?: !it.showHistorySheet) }
+    }
+
+    fun toggleTransformDialog(open: Boolean? = null) {
+        _uiState.update { it.copy(showTransformDialog = open ?: !it.showTransformDialog) }
+    }
+
+    // --- Color FG/BG & Brush Dynamics ---
+    fun swapColors() {
+        _uiState.update { s ->
+            s.copy(
+                activeBrushColor = s.secondaryColor,
+                previousBrushColor = s.activeBrushColor,
+                secondaryColor = s.activeBrushColor
+            )
+        }
+        showHud("Warna depan/belakang ditukar")
+    }
+
+    fun resetDefaultColors() {
+        _uiState.update { s ->
+            s.copy(activeBrushColor = Color.BLACK, secondaryColor = Color.WHITE, previousBrushColor = s.activeBrushColor)
+        }
+        showHud("Warna reset: Hitam / Putih")
+    }
+
+    fun updateBrushHardness(v: Float) { _uiState.update { it.copy(brushHardness = v.coerceIn(0.05f, 1f)) } }
+    fun updateBrushFlow(v: Float) { _uiState.update { it.copy(brushFlow = v.coerceIn(0.05f, 1f)) } }
+    fun updateBrushSpacing(v: Float) { _uiState.update { it.copy(brushSpacing = v.coerceIn(0.02f, 1f)) } }
+
+    // --- Selection Operations ---
+    fun setSelection(sel: CanvasSelection?) {
+        _uiState.update { it.copy(selectionState = sel) }
+    }
+
+    fun selectAll() {
+        _uiState.update { it.copy(selectionState = CanvasSelection(shape = SelectionShape.ALL)) }
+        recordActionIfActive("Select All", "setd", ActionOp.SelectOp(SelectionShape.ALL, clear = false), "All")
+        showHud("Semua area dipilih")
+    }
+
+    fun deselect() {
+        _uiState.update { it.copy(selectionState = null, removeMaskPoints = emptyList()) }
+        recordActionIfActive("Deselect", "setd", ActionOp.SelectOp(SelectionShape.ALL, clear = true), "None")
+        showHud("Seleksi dibatalkan")
+    }
+
+    fun invertSelection() {
+        val cur = _uiState.value.selectionState ?: CanvasSelection(shape = SelectionShape.ALL)
+        _uiState.update { it.copy(selectionState = cur.copy(inverted = !cur.inverted)) }
+        showHud("Seleksi dibalik")
+    }
+
+    fun expandSelection(deltaPx: Float) {
+        val cur = _uiState.value.selectionState ?: return
+        _uiState.update { it.copy(selectionState = cur.copy(expandPx = (cur.expandPx + deltaPx).coerceIn(-80f, 120f))) }
+        showHud(if (deltaPx >= 0) "Seleksi diperluas" else "Seleksi diperkecil")
+    }
+
+    // --- Advanced Layer Management ---
+    fun updateLayerSearchQuery(q: String) {
+        _uiState.update { it.copy(layerSearchQuery = q) }
+    }
+
+    fun renameLayer(layerId: String, newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        val doc = _uiState.value.document ?: return
+        pushHistory(doc, "Ganti nama layer")
+        val next = doc.copy(layers = doc.layers.map { if (it.id == layerId) it.copy(name = clean) else it })
+        syncDocInState(next, markDirty = true)
+        recordActionIfActive("Rename Layer", "setd", ActionOp.RenameLayer(clean), clean)
+        showHud("Nama diubah: $clean")
+    }
+
+    fun toggleLayerLock(layerId: String) {
+        val doc = _uiState.value.document ?: return
+        pushHistory(doc, "Kunci layer")
+        val next = doc.copy(layers = doc.layers.map { if (it.id == layerId) it.copy(locked = !it.locked) else it })
+        syncDocInState(next, markDirty = true)
+    }
+
+    fun toggleMultiSelectLayer(layerId: String) {
+        _uiState.update { s ->
+            val cur = s.selectedLayerIds
+            val next = if (layerId in cur) cur - layerId else cur + layerId
+            s.copy(selectedLayerIds = next)
+        }
+    }
+
+    fun toggleGroupExpanded(groupId: String) {
+        mutateDocument(recordUndo = false, immediate = false) { d ->
+            d.copy(layers = d.layers.map { if (it.id == groupId) it.copy(expanded = !it.expanded) else it })
+        }
+    }
+
+    fun groupSelectedLayers() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val targets = state.selectedLayerIds.ifEmpty {
+            listOfNotNull(state.selectedLayerId).toSet()
+        }
+        if (targets.isEmpty()) return
+        val groupNode = LayerNode(
+            name = "Grup ${doc.layers.count { it.kind == LayerKind.GROUP } + 1}",
+            kind = LayerKind.GROUP,
+            expanded = true
+        )
+        pushHistory(doc, "Grup layer")
+        val insertIdx = (doc.layers.indexOfLast { it.id in targets } + 1).coerceIn(0, doc.layers.size)
+        val updated = doc.layers.map { if (it.id in targets) it.copy(parentId = groupNode.id) else it }.toMutableList()
+        updated.add(insertIdx.coerceIn(0, updated.size), groupNode)
+        val next = doc.copy(layers = updated)
+        syncDocInState(next, markDirty = true) {
+            it.copy(selectedLayerId = groupNode.id, selectedLayerIds = emptySet())
+        }
+        scheduleRender(next, immediate = true)
+        showHud("Grup dibuat (${targets.size} layer)")
+    }
+
+    fun ungroupLayer(groupId: String) {
+        val doc = _uiState.value.document ?: return
+        val group = doc.layers.firstOrNull { it.id == groupId && it.kind == LayerKind.GROUP } ?: return
+        pushHistory(doc, "Buka grup")
+        val next = doc.copy(
+            layers = doc.layers
+                .filterNot { it.id == groupId }
+                .map { if (it.parentId == groupId) it.copy(parentId = group.parentId) else it }
+        )
+        syncDocInState(next, markDirty = true) {
+            it.copy(selectedLayerId = next.layers.lastOrNull()?.id)
+        }
+        scheduleRender(next, immediate = true)
+        showHud("Grup dilepas")
+    }
+
+    fun mergeVisibleLayers() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        viewModelScope.launch {
+            val lutMap = state.luts.associateBy { it.id }
+            val merged = withContext(Dispatchers.Default) {
+                CompositorEngine.composite(doc, lutMap, maxDim = maxOf(doc.width, doc.height).coerceAtMost(2048), showFallbackWireframe = false)
+            }
+            pushHistory(doc, "Gabung visible")
+            val hidden = doc.layers.filter { !it.visible && it.kind != LayerKind.GROUP }
+            val mergedNode = LayerNode(name = "Gabungan Visible", kind = LayerKind.RASTER, bitmap = merged)
+            val next = doc.copy(layers = hidden + mergedNode)
+            syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = mergedNode.id) }
+            scheduleRender(next, immediate = true)
+            showHud("Layer visible digabung")
+        }
+    }
+
+    fun flattenImage() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        viewModelScope.launch {
+            val lutMap = state.luts.associateBy { it.id }
+            val flat = withContext(Dispatchers.Default) {
+                CompositorEngine.composite(doc, lutMap, maxDim = maxOf(doc.width, doc.height).coerceAtMost(2048), showFallbackWireframe = false)
+            }
+            pushHistory(doc, "Flatten gambar")
+            val flatNode = LayerNode(name = "Background", kind = LayerKind.RASTER, bitmap = flat)
+            val next = doc.copy(layers = listOf(flatNode))
+            syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = flatNode.id, selectedLayerIds = emptySet()) }
+            scheduleRender(next, immediate = true)
+            showHud("Gambar diratakan (Flatten)")
+        }
+    }
+
+    fun copyLayer(layerId: String) {
+        val layer = _uiState.value.document?.layers?.firstOrNull { it.id == layerId } ?: return
+        val cloned = layer.copy(
+            bitmap = layer.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
+        )
+        _uiState.update { it.copy(layerClipboard = cloned) }
+        showHud("Layer disalin: ${layer.name}")
+    }
+
+    fun pasteLayer() {
+        val clip = _uiState.value.layerClipboard ?: run {
+            showHud("Clipboard layer kosong")
+            return
+        }
+        val doc = _uiState.value.document ?: return
+        val copy = clip.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "${clip.name} Copy",
+            bitmap = clip.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
+        )
+        pushHistory(doc, "Tempel layer")
+        val next = doc.copy(layers = doc.layers + copy)
+        syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = copy.id) }
+        scheduleRender(next, immediate = true)
+        showHud("Layer ditempel")
+    }
+
+    fun clearLayer(layerId: String) {
+        val doc = _uiState.value.document ?: return
+        val target = doc.layers.firstOrNull { it.id == layerId } ?: return
+        if (target.locked) {
+            showHud("Layer terkunci")
+            return
+        }
+        val sel = _uiState.value.selectionState
+        pushHistory(doc, "Bersihkan layer")
+        val nextLayers = doc.layers.map { l ->
+            if (l.id != layerId) l
+            else if (sel != null && l.bitmap != null && !l.bitmap.isRecycled) {
+                val bmp = l.bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val pixels = IntArray(bmp.width * bmp.height)
+                bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                val invW = 1f / bmp.width.coerceAtLeast(1)
+                val invH = 1f / bmp.height.coerceAtLeast(1)
+                for (y in 0 until bmp.height) {
+                    val row = y * bmp.width
+                    for (x in 0 until bmp.width) {
+                        if (SelectionEngine.contains(sel, x * invW, y * invH, doc.width, doc.height)) {
+                            pixels[row + x] = Color.TRANSPARENT
+                        }
+                    }
+                }
+                bmp.setPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                l.copy(bitmap = bmp)
+            } else {
+                l.copy(bitmap = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888))
+            }
+        }
+        val next = doc.copy(layers = nextLayers)
+        syncDocInState(next, markDirty = true)
+        scheduleRender(next, immediate = true)
+        showHud(if (sel != null) "Area seleksi dibersihkan" else "Layer dibersihkan")
+    }
+
+    fun updateLayerTransform(
+        layerId: String,
+        offsetX: Int,
+        offsetY: Int,
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+        recordUndo: Boolean = true
+    ) {
+        val doc = _uiState.value.document ?: return
+        val target = doc.layers.firstOrNull { it.id == layerId } ?: return
+        if (target.locked) {
+            showHud("Layer terkunci")
+            return
+        }
+        if (recordUndo) pushHistory(doc, "Transform layer")
+        val next = doc.copy(layers = doc.layers.map { l ->
+            if (l.id != layerId) l else l.copy(
+                offsetX = offsetX,
+                offsetY = offsetY,
+                scaleX = scaleX.coerceIn(0.05f, 8f),
+                scaleY = scaleY.coerceIn(0.05f, 8f),
+                rotationDeg = rotationDeg
+            )
+        })
+        syncDocInState(next, markDirty = true)
+        scheduleRender(next, immediate = recordUndo)
+        if (recordUndo) {
+            recordActionIfActive(
+                "Transform Layer",
+                "Trnf",
+                ActionOp.TransformLayer(offsetX, offsetY, scaleX, scaleY, rotationDeg),
+                "${offsetX},${offsetY} · ${rotationDeg.toInt()}°"
+            )
+        }
+    }
+
+    // --- Real Crop Document & Draw Shape ---
+    fun cropDocument(leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) {
+        val doc = _uiState.value.document ?: return
+        val l = minOf(leftNorm, rightNorm).coerceIn(0f, 0.9f)
+        val r = maxOf(leftNorm, rightNorm).coerceIn(l + 0.08f, 1f)
+        val t = minOf(topNorm, bottomNorm).coerceIn(0f, 0.9f)
+        val b = maxOf(topNorm, bottomNorm).coerceIn(t + 0.08f, 1f)
+        val x0 = (l * doc.width).toInt()
+        val y0 = (t * doc.height).toInt()
+        val newW = ((r - l) * doc.width).toInt().coerceAtLeast(32)
+        val newH = ((b - t) * doc.height).toInt().coerceAtLeast(32)
+
+        pushHistory(doc, "Crop kanvas")
+        val nextLayers = doc.layers.map { layer ->
+            val src = layer.bitmap
+            if (src == null || src.isRecycled) layer
+            else {
+                val sx = (x0.toFloat() / doc.width * src.width).toInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
+                val sy = (y0.toFloat() / doc.height * src.height).toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
+                val sw = ((r - l) * src.width).toInt().coerceIn(1, src.width - sx)
+                val sh = ((b - t) * src.height).toInt().coerceIn(1, src.height - sy)
+                val cropped = Bitmap.createBitmap(src, sx, sy, sw, sh)
+                layer.copy(bitmap = cropped)
+            }
+        }
+        val nextDoc = doc.copy(width = newW, height = newH, layers = nextLayers)
+        syncDocInState(nextDoc, markDirty = true)
+        scheduleRender(nextDoc, immediate = true)
+        sendZoomCommand(ZoomAction.FIT_SCREEN)
+        recordActionIfActive("Crop", "Crop", ActionOp.CropNormalized(l, t, r, b), "${newW}×${newH}")
+        showHud("Kanvas dipotong: ${newW}×${newH}")
+    }
+
+    fun drawShapeOnActiveLayer(isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val x0 = minOf(startNorm.first, endNorm.first) * doc.width
+        val y0 = minOf(startNorm.second, endNorm.second) * doc.height
+        val x1 = maxOf(startNorm.first, endNorm.first) * doc.width
+        val y1 = maxOf(startNorm.second, endNorm.second) * doc.height
+        if (x1 - x0 < 6f || y1 - y0 < 6f) return
+
+        val target = doc.layers.firstOrNull { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER && !it.locked }
+        val baseBmp = target?.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
+            ?: Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(baseBmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = state.activeBrushColor
+            alpha = (state.activeBrushOpacity * 255).toInt().coerceIn(1, 255)
+            style = Paint.Style.FILL
+        }
+        val rect = android.graphics.RectF(x0, y0, x1, y1)
+        if (isEllipse) c.drawOval(rect, p) else c.drawRoundRect(rect, 12f, 12f, p)
+
+        pushHistory(doc, if (isEllipse) "Gambar elips" else "Gambar kotak")
+        val next = if (target != null) {
+            doc.copy(layers = doc.layers.map { if (it.id == target.id) it.copy(bitmap = baseBmp) else it })
+        } else {
+            val newLayer = LayerNode(name = "Bentuk ${doc.layers.size + 1}", kind = LayerKind.RASTER, bitmap = baseBmp)
+            doc.copy(layers = doc.layers + newLayer)
+        }
+        syncDocInState(next, markDirty = true)
+        scheduleRender(next, immediate = true)
+    }
+
+    // =========================================================================
+    // ADVANCED ACTIONS STUDIO: RECORDING, EDITING, FOLDERS, PLAYBACK & EXPORT
+    // =========================================================================
+    private fun persistActionsAsync(sets: List<ActionSet>) {
+        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveActions(getApplication(), sets) }
+    }
+
+    private fun persistStylesAsync(styles: List<ImportedLayerStyle>) {
+        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveStyles(getApplication(), styles) }
+    }
+
+    private fun persistPatternsAsync(patterns: List<StylePatternItem>) {
+        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.savePatterns(getApplication(), patterns) }
+    }
+
+    fun recordActionIfActive(
+        name: String,
+        eventId: String,
+        op: ActionOp,
+        paramsSummary: String = "",
+        tier: CompatibilityTier = CompatibilityTier.NATIVE_GPU
+    ) {
+        val state = _uiState.value
+        if (!state.isRecordingAction) return
+        val recId = state.recordingActionId ?: state.activeActionSetId
+        val targetLayerName = state.document?.layers?.firstOrNull { it.id == state.selectedLayerId }?.name
+        val step = ActionStep(
+            name = name,
+            eventId = eventId,
+            tier = tier,
+            op = op,
+            enabled = true,
+            paramsSummary = paramsSummary,
+            targetLayerName = targetLayerName
+        )
+        _uiState.update { s ->
+            val next = s.actionSets.map { set ->
+                if (set.id != recId) set else set.copy(steps = set.steps + step)
+            }
+            persistActionsAsync(next)
+            s.copy(actionSets = next, selectedActionStepId = step.id)
+        }
+    }
+
+    fun createNewAction(name: String, folderName: String = "User Actions") {
+        val trimmed = name.trim().ifBlank { "Action Baru" }
+        val newSet = ActionSet(
+            name = trimmed,
+            source = "User",
+            category = LibrarySourceCategory.USER,
+            folderName = folderName.ifBlank { "User Actions" },
+            steps = emptyList()
+        )
+        _uiState.update { s ->
+            val next = listOf(newSet) + s.actionSets
+            persistActionsAsync(next)
+            s.copy(actionSets = next, activeActionSetId = newSet.id, selectedActionStepId = null)
+        }
+        showHud("Action '$trimmed' dibuat")
+    }
+
+    fun startRecordingAction(setId: String? = null) {
+        val state = _uiState.value
+        var targetId = setId ?: state.activeActionSetId
+        if (state.actionSets.none { it.id == targetId }) {
+            createNewAction("Rekaman ${_uiState.value.actionSets.size + 1}")
+            targetId = _uiState.value.activeActionSetId
+        }
+        _uiState.update { it.copy(isRecordingAction = true, recordingActionId = targetId, activeActionSetId = targetId) }
+        showHud("Merekam Action…")
+    }
+
+    fun stopRecordingAction() {
+        _uiState.update { it.copy(isRecordingAction = false, recordingActionId = null) }
+        showHud("Perekaman dihentikan")
+    }
+
+    fun stopPlayback() {
+        ActionRunner.cancelRequested = true
+        showHud("Menghentikan playback…")
+    }
+
+    fun playEntireFolder(folderName: String) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val actionsInFolder = state.actionSets.filter { it.folderName == folderName }
+        if (actionsInFolder.isEmpty()) return
+        pushHistory(doc, "Run Set: $folderName")
+        var curDoc = doc
+        val executedAll = mutableListOf<String>()
+        val skippedAll = mutableListOf<String>()
+        val updatedMap = mutableMapOf<String, ActionSet>()
+        var totalMs = 0L
+        var failName: String? = null
+        var failReason: String? = null
+        for (act in actionsInFolder) {
+            val res = ActionRunner.executeSet(curDoc, act, activeLayerId = state.selectedLayerId)
+            curDoc = res.document
+            updatedMap[act.id] = res.updatedSet
+            executedAll += res.report.executedSteps
+            skippedAll += res.report.skippedSteps
+            totalMs += res.report.totalDurationMs
+            if (res.report.hasFailure) {
+                failName = "${act.name} → ${res.report.failedStepName}"
+                failReason = res.report.failureReason
+                break
+            }
+        }
+        val report = ActionPlaybackReport(
+            actionName = "Set: $folderName",
+            totalSteps = actionsInFolder.sumOf { it.steps.size },
+            executedSteps = executedAll,
+            skippedSteps = skippedAll,
+            pendingSteps = emptyList(),
+            failedStepName = failName,
+            failureReason = failReason,
+            totalDurationMs = totalMs
+        )
+        syncDocInState(curDoc, markDirty = true) { s ->
+            s.copy(
+                actionSets = s.actionSets.map { updatedMap[it.id] ?: it },
+                actionPlaybackReport = report
+            )
+        }
+        scheduleRender(curDoc, immediate = true)
+        showHud("Set '$folderName' selesai (${executedAll.size} langkah)")
+    }
+
+    fun dismissPlaybackReport() {
+        _uiState.update { it.copy(actionPlaybackReport = null) }
+    }
+
+    fun selectActionStep(stepId: String?) {
+        _uiState.update { it.copy(selectedActionStepId = stepId) }
+    }
+
+    fun toggleActionExpanded(setId: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { if (it.id == setId) it.copy(expanded = !it.expanded) else it }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun toggleActionFavorite(setId: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { if (it.id == setId) it.copy(favorite = !it.favorite) else it }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun renameAction(setId: String, newName: String) {
+        val trimmed = newName.trim().ifBlank { return }
+        _uiState.update { s ->
+            val next = s.actionSets.map { if (it.id == setId) it.copy(name = trimmed) else it }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun duplicateAction(setId: String) {
+        _uiState.update { s ->
+            val target = s.actionSets.firstOrNull { it.id == setId } ?: return@update s
+            val copy = target.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${target.name} Copy",
+                category = LibrarySourceCategory.USER,
+                createdAtMs = System.currentTimeMillis(),
+                steps = target.steps.map { it.copy(id = UUID.randomUUID().toString()) }
+            )
+            val next = listOf(copy) + s.actionSets
+            persistActionsAsync(next)
+            s.copy(actionSets = next, activeActionSetId = copy.id)
+        }
+        showHud("Action diduplikat")
+    }
+
+    fun deleteAction(setId: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.filterNot { it.id == setId }
+            persistActionsAsync(next)
+            s.copy(
+                actionSets = next,
+                activeActionSetId = if (s.activeActionSetId == setId) next.firstOrNull()?.id.orEmpty() else s.activeActionSetId
+            )
+        }
+        showHud("Action dihapus")
+    }
+
+    fun deleteActionStep(setId: String, stepId: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { set ->
+                if (set.id != setId) set else set.copy(steps = set.steps.filterNot { it.id == stepId })
+            }
+            persistActionsAsync(next)
+            s.copy(actionSets = next, selectedActionStepId = null)
+        }
+    }
+
+    fun moveActionStep(setId: String, stepId: String, delta: Int) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { set ->
+                if (set.id != setId) set else {
+                    val idx = set.steps.indexOfFirst { it.id == stepId }
+                    if (idx < 0) set else {
+                        val dst = (idx + delta).coerceIn(0, set.steps.lastIndex)
+                        val mut = set.steps.toMutableList()
+                        val item = mut.removeAt(idx)
+                        mut.add(dst, item)
+                        set.copy(steps = mut)
+                    }
+                }
+            }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun toggleActionStepDialog(setId: String, stepId: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { set ->
+                if (set.id != setId) set else set.copy(steps = set.steps.map { st ->
+                    if (st.id == stepId) st.copy(withDialog = !st.withDialog) else st
+                })
+            }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun updateActionStepOp(setId: String, stepId: String, newOp: ActionOp, newSummary: String) {
+        _uiState.update { s ->
+            val next = s.actionSets.map { set ->
+                if (set.id != setId) set else set.copy(steps = set.steps.map { st ->
+                    if (st.id == stepId) st.copy(op = newOp, paramsSummary = newSummary) else st
+                })
+            }
+            persistActionsAsync(next)
+            s.copy(actionSets = next)
+        }
+    }
+
+    fun updateActionSearchQuery(q: String) { _uiState.update { it.copy(actionSearchQuery = q) } }
+    fun updateActionFilterTab(tab: LibraryFilterTab) { _uiState.update { it.copy(actionFilterTab = tab) } }
+
+    fun exportAtnToUri(context: Context, uri: Uri, setId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val targets = if (setId != null) state.actionSets.filter { it.id == setId } else state.actionSets
+            val report = AtnAslWriter.exportAtn("KromaReverse", targets)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
+            }.onSuccess {
+                val msg = if (report.skippedItems.isNotEmpty()) {
+                    "Ekspor .atn · ${report.exportedCount} langkah (${report.skippedItems.size} dilewati)"
+                } else "Ekspor .atn berhasil (${report.exportedCount} langkah)"
+                withContext(Dispatchers.Main) { showHud(msg) }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) { showHud("Gagal ekspor .atn: ${err.message}") }
+            }
+        }
+    }
+
+    fun exportActionsJsonToUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val raw = ActionStyleLibraryRepository.serializeActionsJson(_uiState.value.actionSets)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(raw.toByteArray(Charsets.UTF_8)) }
+            }.onSuccess {
+                withContext(Dispatchers.Main) { showHud("Action Library disimpan (.json)") }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) { showHud("Gagal simpan: ${err.message}") }
+            }
+        }
+    }
+
+    // =========================================================================
+    // ADVANCED LAYER STYLES STUDIO: LIBRARY, RASTERIZE, PATTERNS & ASL EXPORT
+    // =========================================================================
+    fun saveCurrentStylePreset(name: String) {
+        val doc = _uiState.value.document ?: return
+        val target = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId }
+            ?: doc.layers.firstOrNull { it.kind == LayerKind.RASTER } ?: return
+        val preset = ImportedLayerStyle(
+            name = name.trim().ifBlank { "Style ${_uiState.value.importedStyles.size + 1}" },
+            sourceFile = "User",
+            spec = target.style,
+            category = LibrarySourceCategory.USER,
+            createdAtMs = System.currentTimeMillis()
+        )
+        _uiState.update { s ->
+            val next = listOf(preset) + s.importedStyles
+            persistStylesAsync(next)
+            s.copy(importedStyles = next)
+        }
+        showHud("Gaya '${preset.name}' disimpan")
+    }
+
+    fun duplicateStylePreset(id: String) {
+        _uiState.update { s ->
+            val src = s.importedStyles.firstOrNull { it.id == id } ?: return@update s
+            val copy = src.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${src.name} Copy",
+                category = LibrarySourceCategory.USER,
+                createdAtMs = System.currentTimeMillis()
+            )
+            val next = listOf(copy) + s.importedStyles
+            persistStylesAsync(next)
+            s.copy(importedStyles = next)
+        }
+    }
+
+    fun renameStylePreset(id: String, newName: String) {
+        val trimmed = newName.trim().ifBlank { return }
+        _uiState.update { s ->
+            val next = s.importedStyles.map { if (it.id == id) it.copy(name = trimmed) else it }
+            persistStylesAsync(next)
+            s.copy(importedStyles = next)
+        }
+    }
+
+    fun deleteStylePreset(id: String) {
+        _uiState.update { s ->
+            val next = s.importedStyles.filterNot { it.id == id }
+            persistStylesAsync(next)
+            s.copy(importedStyles = next)
+        }
+        showHud("Preset gaya dihapus")
+    }
+
+    fun toggleStyleFavorite(id: String) {
+        _uiState.update { s ->
+            val next = s.importedStyles.map { if (it.id == id) it.copy(favorite = !it.favorite) else it }
+            persistStylesAsync(next)
+            s.copy(importedStyles = next)
+        }
+    }
+
+    fun resetSelectedLayerStyle() {
+        updateSelectedStyle(recordUndo = true) { LayerStyleSpec() }
+        recordActionIfActive("Reset Layer Style", "setd", ActionOp.ApplyLayerStyle("Reset", LayerStyleSpec()), "Reset semua FX")
+        showHud("Semua efek layer direset")
+    }
+
+    fun rasterizeSelectedLayerStyle() {
+        val doc = _uiState.value.document ?: return
+        val target = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId } ?: return
+        val src = target.bitmap?.takeIf { !it.isRecycled } ?: return
+        if (!target.style.hasAnyActive()) return
+        pushHistory(doc, "Rasterisasi FX")
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        LayerStyleRenderer.renderUnderEffects(src, target.style, 1f)?.let {
+            c.drawBitmap(it, 0f, 0f, null)
+            it.recycle()
+        }
+        val over = LayerStyleRenderer.renderOverlayEffects(src, target.style, 1f)
+        c.drawBitmap(over ?: src, 0f, 0f, null)
+        over?.recycle()
+        val next = doc.copy(layers = doc.layers.map { if (it.id == target.id) it.copy(bitmap = out, style = LayerStyleSpec()) else it })
+        syncDocInState(next, markDirty = true)
+        scheduleRender(next, immediate = true)
+        showHud("Layer Style dirasterisasi permanen")
+    }
+
+    fun updateStyleSearchQuery(q: String) { _uiState.update { it.copy(styleSearchQuery = q) } }
+    fun updateStyleFilterTab(tab: LibraryFilterTab) { _uiState.update { it.copy(styleFilterTab = tab) } }
+    fun updateStyleSortMode(mode: LibrarySortMode) { _uiState.update { it.copy(styleSortMode = mode) } }
+
+    fun importPatternUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val name = queryDisplayName(context, uri)?.substringBeforeLast('.') ?: "Pattern"
+            val dir = java.io.File(context.filesDir, "kroma_patterns").apply { if (!exists()) mkdirs() }
+            val dst = java.io.File(dir, "pat_${System.currentTimeMillis()}.png")
+            val ok = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dst.outputStream().use { input.copyTo(it) }
+                }
+                dst.exists() && dst.length() > 0
+            }.getOrDefault(false)
+            if (ok) {
+                val item = StylePatternItem(name = name, kind = PatternStyleKind.CANVAS, customImagePath = dst.absolutePath)
+                withContext(Dispatchers.Main) {
+                    _uiState.update { s ->
+                        val next = listOf(item) + s.stylePatterns
+                        persistPatternsAsync(next)
+                        s.copy(stylePatterns = next)
+                    }
+                    showHud("Pattern '$name' diimpor")
+                }
+            }
+        }
+    }
+
+    fun exportAslToUri(context: Context, uri: Uri, styleId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val targets = if (styleId != null) state.importedStyles.filter { it.id == styleId }
+            else state.importedStyles
+            val report = AtnAslWriter.exportAsl(targets)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
+            }.onSuccess {
+                withContext(Dispatchers.Main) { showHud("Ekspor .asl berhasil (${report.exportedCount} gaya)") }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) { showHud("Gagal ekspor .asl: ${err.message}") }
+            }
         }
     }
 

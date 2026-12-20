@@ -229,4 +229,277 @@ class KromaEngineTest {
         assertTrue(sets[0].steps[1].op is ActionOp.FlipLayer)
         assertTrue(sets[1].steps[0].op is ActionOp.SetInvert)
     }
+
+    @Test
+    fun fontRepository_extractsStaticTtfUrlFromCss() {
+        val css = """
+            @font-face {
+              font-family: 'Bangers';
+              font-style: normal;
+              font-weight: 400;
+              src: url(https://fonts.gstatic.com/s/bangers/v24/FeVQS0BTqb0h60ACH55Q2A.ttf) format('truetype');
+            }
+        """.trimIndent()
+        val url = com.example.engine.data.FontRepository.extractFontUrlFromCss(css)
+        assertEquals("https://fonts.gstatic.com/s/bangers/v24/FeVQS0BTqb0h60ACH55Q2A.ttf", url)
+    }
+
+    @Test
+    fun selectionEngine_handlesRectEllipseLassoInvertAndExpand() {
+        val rect = com.example.engine.model.CanvasSelection(
+            shape = com.example.engine.model.SelectionShape.RECT,
+            leftNorm = 0.2f, topNorm = 0.2f, rightNorm = 0.6f, bottomNorm = 0.6f
+        )
+        assertTrue(com.example.engine.retouch.SelectionEngine.contains(rect, 0.4f, 0.4f, 1000, 1000))
+        assertTrue(!com.example.engine.retouch.SelectionEngine.contains(rect, 0.1f, 0.1f, 1000, 1000))
+
+        val expanded = rect.copy(expandPx = 120f)
+        assertTrue(com.example.engine.retouch.SelectionEngine.contains(expanded, 0.1f, 0.4f, 1000, 1000))
+
+        val inverted = rect.copy(inverted = true)
+        assertTrue(!com.example.engine.retouch.SelectionEngine.contains(inverted, 0.4f, 0.4f, 1000, 1000))
+        assertTrue(com.example.engine.retouch.SelectionEngine.contains(inverted, 0.05f, 0.05f, 1000, 1000))
+
+        val ellipse = com.example.engine.model.CanvasSelection(
+            shape = com.example.engine.model.SelectionShape.ELLIPSE,
+            leftNorm = 0.2f, topNorm = 0.2f, rightNorm = 0.8f, bottomNorm = 0.8f
+        )
+        assertTrue(com.example.engine.retouch.SelectionEngine.contains(ellipse, 0.5f, 0.5f, 1000, 1000))
+        assertTrue(!com.example.engine.retouch.SelectionEngine.contains(ellipse, 0.22f, 0.22f, 1000, 1000))
+
+        val triangle = com.example.engine.model.CanvasSelection(
+            shape = com.example.engine.model.SelectionShape.LASSO,
+            polygonNorm = listOf(0.5f to 0.1f, 0.9f to 0.9f, 0.1f to 0.9f)
+        )
+        assertTrue(com.example.engine.retouch.SelectionEngine.contains(triangle, 0.5f, 0.6f, 1000, 1000))
+        assertTrue(!com.example.engine.retouch.SelectionEngine.contains(triangle, 0.1f, 0.1f, 1000, 1000))
+    }
+
+    @Test
+    fun selectionEngine_anchoredZoomAndLongImageScalePreserveReadability() {
+        // When zooming 2x around point (100, 50) from origin pan (0, 0), pan shifts by (-100, -50) so anchor stays fixed
+        val (px, py) = com.example.engine.retouch.SelectionEngine.computeAnchoredZoomPan(
+            currentPanX = 0f, currentPanY = 0f,
+            currentZoom = 1f, nextZoom = 2f,
+            centroidOffsetFromCenterX = 100f, centroidOffsetFromCenterY = 50f,
+            panDeltaX = 0f, panDeltaY = 0f
+        )
+        assertEquals(-100f, px, 1e-3f)
+        assertEquals(-50f, py, 1e-3f)
+
+        // Tall 800x8000 webtoon strip should keep width much sharper than naive 960/8000 = 0.12
+        val scale = com.example.engine.retouch.SelectionEngine.computeSmartPreviewScale(800, 8000)
+        assertTrue("Expected smart webtoon scale > 0.5, got $scale", scale > 0.5f)
+        assertTrue("Expected smart webtoon scale <= 1.0, got $scale", scale <= 1.0f)
+    }
+
+    @Test
+    fun textTransformMatrix_forwardInverseAndRotatedHandlesStaySynced() {
+        val angles = listOf(0f, 45f, 90f, -135f)
+        val halfW = 120f
+        val halfH = 40f
+        for (deg in angles) {
+            val m = com.example.engine.model.TextTransformMatrix(
+                centerX = 320f,
+                centerY = 480f,
+                rotationDeg = deg,
+                scaleX = 1.5f,
+                scaleY = 0.8f
+            )
+            // Forward -> Inverse round-trip for every corner
+            val corners = m.cornerPoints(halfW, halfH)
+            assertEquals(4, corners.size)
+            for ((sx, sy) in corners) {
+                val (lx, ly) = m.screenToLocal(sx, sy)
+                assertEquals(halfW, kotlin.math.abs(lx), 0.15f)
+                assertEquals(halfH, kotlin.math.abs(ly), 0.15f)
+            }
+            // Rotate handle sits directly above center along rotated -Y axis
+            val rotPt = m.rotateHandlePoint(halfH, stemLenPx = 38f)
+            val (rotRx, rotRy) = m.screenToRotatedLocal(rotPt.first, rotPt.second)
+            assertEquals(0f, rotRx, 0.15f)
+            assertEquals(-(halfH * 0.8f + 38f), rotRy, 0.15f)
+
+            // Hit-testing finds exact handles at every rotation
+            assertEquals(
+                com.example.engine.model.TextTransformHandle.ROTATE,
+                m.hitTestHandle(rotPt.first, rotPt.second, halfW, halfH, 38f, 24f, 26f, 12f)
+            )
+            assertEquals(
+                com.example.engine.model.TextTransformHandle.CORNER_BR,
+                m.hitTestHandle(corners[2].first, corners[2].second, halfW, halfH, 38f, 24f, 26f, 12f)
+            )
+            assertEquals(
+                com.example.engine.model.TextTransformHandle.MOVE,
+                m.hitTestHandle(320f, 480f, halfW, halfH, 38f, 24f, 26f, 12f)
+            )
+            assertEquals(
+                com.example.engine.model.TextTransformHandle.NONE,
+                m.hitTestHandle(50f, 50f, halfW, halfH, 38f, 24f, 26f, 12f)
+            )
+        }
+    }
+
+    @Test
+    fun textTransformMatrix_cornerResizeHonorsAspectLockAndFreeTransformAtZooms() {
+        // Test at zoom 50% (halfW=60) and zoom 200% (halfW=240)
+        for (zoom in listOf(0.5f, 1.0f, 2.0f)) {
+            val hw = 120f * zoom
+            val hh = 40f * zoom
+            val m = com.example.engine.model.TextTransformMatrix(400f, 500f, rotationDeg = 45f, scaleX = 1f, scaleY = 1f)
+            val brStart = m.cornerPoints(hw, hh)[2]
+            val brDouble = m.rotatedLocalToScreen(hw * 2f, hh * 2f)
+
+            val (lockedSX, lockedSY) = com.example.engine.model.TextTransformMatrix.computeCornerResize(
+                pivotX = 400f, pivotY = 500f, rotationDeg = 45f,
+                startScaleX = 1f, startScaleY = 1f,
+                unscaledHalfW = hw, unscaledHalfH = hh,
+                startTouchX = brStart.first, startTouchY = brStart.second,
+                curTouchX = brDouble.first, curTouchY = brDouble.second,
+                lockAspect = true
+            )
+            assertEquals(2.0f, lockedSX, 0.02f)
+            assertEquals(2.0f, lockedSY, 0.02f)
+
+            // Free transform stretches X without changing Y
+            val brWide = m.rotatedLocalToScreen(hw * 1.8f, hh)
+            val (freeSX, freeSY) = com.example.engine.model.TextTransformMatrix.computeCornerResize(
+                pivotX = 400f, pivotY = 500f, rotationDeg = 45f,
+                startScaleX = 1f, startScaleY = 1f,
+                unscaledHalfW = hw, unscaledHalfH = hh,
+                startTouchX = brStart.first, startTouchY = brStart.second,
+                curTouchX = brWide.first, curTouchY = brWide.second,
+                lockAspect = false
+            )
+            assertEquals(1.8f, freeSX, 0.05f)
+            assertEquals(1.0f, freeSY, 0.05f)
+        }
+    }
+
+    @Test
+    fun canvasViewportTransform_syncsCoordinatesAcrossPanAndZoom() {
+        val vt50 = com.example.engine.model.CanvasViewportTransform(
+            docLeft = 180f, docTop = 240f, docWidthPx = 400f, docHeightPx = 600f,
+            fitScale = 1f, zoom = 0.5f, panX = 20f, panY = -10f,
+            viewportWidthPx = 800f, viewportHeightPx = 1200f, docPixelWidth = 800, docPixelHeight = 1200
+        )
+        val (sx, sy) = vt50.normToScreen(0.35f, 0.72f)
+        val (nx, ny) = vt50.screenToNorm(sx, sy)
+        assertEquals(0.35f, nx, 1e-4f)
+        assertEquals(0.72f, ny, 1e-4f)
+
+        val vt200 = vt50.copy(docLeft = -200f, docTop = -300f, docWidthPx = 1600f, docHeightPx = 2400f, zoom = 2.0f)
+        val (sx2, sy2) = vt200.normToScreen(0.62f, 0.18f)
+        val (nx2, ny2) = vt200.screenToNorm(sx2, sy2)
+        assertEquals(0.62f, nx2, 1e-4f)
+        assertEquals(0.18f, ny2, 1e-4f)
+    }
+
+    @Test
+    fun textBoxState_layerDisplayNameMatchesTextContent() {
+        val ts = com.example.engine.model.TextBoxState(text = "  Halo Dunia\nBaris kedua  ")
+        assertEquals("Halo Dunia", ts.layerDisplayName())
+        val empty = com.example.engine.model.TextBoxState(text = "   ")
+        assertEquals("Teks", empty.layerDisplayName())
+    }
+
+    @Test
+    fun atnWriter_exportsGenuineBinaryV16RoundTripAndReportsSkippedOps() {
+        val set = ActionSet(
+            name = "Portrait Pack",
+            folderName = "Studio",
+            steps = listOf(
+                ActionStep(name = "Exposure", eventId = "ExpA", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.AddExposure(0.35f)),
+                ActionStep(name = "Contrast", eventId = "BrgC", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.AddContrast(0.2f)),
+                ActionStep(name = "Flip H", eventId = "FlpH", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.FlipLayer(true)),
+                ActionStep(name = "Unsupported", eventId = "NrFl", tier = CompatibilityTier.FALLBACK, op = ActionOp.UnsupportedAdobeStep("NrFl", "Cloud only"))
+            )
+        )
+        val report = com.example.engine.parser.AtnAslWriter.exportAtn("Studio", listOf(set))
+        assertTrue("ATN bytes should be non-empty binary", report.bytes.size > 20)
+        assertEquals(3, report.exportedCount)
+        assertTrue("Expected unsupported step reported in skippedItems", report.skippedItems.isNotEmpty())
+
+        val reparsed = com.example.engine.parser.AtnParser.parseAll("roundtrip.atn", report.bytes).getOrThrow()
+        assertEquals(1, reparsed.size)
+        assertEquals(3, reparsed[0].steps.size)
+        assertEquals(0.35f, (reparsed[0].steps[0].op as ActionOp.AddExposure).ev, 1e-2f)
+        assertTrue(reparsed[0].steps[2].op is ActionOp.FlipLayer)
+    }
+
+    @Test
+    fun aslWriter_exportsGenuine8BslRoundTripAcrossEffects() {
+        val spec = com.example.engine.model.LayerStyleSpec(
+            dropShadowEnabled = true,
+            dropShadowOpacity = 0.65f,
+            dropShadowDistancePx = 14f,
+            dropShadowBlurPx = 22f,
+            innerShadowEnabled = true,
+            outerGlowEnabled = true,
+            innerGlowEnabled = true,
+            colorOverlayEnabled = true,
+            gradientOverlayEnabled = true,
+            satinEnabled = true,
+            strokeEnabled = true,
+            strokeWidthPx = 6f,
+            strokePosition = com.example.engine.model.StrokePosition.INSIDE,
+            bevelEmbossDeclared = true
+        )
+        val preset = com.example.engine.model.ImportedLayerStyle(
+            id = "st_rt",
+            name = "Atelier Gold",
+            sourceFile = "Test",
+            spec = spec
+        )
+        val report = com.example.engine.parser.AtnAslWriter.exportAsl(listOf(preset))
+        assertEquals(1, report.exportedCount)
+        val parsed = com.example.engine.parser.AslParser.parseLibrary("gold.asl", report.bytes).getOrThrow()
+        assertEquals(1, parsed.size)
+        val ps = parsed[0].spec
+        assertEquals("Atelier Gold", parsed[0].name)
+        assertTrue(ps.dropShadowEnabled && ps.innerShadowEnabled && ps.outerGlowEnabled && ps.innerGlowEnabled)
+        assertTrue(ps.colorOverlayEnabled && ps.gradientOverlayEnabled && ps.satinEnabled && ps.strokeEnabled && ps.bevelEmbossDeclared)
+        assertEquals(6f, ps.strokeWidthPx, 1e-2f)
+        assertEquals(com.example.engine.model.StrokePosition.INSIDE, ps.strokePosition)
+    }
+
+    @Test
+    fun contourCurve_evaluatesEndpointsAndCurves() {
+        assertEquals(0f, com.example.engine.model.ContourCurve.LINEAR.evaluate(0f), 1e-4f)
+        assertEquals(1f, com.example.engine.model.ContourCurve.LINEAR.evaluate(1f), 1e-4f)
+        assertEquals(1f, com.example.engine.model.ContourCurve.CONE.evaluate(0.5f), 1e-4f)
+        assertEquals(0f, com.example.engine.model.ContourCurve.CONE.evaluate(1f), 1e-4f)
+        assertTrue(com.example.engine.model.ContourCurve.GAUSSIAN.evaluate(0.5f) > 0.9f)
+    }
+
+    @Test
+    fun actionRunner_supportsFromStepRenameDeleteAndApplyStyleWithHonestReport() {
+        val style = com.example.engine.model.LayerStyleSpec(dropShadowEnabled = true, strokeEnabled = true, strokeWidthPx = 4f)
+        val doc = KromaDocument(
+            name = "doc.psd",
+            width = 32,
+            height = 32,
+            layers = listOf(LayerNode(id = "l1", name = "Base", kind = LayerKind.RASTER))
+        )
+        val set = ActionSet(
+            name = "Workflow",
+            steps = listOf(
+                ActionStep(id = "s1", name = "Add Layer", eventId = "Mk  ", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.AddBlankLayer("Top")),
+                ActionStep(id = "s2", name = "Rename", eventId = "setd", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.RenameLayer("FX Target")),
+                ActionStep(id = "s3", name = "Apply Style", eventId = "setd", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.ApplyLayerStyle("Gold", style))
+            )
+        )
+        val res = ActionRunner.executeSet(doc, set, fromStepId = "s1")
+        assertEquals(3, res.report.executedSteps.size)
+        assertEquals(2, res.document.layers.size)
+        assertEquals("FX Target", res.document.layers.last().name)
+        assertTrue(res.document.layers.last().style.dropShadowEnabled)
+        assertTrue(res.document.layers.last().style.strokeEnabled)
+
+        // Running from s2 on a fresh 1-layer doc skips s1
+        val resFrom2 = ActionRunner.executeSet(doc, set, fromStepId = "s2")
+        assertEquals(2, resFrom2.report.executedSteps.size)
+        assertEquals(1, resFrom2.document.layers.size)
+        assertEquals("FX Target", resFrom2.document.layers[0].name)
+    }
 }
