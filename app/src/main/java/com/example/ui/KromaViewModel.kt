@@ -61,8 +61,11 @@ import com.example.engine.model.TextPanelTab
 import com.example.engine.model.TextTransformMatrix
 import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
+import com.example.engine.retouch.ImageImportPreset
+import com.example.engine.retouch.ImageImportProcessor
 import com.example.engine.retouch.SelectionEngine
 import com.example.engine.parser.AbrParser
+import com.example.engine.parser.AbrWriter
 import com.example.engine.parser.AslParser
 import com.example.engine.parser.AtnAslWriter
 import com.example.engine.parser.AtnParser
@@ -171,6 +174,9 @@ data class KromaUiState(
     val recentBrushColors: List<Int> = listOf(Color.BLACK),
     val savedPaletteColors: List<Int> = emptyList(),
     val colorPickerOpen: Boolean = false,
+    val brushPickerOpen: Boolean = false,
+    val brushSearchQuery: String = "",
+    val brushScatter: Float = 0f,
     val brushPaintMaskMode: Boolean = false,
     // Single-row BottomToolBar + 2-column ToolGridPopover & inspector state
     val toolPopoverOpen: Boolean = false,
@@ -364,13 +370,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val (projects, fonts, savedActions, savedStyles, savedPatterns) = withContext(Dispatchers.IO) {
-                Tuple5(
+            val (projects, fonts, savedActions, savedStyles, savedPatterns, savedBrushes) = withContext(Dispatchers.IO) {
+                Tuple6(
                     ProjectRepository.seedIfNeeded(ctx),
                     FontRepository.loadAndRegister(ctx),
                     ActionStyleLibraryRepository.loadActions(ctx),
                     ActionStyleLibraryRepository.loadStyles(ctx),
-                    ActionStyleLibraryRepository.loadPatterns(ctx)
+                    ActionStyleLibraryRepository.loadPatterns(ctx),
+                    ActionStyleLibraryRepository.loadBrushes(ctx)
                 )
             }
             _uiState.update {
@@ -380,13 +387,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     actionSets = if (!savedActions.isNullOrEmpty()) savedActions else it.actionSets,
                     activeActionSetId = savedActions?.firstOrNull()?.id ?: it.activeActionSetId,
                     importedStyles = savedStyles,
-                    stylePatterns = savedPatterns
+                    stylePatterns = savedPatterns,
+                    brushes = if (!savedBrushes.isNullOrEmpty()) savedBrushes else it.brushes
                 )
             }
         }
     }
 
-    private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+    private data class Tuple6<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
 
     fun openProject(record: ProjectRecord) {
         viewModelScope.launch {
@@ -701,7 +709,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val bmp = CompositorEngine.composite(
                     doc = doc,
                     lutCatalog = lutMap,
-                    maxDim = 680,
+                    maxDim = 960,
                     showFallbackWireframe = wireframe,
                     excludedLayerIds = excludedIds
                 )
@@ -741,6 +749,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     toolPopoverOpen = false,
                     colorPickerOpen = false,
+                    brushPickerOpen = false,
                     drawerExpanded = false,
                     drawerTall = false,
                     activeInspector = ActiveInspector.NONE
@@ -749,6 +758,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     toolPopoverOpen = false,
                     colorPickerOpen = false,
+                    brushPickerOpen = false,
                     activeTab = tab,
                     drawerExpanded = true,
                     activeInspector = inspectorForTab(tab)
@@ -763,6 +773,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 toolPopoverOpen = opening,
                 colorPickerOpen = if (opening) false else state.colorPickerOpen,
+                brushPickerOpen = if (opening) false else state.brushPickerOpen,
                 // Prevent visual collision with any open inspector/layers drawer
                 drawerExpanded = if (opening) false else state.drawerExpanded,
                 activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
@@ -779,12 +790,30 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val opening = !state.colorPickerOpen
             state.copy(
                 colorPickerOpen = opening,
+                brushPickerOpen = if (opening) false else state.brushPickerOpen,
                 previousBrushColor = if (opening) state.activeBrushColor else state.previousBrushColor,
                 toolPopoverOpen = if (opening) false else state.toolPopoverOpen,
                 drawerExpanded = if (opening) false else state.drawerExpanded,
                 activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
             )
         }
+    }
+
+    fun toggleBrushPicker() {
+        _uiState.update { state ->
+            val opening = !state.brushPickerOpen
+            state.copy(
+                brushPickerOpen = opening,
+                colorPickerOpen = if (opening) false else state.colorPickerOpen,
+                toolPopoverOpen = if (opening) false else state.toolPopoverOpen,
+                drawerExpanded = if (opening) false else state.drawerExpanded,
+                activeInspector = if (opening) ActiveInspector.NONE else state.activeInspector
+            )
+        }
+    }
+
+    fun dismissBrushPicker() {
+        _uiState.update { if (it.brushPickerOpen) it.copy(brushPickerOpen = false) else it }
     }
 
     fun dismissColorPicker() {
@@ -1323,7 +1352,184 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectBrush(id: String) {
-        _uiState.update { it.copy(activeBrushId = id) }
+        _uiState.update { s ->
+            val chosen = s.brushes.firstOrNull { it.id == id }
+            if (chosen == null) s.copy(activeBrushId = id)
+            else s.copy(
+                activeBrushId = chosen.id,
+                activeBrushSizePx = chosen.diameterPx.coerceIn(1f, 80f),
+                activeBrushOpacity = chosen.opacity.coerceIn(0.05f, 1f),
+                brushHardness = chosen.hardness.coerceIn(0.05f, 1f),
+                brushSpacing = chosen.spacing.coerceIn(0.02f, 1f),
+                brushScatter = chosen.scatter.coerceIn(0f, 1f)
+            )
+        }
+        _uiState.value.brushes.firstOrNull { it.id == id }?.let { showHud("Kuas: ${it.name}") }
+    }
+
+    private fun persistBrushesAsync(brushes: List<BrushTipPreset>) {
+        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveBrushes(getApplication(), brushes) }
+    }
+
+    fun updateBrushSearchQuery(q: String) {
+        _uiState.update { it.copy(brushSearchQuery = q) }
+    }
+
+    fun updateBrushScatter(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        _uiState.update { s ->
+            val updated = s.brushes.map { if (it.id == s.activeBrushId) it.copy(scatter = clamped) else it }
+            persistBrushesAsync(updated)
+            s.copy(brushScatter = clamped, brushes = updated)
+        }
+    }
+
+    fun createCustomBrush(name: String) {
+        val state = _uiState.value
+        val clean = name.trim().ifBlank { "Kuas Kustom ${state.brushes.size + 1}" }
+        val preset = BrushTipPreset(
+            id = "brush_u_${java.util.UUID.randomUUID().toString().take(8)}",
+            name = clean,
+            diameterPx = state.activeBrushSizePx.coerceIn(1f, 200f),
+            hardness = state.brushHardness.coerceIn(0.05f, 1f),
+            spacing = state.brushSpacing.coerceIn(0.02f, 1f),
+            opacity = state.activeBrushOpacity.coerceIn(0.05f, 1f),
+            scatter = state.brushScatter.coerceIn(0f, 1f),
+            tier = if (state.brushScatter > 0.05f) CompatibilityTier.EMULATED else CompatibilityTier.NATIVE_GPU,
+            source = "Kustom"
+        )
+        _uiState.update { s ->
+            val next = listOf(preset) + s.brushes
+            persistBrushesAsync(next)
+            s.copy(brushes = next, activeBrushId = preset.id)
+        }
+        showHud("Kuas '$clean' disimpan")
+    }
+
+    fun duplicateBrush(id: String) {
+        val src = _uiState.value.brushes.firstOrNull { it.id == id } ?: return
+        val copy = src.copy(
+            id = "brush_c_${java.util.UUID.randomUUID().toString().take(8)}",
+            name = "${src.name} Salinan",
+            source = "Kustom"
+        )
+        _uiState.update { s ->
+            val next = listOf(copy) + s.brushes
+            persistBrushesAsync(next)
+            s.copy(brushes = next, activeBrushId = copy.id)
+        }
+        showHud("Kuas diduplikasi: ${copy.name}")
+    }
+
+    fun renameBrush(id: String, newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        _uiState.update { s ->
+            val next = s.brushes.map { if (it.id == id) it.copy(name = clean) else it }
+            persistBrushesAsync(next)
+            s.copy(brushes = next)
+        }
+        showHud("Nama kuas diubah: $clean")
+    }
+
+    fun deleteBrush(id: String) {
+        val cur = _uiState.value.brushes
+        if (cur.size <= 1) {
+            showHud("Minimal 1 kuas harus tersisa")
+            return
+        }
+        _uiState.update { s ->
+            val next = s.brushes.filterNot { it.id == id }
+            persistBrushesAsync(next)
+            val nextActive = if (s.activeBrushId == id) next.first().id else s.activeBrushId
+            s.copy(brushes = next, activeBrushId = nextActive)
+        }
+        showHud("Kuas dihapus")
+    }
+
+    fun importBrushesUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val name = queryDisplayName(context, uri) ?: "brushes.abr"
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                showHud("Gagal membaca $name")
+                return@launch
+            }
+            val result = if (ext == "json") {
+                ActionStyleLibraryRepository.deserializeBrushesJson(String(bytes, Charsets.UTF_8))
+            } else {
+                AbrParser.parse(name, bytes)
+            }
+            result.onSuccess { tips ->
+                _uiState.update { s ->
+                    val next = tips + s.brushes
+                    persistBrushesAsync(next)
+                    val first = tips.first()
+                    s.copy(
+                        brushes = next,
+                        activeBrushId = first.id,
+                        activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
+                        activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
+                        brushHardness = first.hardness.coerceIn(0.05f, 1f),
+                        brushSpacing = first.spacing.coerceIn(0.02f, 1f),
+                        brushScatter = first.scatter.coerceIn(0f, 1f)
+                    )
+                }
+                showHud("Impor berhasil · ${tips.size} kuas dari $name")
+            }.onFailure { err ->
+                showHud("Gagal impor kuas: ${err.message}")
+            }
+        }
+    }
+
+    fun exportBrushesAbrToUri(context: Context, uri: Uri, singleBrushId: String? = null) {
+        viewModelScope.launch {
+            val targets = if (singleBrushId != null) {
+                _uiState.value.brushes.filter { it.id == singleBrushId }
+            } else {
+                _uiState.value.brushes
+            }
+            if (targets.isEmpty()) {
+                showHud("Tidak ada kuas untuk diekspor")
+                return@launch
+            }
+            val report = AbrWriter.exportAbr(targets)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
+                }.isSuccess
+            }
+            showHud(
+                when {
+                    !ok -> "Gagal mengekspor .abr"
+                    report.skippedItems.isNotEmpty() -> "Ekspor .abr · ${report.exportedCount} kuas (${report.skippedItems.size} catatan)"
+                    else -> "Ekspor .abr · ${report.exportedCount} kuas tersimpan"
+                }
+            )
+        }
+    }
+
+    fun exportBrushesJsonToUri(context: Context, uri: Uri, singleBrushId: String? = null) {
+        viewModelScope.launch {
+            val targets = if (singleBrushId != null) {
+                _uiState.value.brushes.filter { it.id == singleBrushId }
+            } else {
+                _uiState.value.brushes
+            }
+            if (targets.isEmpty()) {
+                showHud("Tidak ada kuas untuk diekspor")
+                return@launch
+            }
+            val raw = ActionStyleLibraryRepository.serializeBrushesJson(targets)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(raw.toByteArray(Charsets.UTF_8)) }
+                }.isSuccess
+            }
+            showHud(if (ok) "Ekspor .json · ${targets.size} kuas lengkap" else "Gagal mengekspor .json")
+        }
     }
 
     fun toggleMaskPaintMode() {
@@ -1431,7 +1637,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val brushPreset = state.brushes.firstOrNull { it.id == state.activeBrushId }
-        val hardness = brushPreset?.hardness ?: 0.85f
+        val hardness = state.brushHardness.coerceIn(0.05f, 1f)
+        val scatter = state.brushScatter.coerceIn(0f, 1f)
         val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f)).coerceIn(2f, 260f)
         val alphaInt = (state.activeBrushOpacity.coerceIn(0.05f, 1f) * 255f).toInt().coerceIn(8, 255)
         val x0 = x0Norm * workBmp.width
@@ -1478,7 +1685,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val canvas = Canvas(workBmp)
-        if (paint.style == Paint.Style.FILL) {
+        if (state.activeTool == CanvasTool.BRUSH && scatter > 0.03f && brushPreset != null) {
+            val dx = x1 - x0
+            val dy = y1 - y0
+            val dist = kotlin.math.hypot(dx, dy)
+            val stepPx = (strokeWidth * state.brushSpacing.coerceIn(0.08f, 0.8f)).coerceAtLeast(3f)
+            val steps = (dist / stepPx).toInt().coerceIn(1, 24)
+            paint.style = Paint.Style.FILL
+            for (s in 0..steps) {
+                val t = if (steps == 0) 0f else s.toFloat() / steps.toFloat()
+                val seed = ((x0 + dx * t) * 73.1f + (y0 + dy * t) * 37.7f + s * 19.3f).toDouble()
+                val jx = (kotlin.math.sin(seed) * scatter * strokeWidth * 1.15f).toFloat()
+                val jy = (kotlin.math.cos(seed * 1.7) * scatter * strokeWidth * 1.15f).toFloat()
+                canvas.drawCircle(x0 + dx * t + jx, y0 + dy * t + jy, strokeWidth * 0.48f, paint)
+            }
+        } else if (paint.style == Paint.Style.FILL) {
             canvas.drawCircle(x1, y1, strokeWidth * 0.5f, paint)
         } else {
             canvas.drawLine(x0, y0, x1, y1, paint)
@@ -1894,42 +2115,57 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Opens a photo from the Photo Picker as a brand-new project directly in the editor. */
-    fun importPhotoAsNewProject(context: Context, uri: Uri) {
+    fun importPhotoAsNewProject(
+        context: Context,
+        uri: Uri,
+        preset: ImageImportPreset = ImageImportPreset.ORIGINAL
+    ) {
         viewModelScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
+            val processed = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
                         BitmapFactory.decodeStream(stream)
-                    }
+                    } ?: return@runCatching null
+                    val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
+                    if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
+                    val presetOut = ImageImportProcessor.applyPreset(bounded, preset)
+                    if (presetOut !== bounded && !bounded.isRecycled) bounded.recycle()
+                    presetOut
                 }.getOrNull()
             } ?: run {
                 showHud("Gagal membuka gambar")
                 return@launch
             }
-            val bounded = if (maxOf(bmp.width, bmp.height) > 1200) {
-                val sc = 1200f / maxOf(bmp.width, bmp.height)
-                Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt(), (bmp.height * sc).toInt(), true)
-            } else bmp
             val rawName = queryDisplayName(context, uri) ?: "untitled.jpg"
             val doc = KromaDocument(
                 id = java.util.UUID.randomUUID().toString(),
                 name = rawName.take(32).ifBlank { "untitled.jpg" },
-                width = bounded.width,
-                height = bounded.height,
+                width = processed.width,
+                height = processed.height,
                 sourceFormat = "Photo",
                 layers = listOf(
                     LayerNode(
-                        name = "Foto Utama",
+                        name = when (preset) {
+                            ImageImportPreset.ORIGINAL -> "Foto Utama"
+                            ImageImportPreset.EXTRACT_LINE_ART -> "Garis Ekstrak"
+                            ImageImportPreset.REMOVE_BACKGROUND -> "Subjek (Tanpa Latar)"
+                        },
                         kind = LayerKind.RASTER,
-                        bitmap = bounded,
+                        bitmap = processed,
                         blendMode = BlendMode.NORMAL,
                         opacity = 1f
                     )
                 ),
-                referenceComposite = bounded.copy(Bitmap.Config.ARGB_8888, false)
+                referenceComposite = processed.copy(Bitmap.Config.ARGB_8888, false)
             )
             activateDocument(doc, markDirty = true, resetHistory = true)
-            showHud("Gambar dimuat")
+            showHud(
+                when (preset) {
+                    ImageImportPreset.ORIGINAL -> "Gambar dimuat (${processed.width}×${processed.height})"
+                    ImageImportPreset.EXTRACT_LINE_ART -> "Garis diekstrak (${processed.width}×${processed.height})"
+                    ImageImportPreset.REMOVE_BACKGROUND -> "Latar dihapus (${processed.width}×${processed.height})"
+                }
+            )
         }
     }
 
@@ -1981,21 +2217,43 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "json" -> {
                     val raw = String(bytes, Charsets.UTF_8)
-                    ActionStyleLibraryRepository.deserializeActionsJson(raw).onSuccess { loaded ->
-                        val tagged = loaded.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
-                        _uiState.update {
-                            val nextSets = tagged + it.actionSets
-                            persistActionsAsync(nextSets)
-                            it.copy(
-                                actionSets = nextSets,
-                                activeActionSetId = tagged.firstOrNull()?.id ?: it.activeActionSetId,
-                                activeTab = DrawerTab.ACTIONS,
-                                activeInspector = ActiveInspector.ACTION,
-                                drawerExpanded = true
-                            )
-                        }
-                        showHud("Impor native · ${tagged.size} action")
-                    }.onFailure { showHud("Format JSON tidak valid: ${it.message}") }
+                    if (ActionStyleLibraryRepository.looksLikeBrushJson(raw)) {
+                        ActionStyleLibraryRepository.deserializeBrushesJson(raw).onSuccess { tips ->
+                            _uiState.update { s ->
+                                val next = tips + s.brushes
+                                persistBrushesAsync(next)
+                                val first = tips.first()
+                                s.copy(
+                                    brushes = next,
+                                    activeBrushId = first.id,
+                                    activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
+                                    activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
+                                    brushHardness = first.hardness.coerceIn(0.05f, 1f),
+                                    brushSpacing = first.spacing.coerceIn(0.02f, 1f),
+                                    brushScatter = first.scatter.coerceIn(0f, 1f),
+                                    activeTab = DrawerTab.ASSETS,
+                                    drawerExpanded = true
+                                )
+                            }
+                            showHud("Impor kuas JSON · ${tips.size} kuas")
+                        }.onFailure { showHud("Format JSON kuas tidak valid: ${it.message}") }
+                    } else {
+                        ActionStyleLibraryRepository.deserializeActionsJson(raw).onSuccess { loaded ->
+                            val tagged = loaded.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
+                            _uiState.update {
+                                val nextSets = tagged + it.actionSets
+                                persistActionsAsync(nextSets)
+                                it.copy(
+                                    actionSets = nextSets,
+                                    activeActionSetId = tagged.firstOrNull()?.id ?: it.activeActionSetId,
+                                    activeTab = DrawerTab.ACTIONS,
+                                    activeInspector = ActiveInspector.ACTION,
+                                    drawerExpanded = true
+                                )
+                            }
+                            showHud("Impor native · ${tagged.size} action")
+                        }.onFailure { showHud("Format JSON tidak valid: ${it.message}") }
+                    }
                 }
                 "asl" -> {
                     AslParser.parseLibrary(name, bytes).onSuccess { rawStyles ->
@@ -2019,14 +2277,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 "abr" -> {
                     AbrParser.parse(name, bytes).onSuccess { tips ->
                         _uiState.update {
+                            val next = tips + it.brushes
+                            persistBrushesAsync(next)
+                            val first = tips.firstOrNull()
                             it.copy(
-                                brushes = tips + it.brushes,
-                                activeBrushId = tips.firstOrNull()?.id ?: it.activeBrushId,
+                                brushes = next,
+                                activeBrushId = first?.id ?: it.activeBrushId,
+                                activeBrushSizePx = first?.diameterPx?.coerceIn(1f, 80f) ?: it.activeBrushSizePx,
+                                activeBrushOpacity = first?.opacity?.coerceIn(0.05f, 1f) ?: it.activeBrushOpacity,
+                                brushHardness = first?.hardness?.coerceIn(0.05f, 1f) ?: it.brushHardness,
+                                brushSpacing = first?.spacing?.coerceIn(0.02f, 1f) ?: it.brushSpacing,
+                                brushScatter = first?.scatter?.coerceIn(0f, 1f) ?: it.brushScatter,
                                 activeTab = DrawerTab.ASSETS,
                                 drawerExpanded = true
                             )
                         }
-                        showHud("Imported .abr · ${tips.size} tips")
+                        showHud("Impor .abr · ${tips.size} kuas tersimpan")
                     }.onFailure { showHud("ABR error: ${it.message}") }
                 }
                 "grd" -> {
@@ -2075,10 +2341,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Gagal membuka gambar")
                 return@launch
             }
-            val bounded = if (maxOf(bmp.width, bmp.height) > 1200) {
-                val sc = 1200f / maxOf(bmp.width, bmp.height)
-                Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt(), (bmp.height * sc).toInt(), true)
-            } else bmp
+            val bounded = withContext(Dispatchers.Default) {
+                val scaled = ImageImportProcessor.boundBitmapPreservingAspect(bmp)
+                if (scaled !== bmp && !bmp.isRecycled) bmp.recycle()
+                scaled
+            }
 
             val layerName = forcedName ?: queryDisplayName(context, uri) ?: "Imported_Plate.png"
             val newLayer = LayerNode(
@@ -2396,9 +2663,23 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Warna reset: Hitam / Putih")
     }
 
-    fun updateBrushHardness(v: Float) { _uiState.update { it.copy(brushHardness = v.coerceIn(0.05f, 1f)) } }
+    fun updateBrushHardness(v: Float) {
+        val clamped = v.coerceIn(0.05f, 1f)
+        _uiState.update { s ->
+            val updated = s.brushes.map { if (it.id == s.activeBrushId) it.copy(hardness = clamped) else it }
+            persistBrushesAsync(updated)
+            s.copy(brushHardness = clamped, brushes = updated)
+        }
+    }
     fun updateBrushFlow(v: Float) { _uiState.update { it.copy(brushFlow = v.coerceIn(0.05f, 1f)) } }
-    fun updateBrushSpacing(v: Float) { _uiState.update { it.copy(brushSpacing = v.coerceIn(0.02f, 1f)) } }
+    fun updateBrushSpacing(v: Float) {
+        val clamped = v.coerceIn(0.02f, 1f)
+        _uiState.update { s ->
+            val updated = s.brushes.map { if (it.id == s.activeBrushId) it.copy(spacing = clamped) else it }
+            persistBrushesAsync(updated)
+            s.copy(brushSpacing = clamped, brushes = updated)
+        }
+    }
 
     // --- Selection Operations ---
     fun setSelection(sel: CanvasSelection?) {

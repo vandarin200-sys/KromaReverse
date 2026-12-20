@@ -49,12 +49,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
+import com.example.engine.model.CanvasSelection
 import com.example.engine.model.CanvasTool
 import com.example.engine.model.DrawerTab
+import com.example.engine.model.SelectionShape
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -127,6 +131,8 @@ fun BottomToolBar(
     drawerExpanded: Boolean,
     toolPopoverOpen: Boolean,
     colorPickerOpen: Boolean = false,
+    brushPickerOpen: Boolean = false,
+    activeBrushName: String = "Kuas",
     layerCount: Int,
     brushSizePx: Float,
     brushOpacity: Float = 1f,
@@ -136,8 +142,10 @@ fun BottomToolBar(
     cloneSourceLocked: Boolean,
     maskRevealMode: Boolean,
     selectionTolerance: Int,
+    selectionState: CanvasSelection? = null,
     onToggleToolPopover: () -> Unit,
     onToggleColorPicker: () -> Unit = {},
+    onToggleBrushPicker: () -> Unit = {},
     onBrushSizeChange: (Float) -> Unit,
     onBrushOpacityChange: (Float) -> Unit = {},
     onBrushColorChange: (Int) -> Unit,
@@ -149,6 +157,10 @@ fun BottomToolBar(
     onToggleCloneLock: () -> Unit,
     onToggleMaskMode: () -> Unit,
     onAdjustTolerance: (Int) -> Unit,
+    onSelectAll: () -> Unit = {},
+    onDeselect: () -> Unit = {},
+    onInvertSelection: () -> Unit = {},
+    onClearSelectionContent: () -> Unit = {},
     onToggleCollapsePanel: () -> Unit,
     onOpenLayers: () -> Unit,
     onExport: (ExportFormat) -> Unit,
@@ -169,7 +181,7 @@ fun BottomToolBar(
     ) {
         // At most ONE contextual row above the 54dp BottomToolBar (never stacked!)
         when {
-            showSizeStrip && !toolPopoverOpen && !colorPickerOpen -> {
+            showSizeStrip && !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -196,15 +208,18 @@ fun BottomToolBar(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = String.format(Locale.US, "%.1f", brushSizePx),
+                        text = "${brushSizePx.roundToInt()} px",
                         style = NumericReadoutStyle.copy(fontSize = 11.sp),
                         color = InkPrimary,
-                        modifier = Modifier.width(34.dp)
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(48.dp)
                     )
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.REMOVE -> {
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.REMOVE -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -227,7 +242,7 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.CLONE -> {
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.CLONE -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -248,45 +263,84 @@ fun BottomToolBar(
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && (activeTool == CanvasTool.LASSO || activeTool == CanvasTool.MAGIC_SELECT) -> {
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && (
+                activeTool == CanvasTool.RECT_SELECT ||
+                    activeTool == CanvasTool.ELLIPSE_SELECT ||
+                    activeTool == CanvasTool.LASSO ||
+                    activeTool == CanvasTool.MAGIC_SELECT ||
+                    (selectionState != null && activeTool != CanvasTool.BRUSH && activeTool != CanvasTool.ERASER && activeTool != CanvasTool.SMUDGE && activeTool != CanvasTool.TEXT)
+                ) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(48.dp)
                         .background(StudioSheet)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Toleransi", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
-                    Text("$selectionTolerance", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkPrimary, modifier = Modifier.weight(1f))
-                    StudioPillButton("−8", false, { onAdjustTolerance(-8) }, "tol_dec")
-                    StudioPillButton("+8", false, { onAdjustTolerance(8) }, "tol_inc")
+                    if (selectionState != null) {
+                        val shapeLabel = when (selectionState.shape) {
+                            SelectionShape.RECT -> "Kotak"
+                            SelectionShape.ELLIPSE -> "Elips"
+                            SelectionShape.LASSO -> "Laso"
+                            SelectionShape.ALL -> "Semua"
+                        }
+                        Text(
+                            text = if (selectionState.inverted) "$shapeLabel·B" else shapeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPillButton("Balik", selectionState.inverted, onInvertSelection, "sel_invert_btn")
+                        StudioPillButton("Hapus Isi", false, onClearSelectionContent, "sel_clear_btn")
+                        StudioPillButton("Batal", true, onDeselect, "sel_deselect_btn", destructive = true)
+                    } else {
+                        val isMagicOrLasso = activeTool == CanvasTool.LASSO || activeTool == CanvasTool.MAGIC_SELECT
+                        Text(
+                            text = if (isMagicOrLasso) "Toleransi $selectionTolerance" else "Tarik area di kanvas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isMagicOrLasso) {
+                            StudioPillButton("−8", false, { onAdjustTolerance(-8) }, "tol_dec")
+                            StudioPillButton("+8", false, { onAdjustTolerance(8) }, "tol_inc")
+                        }
+                        StudioPillButton("Semua", false, onSelectAll, "sel_all_btn")
+                    }
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) -> {
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(48.dp)
                         .background(StudioSheet)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val shortBrush = if (activeBrushName.length > 10) activeBrushName.take(9) + "…" else activeBrushName
+                    StudioPillButton(
+                        text = "$shortBrush ▾",
+                        selected = brushPickerOpen,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showSizeStrip = false
+                            onToggleBrushPicker()
+                        },
+                        tag = "subbar_brush_picker_btn"
+                    )
                     if (activeTool == CanvasTool.BRUSH) {
                         StudioPillButton(
                             if (brushMaskMode) "Mask" else "Kuas",
                             !brushMaskMode,
                             onToggleBrushMaskMode,
                             "subbar_brush_target_mode"
-                        )
-                    } else {
-                        Text(
-                            text = if (activeTool == CanvasTool.ERASER) "Hapus" else "Noda",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkSecondary
                         )
                     }
                     if (activeTool == CanvasTool.BRUSH && brushMaskMode) {
@@ -304,15 +358,18 @@ fun BottomToolBar(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${(brushOpacity * 100).toInt()}%",
+                        text = "${(brushOpacity * 100f).roundToInt()}%",
                         style = NumericReadoutStyle.copy(fontSize = 11.sp),
                         color = InkPrimary,
-                        modifier = Modifier.width(34.dp)
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(46.dp)
                     )
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
-            !toolPopoverOpen && !colorPickerOpen && !drawerExpanded && activeTool == CanvasTool.TEXT -> {
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.TEXT -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -363,12 +420,17 @@ fun BottomToolBar(
                 )
             }
 
-            // 2. Active Tool Quick-Badge
+            // 2. Active Tool Quick-Badge (opens Brush Picker for painting tools)
             BarIconSlot(
-                selected = false,
+                selected = brushPickerOpen,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showSizeStrip = !showSizeStrip
+                    if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) {
+                        showSizeStrip = false
+                        onToggleBrushPicker()
+                    } else {
+                        showSizeStrip = !showSizeStrip
+                    }
                 },
                 testTag = "bottom_active_tool",
                 modifier = Modifier.weight(1f)
@@ -376,7 +438,7 @@ fun BottomToolBar(
                 Icon(
                     imageVector = iconForCanvasTool(activeTool),
                     contentDescription = activeTool.label,
-                    tint = InkPrimary,
+                    tint = if (brushPickerOpen) AccentCoral else InkPrimary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -395,7 +457,7 @@ fun BottomToolBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(if (showSizeStrip) StudioCardElevated else StudioSheet)
                         .border(
@@ -405,12 +467,29 @@ fun BottomToolBar(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1f", brushSizePx),
-                        style = NumericReadoutStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = InkPrimary,
-                        maxLines = 1
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "${brushSizePx.roundToInt()}",
+                            style = NumericReadoutStyle.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 10.sp
+                            ),
+                            color = InkPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "px",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 7.sp,
+                                lineHeight = 7.sp
+                            ),
+                            color = InkMuted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 

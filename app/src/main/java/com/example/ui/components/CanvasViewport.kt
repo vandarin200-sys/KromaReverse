@@ -119,6 +119,7 @@ import kotlin.math.roundToInt
 fun CanvasViewport(
     renderedBitmap: Bitmap?,
     beforeBitmap: Bitmap?,
+    highResTileSource: Bitmap? = null,
     diffMetrics: PixelDiffMetrics?,
     activeTool: CanvasTool,
     compareSplitEnabled: Boolean,
@@ -158,6 +159,7 @@ fun CanvasViewport(
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onCommitSelection: (CanvasSelection?) -> Unit = {},
+    onDeselectSelection: () -> Unit = {},
     onCommitShape: (isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) -> Unit = { _, _, _ -> },
     onCommitCrop: (leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) -> Unit = { _, _, _, _ -> },
     onUpdateLoupe: (LoupeState) -> Unit,
@@ -206,6 +208,8 @@ fun CanvasViewport(
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnTapText by rememberUpdatedState(onTapText)
     val latestOnCommitSelection by rememberUpdatedState(onCommitSelection)
+    val latestOnDeselectSelection by rememberUpdatedState(onDeselectSelection)
+    val latestSelectionState by rememberUpdatedState(selectionState)
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
     val latestOnCommitCrop by rememberUpdatedState(onCommitCrop)
     val latestOnUpdateLoupe by rememberUpdatedState(onUpdateLoupe)
@@ -607,6 +611,11 @@ fun CanvasViewport(
                                     applyZoomAndPan(nextZ, Offset(nx, ny))
                                     lastTapTimeMs = now
                                     lastTapPos = down.position
+                                } else if ((toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.MAGIC_SELECT) && latestSelectionState != null && !isDoubleTap) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnDeselectSelection()
+                                    lastTapTimeMs = now
+                                    lastTapPos = down.position
                                 } else {
                                     lastTapTimeMs = now
                                     lastTapPos = down.position
@@ -646,7 +655,7 @@ fun CanvasViewport(
                 )
             }
 
-            val filterQuality = if (zoom >= 5f) FilterQuality.None else FilterQuality.Medium
+            val filterQuality = FilterQuality.High
 
             clipPath(clipRounded) {
                 when (canvasBackdropMode) {
@@ -680,7 +689,43 @@ fun CanvasViewport(
                     CanvasBackdropMode.TRANSPARENT -> drawRect(Color(0xFF121418), topLeft = docRect.topLeft, size = docRect.size)
                 }
 
-                if (renderedBitmap != null && !renderedBitmap.isRecycled) {
+                val canUseHighResTile = highResTileSource != null &&
+                    !highResTileSource.isRecycled &&
+                    !compareSplitEnabled &&
+                    !diffHeatmapEnabled
+
+                if (canUseHighResTile && highResTileSource != null) {
+                    // Viewport-cropped tile draw straight from the full-res source bitmap so
+                    // tall comic/webtoon strips stay razor-sharp at 300%-800% zoom without extra RAM.
+                    val visLeft = max(docRect.left, 0f)
+                    val visTop = max(docRect.top, 0f)
+                    val visRight = minOf(docRect.right, size.width)
+                    val visBottom = minOf(docRect.bottom, size.height)
+                    if (visRight > visLeft && visBottom > visTop) {
+                        val srcW = highResTileSource.width.toFloat()
+                        val srcH = highResTileSource.height.toFloat()
+                        val u0 = ((visLeft - docRect.left) / docRect.width).coerceIn(0f, 1f)
+                        val v0 = ((visTop - docRect.top) / docRect.height).coerceIn(0f, 1f)
+                        val u1 = ((visRight - docRect.left) / docRect.width).coerceIn(0f, 1f)
+                        val v1 = ((visBottom - docRect.top) / docRect.height).coerceIn(0f, 1f)
+                        val sx = (u0 * srcW).toInt().coerceIn(0, (highResTileSource.width - 1).coerceAtLeast(0))
+                        val sy = (v0 * srcH).toInt().coerceIn(0, (highResTileSource.height - 1).coerceAtLeast(0))
+                        val sw = ((u1 - u0) * srcW).roundToInt().coerceIn(1, (highResTileSource.width - sx).coerceAtLeast(1))
+                        val sh = ((v1 - v0) * srcH).roundToInt().coerceIn(1, (highResTileSource.height - sy).coerceAtLeast(1))
+                        val dstX = visLeft.roundToInt()
+                        val dstY = visTop.roundToInt()
+                        val dstW = (visRight - visLeft).roundToInt().coerceAtLeast(1)
+                        val dstH = (visBottom - visTop).roundToInt().coerceAtLeast(1)
+                        drawImage(
+                            image = highResTileSource.asImageBitmap(),
+                            srcOffset = IntOffset(sx, sy),
+                            srcSize = IntSize(sw, sh),
+                            dstOffset = IntOffset(dstX, dstY),
+                            dstSize = IntSize(dstW, dstH),
+                            filterQuality = FilterQuality.High
+                        )
+                    }
+                } else if (renderedBitmap != null && !renderedBitmap.isRecycled) {
                     drawImage(
                         image = renderedBitmap.asImageBitmap(),
                         srcOffset = IntOffset.Zero,
@@ -825,11 +870,11 @@ fun CanvasViewport(
                 drawCircle(AccentIvory, radius = 3.dp.toPx(), center = Offset(splitX, size.height * 0.5f))
             }
 
-            // Pixel grid at >= 6x zoom
-            if (zoom >= 6f && renderedBitmap != null) {
+            // Pixel grid only at extreme >= 24x zoom so 300%-800% comic zoom stays crisp & clean
+            if (zoom >= 24f && renderedBitmap != null) {
                 val pxW = docRect.width / renderedBitmap.width.toFloat()
                 val pxH = docRect.height / renderedBitmap.height.toFloat()
-                if (pxW >= 5f) {
+                if (pxW >= 8f) {
                     val startX = max(0, ((-docRect.left) / pxW).toInt())
                     val endX = minOf(renderedBitmap.width, ((size.width - docRect.left) / pxW).toInt() + 1)
                     val startY = max(0, ((-docRect.top) / pxH).toInt())
@@ -966,6 +1011,52 @@ fun CanvasViewport(
             }
         }
 
+        // Always-reachable floating Batal Seleksi pill whenever a selection is active
+        AnimatedVisibility(
+            visible = selectionState != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (compareSplitEnabled) 46.dp else if (appearance.showRuler) 24.dp else 10.dp)
+        ) {
+            val shapeLabel = when (selectionState?.shape) {
+                SelectionShape.RECT -> "Kotak"
+                SelectionShape.ELLIPSE -> "Elips"
+                SelectionShape.LASSO -> "Laso"
+                SelectionShape.ALL -> "Semua"
+                null -> ""
+            }
+            val invertedTag = if (selectionState?.inverted == true) " · Balik" else ""
+            androidx.compose.material3.Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDeselectSelection()
+                },
+                shape = RoundedCornerShape(50),
+                color = StudioCardElevated.copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, AccentCoral.copy(alpha = 0.75f)),
+                modifier = Modifier.testTag("canvas_cancel_selection_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "$shapeLabel$invertedTag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InkPrimary
+                    )
+                    Text(
+                        text = "× Batal",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AccentCoral
+                    )
+                }
+            }
+        }
+
         // Floating toast message
         AnimatedVisibility(
             visible = hudMessage != null,
@@ -1034,9 +1125,11 @@ fun CanvasViewport(
                 .testTag("canvas_zoom_pill")
         ) {
             Text(
-                text = "${(zoom * 100).roundToInt()}%",
+                text = "Zoom ${(zoom * 100).roundToInt()}%",
                 style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                color = if (zoom >= 6f) AccentCoral else InkPrimary
+                color = if (zoom >= 16f) AccentCoral else InkPrimary,
+                maxLines = 1,
+                softWrap = false
             )
         }
 

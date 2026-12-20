@@ -769,6 +769,10 @@ fun ActionsPanel(
 fun AssetsVaultPanel(
     state: KromaUiState,
     onSelectBrush: (String) -> Unit,
+    onOpenBrushPicker: () -> Unit = {},
+    onImportBrushes: () -> Unit = {},
+    onExportBrushesAbr: () -> Unit = {},
+    onExportBrushesJson: () -> Unit = {},
     onToggleMaskPaintMode: () -> Unit,
     onApplyGradient: (GradientPreset) -> Unit,
     onImportAsset: () -> Unit,
@@ -806,24 +810,37 @@ fun AssetsVaultPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Brushes", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
-            StudioPillButton(
-                text = if (state.maskPaintReveal) "Reveal" else "Hide",
-                selected = state.maskPaintReveal,
-                onClick = onToggleMaskPaintMode,
-                tag = "mask_mode_toggle"
-            )
+            Text("Kuas (.abr / .json)", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPillButton("Kelola", false, onOpenBrushPicker, "vault_open_brush_studio")
+                StudioPillButton(
+                    text = if (state.maskPaintReveal) "Reveal" else "Hide",
+                    selected = state.maskPaintReveal,
+                    onClick = onToggleMaskPaintMode,
+                    tag = "mask_mode_toggle"
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioPillButton("Impor .abr/.json", false, onImportBrushes, "vault_import_brushes")
+            StudioPillButton("Ekspor .abr", false, onExportBrushesAbr, "vault_export_brushes_abr")
+            StudioPillButton("Ekspor .json", false, onExportBrushesJson, "vault_export_brushes_json")
         }
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val previewTint = if (state.activeBrushColor == android.graphics.Color.BLACK) AccentIvory else Color(state.activeBrushColor)
             state.brushes.forEach { b ->
                 val active = b.id == state.activeBrushId
                 Column(
                     modifier = Modifier
-                        .width(126.dp)
+                        .width(136.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (active) StudioCardElevated else StudioCard)
                         .border(
@@ -832,10 +849,20 @@ fun AssetsVaultPanel(
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clickable { onSelectBrush(b.id) }
-                        .padding(12.dp)
+                        .padding(10.dp)
                 ) {
+                    BrushStrokePreviewCanvas(
+                        preset = b,
+                        strokeColor = previewTint,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StudioBackdrop)
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Text(b.name, style = MaterialTheme.typography.labelMedium, color = InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text("${b.diameterPx.roundToInt()}px · Soft ${((1f - b.hardness) * 100).roundToInt()}%", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = InkMuted)
                 }
             }

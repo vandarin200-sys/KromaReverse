@@ -1,12 +1,14 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -253,5 +255,66 @@ class ExampleRobolectricTest {
     val bright = com.example.engine.shader.LayerStyleRenderer.computeBlendIfAlpha(0.8f, 0.5f, style)
     org.junit.Assert.assertEquals(0f, dark, 1e-4f)
     org.junit.Assert.assertEquals(1f, bright, 1e-4f)
+  }
+
+  @Test
+  fun `brush json library round trip preserves all parameters`() {
+    val orig = listOf(
+      com.example.engine.model.BrushTipPreset(
+        id = "br_custom_1",
+        name = "Manga G-Pen",
+        diameterPx = 14f,
+        hardness = 0.96f,
+        spacing = 0.05f,
+        opacity = 0.95f,
+        scatter = 0.12f,
+        source = "Kustom"
+      )
+    )
+    val raw = com.example.engine.data.ActionStyleLibraryRepository.serializeBrushesJson(orig)
+    assertTrue(com.example.engine.data.ActionStyleLibraryRepository.looksLikeBrushJson(raw))
+    val restored = com.example.engine.data.ActionStyleLibraryRepository.deserializeBrushesJson(raw).getOrThrow()
+    org.junit.Assert.assertEquals(1, restored.size)
+    org.junit.Assert.assertEquals("Manga G-Pen", restored[0].name)
+    org.junit.Assert.assertEquals(14f, restored[0].diameterPx, 1e-3f)
+    org.junit.Assert.assertEquals(0.96f, restored[0].hardness, 1e-3f)
+    org.junit.Assert.assertEquals(0.05f, restored[0].spacing, 1e-3f)
+    org.junit.Assert.assertEquals(0.95f, restored[0].opacity, 1e-3f)
+    org.junit.Assert.assertEquals(0.12f, restored[0].scatter, 1e-3f)
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun `imageImportProcessor preserves tall strip width and extracts line art`() {
+    val tall = Bitmap.createBitmap(720, 7200, Bitmap.Config.ARGB_8888)
+    val bounded = com.example.engine.retouch.ImageImportProcessor.boundBitmapPreservingAspect(tall)
+    // Must keep crisp readable width (> 600px) rather than crushing down to 120px
+    assertTrue("Expected tall strip width > 600, got ${bounded.width}", bounded.width > 600)
+    assertTrue("Expected tall strip height > 6000, got ${bounded.height}", bounded.height > 6000)
+
+    val page = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+    page.eraseColor(android.graphics.Color.WHITE)
+    page.setPixel(12, 12, android.graphics.Color.BLACK)
+    val lineArt = com.example.engine.retouch.ImageImportProcessor.extractLineArt(page)
+    org.junit.Assert.assertEquals(0, android.graphics.Color.alpha(lineArt.getPixel(0, 0)))
+    assertTrue(android.graphics.Color.alpha(lineArt.getPixel(12, 12)) > 230)
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun `imageImportProcessor flood-fill removes border background while keeping interior white`() {
+    val bmp = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(android.graphics.Color.WHITE)
+    // Draw a closed dark ring containing an interior white pixel at (10, 10)
+    for (i in 6..14) {
+      bmp.setPixel(i, 6, android.graphics.Color.BLACK)
+      bmp.setPixel(i, 14, android.graphics.Color.BLACK)
+      bmp.setPixel(6, i, android.graphics.Color.BLACK)
+      bmp.setPixel(14, i, android.graphics.Color.BLACK)
+    }
+    val out = com.example.engine.retouch.ImageImportProcessor.removeBackgroundFloodFill(bmp)
+    org.junit.Assert.assertEquals(0, android.graphics.Color.alpha(out.getPixel(0, 0)))
+    org.junit.Assert.assertEquals(255, android.graphics.Color.alpha(out.getPixel(10, 10)))
+    org.junit.Assert.assertEquals(255, android.graphics.Color.alpha(out.getPixel(6, 6)))
   }
 }

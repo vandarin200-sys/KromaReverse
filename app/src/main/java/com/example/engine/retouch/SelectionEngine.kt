@@ -100,11 +100,11 @@ object SelectionEngine {
     }
 
     /** Computes memory-safe render scale so very tall webtoon/manhwa strips remain readable. */
-    fun computeSmartPreviewScale(docWidth: Int, docHeight: Int, maxDim: Int = 960, maxPixels: Long = 2_000_000L): Float {
+    fun computeSmartPreviewScale(docWidth: Int, docHeight: Int, maxDim: Int = 960, maxPixels: Long = 6_000_000L): Float {
         val safeW = docWidth.coerceAtLeast(1).toFloat()
         val safeH = docHeight.coerceAtLeast(1).toFloat()
         val aspect = maxOf(safeW, safeH) / minOf(safeW, safeH)
-        return if (aspect >= 2.5f) {
+        return if (aspect >= 2.2f) {
             // Long vertical/horizontal image (webtoon/manhwa): budget by pixel count so width stays sharp!
             val pixelScale = kotlin.math.sqrt(maxPixels.toDouble() / (safeW * safeH)).toFloat()
             minOf(1f, pixelScale)

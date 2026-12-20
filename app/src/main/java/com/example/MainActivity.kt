@@ -2,6 +2,8 @@ package com.example
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,9 +22,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,11 +54,14 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -83,9 +90,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
+import com.example.engine.model.BlendMode
 import com.example.engine.model.CanvasTool
 import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.DrawerTab
+import com.example.engine.model.KromaDocument
+import com.example.engine.model.LayerKind
+import com.example.engine.retouch.ImageImportPreset
 import com.example.ui.AppScreen
 import com.example.ui.KromaUiState
 import com.example.ui.KromaViewModel
@@ -93,9 +104,13 @@ import com.example.ui.components.ActionsStudioPanel
 import com.example.ui.components.AdjustCurvesPanel
 import com.example.ui.components.AssetsVaultPanel
 import com.example.ui.components.BottomToolBar
+import com.example.ui.components.BrushPickerPanel
 import com.example.ui.components.CanvasSettingsSheet
 import com.example.ui.components.CanvasViewport
+import com.example.ui.components.CoachMarkBubble
+import com.example.ui.components.CoachMarkStep
 import com.example.ui.components.ColorPickerPanel
+import com.example.ui.components.rememberCoachMarkState
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
 import com.example.ui.components.HistorySheet
@@ -141,6 +156,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var pendingExportDocId by remember { mutableStateOf<String?>(null) }
+    var pendingImportPhotoUri by remember { mutableStateOf<Uri?>(null) }
 
     DisposableEffect(context, vm) {
         val callbacks = object : ComponentCallbacks2 {
@@ -159,11 +175,11 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Photo Picker for opening a photo as a new project/tab
+    // Zero-permission Photo Picker for opening a photo as a new project/tab (offers optional quick presets)
     val homePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) vm.importPhotoAsNewProject(context, uri)
+        if (uri != null) pendingImportPhotoUri = uri
     }
 
     // Zero-permission Photo Picker for adding a photo layer inside the Editor
@@ -219,6 +235,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
 
     var pendingExportActionId by remember { mutableStateOf<String?>(null) }
     var pendingExportStyleId by remember { mutableStateOf<String?>(null) }
+    var pendingExportBrushId by remember { mutableStateOf<String?>(null) }
 
     val atnExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -240,6 +257,28 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         val styleId = pendingExportStyleId
         pendingExportStyleId = null
         if (uri != null) vm.exportAslToUri(context, uri, styleId)
+    }
+
+    val brushImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importBrushesUri(context, uri)
+    }
+
+    val abrExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val bId = pendingExportBrushId
+        pendingExportBrushId = null
+        if (uri != null) vm.exportBrushesAbrToUri(context, uri, bId)
+    }
+
+    val brushesJsonExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val bId = pendingExportBrushId
+        pendingExportBrushId = null
+        if (uri != null) vm.exportBrushesJsonToUri(context, uri, bId)
     }
 
     val patternPicker = rememberLauncherForActivityResult(
@@ -280,8 +319,10 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 BackHandler {
                     when {
                         state.activeTextEditor != null -> vm.cancelTextEditor()
+                        state.brushPickerOpen -> vm.dismissBrushPicker()
                         state.colorPickerOpen -> vm.dismissColorPicker()
                         state.toolPopoverOpen -> vm.dismissToolPopover()
+                        state.selectionState != null -> vm.deselect()
                         else -> vm.returnToHome()
                     }
                 }
@@ -311,6 +352,21 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         val name = state.importedStyles.firstOrNull { it.id == styleId }?.name?.replace(' ', '_') ?: "kroma_styles"
                         aslExporter.launch("${name}.asl")
                     },
+                    onImportBrushes = { brushImporter.launch(arrayOf("*/*")) },
+                    onExportBrushesAbr = { brushId ->
+                        pendingExportBrushId = brushId
+                        val name = if (brushId != null) {
+                            state.brushes.firstOrNull { it.id == brushId }?.name?.replace(' ', '_') ?: "kroma_brush"
+                        } else "kroma_brushes"
+                        abrExporter.launch("${name}.abr")
+                    },
+                    onExportBrushesJson = { brushId ->
+                        pendingExportBrushId = brushId
+                        val name = if (brushId != null) {
+                            state.brushes.firstOrNull { it.id == brushId }?.name?.replace(' ', '_') ?: "kroma_brush"
+                        } else "kroma_brushes"
+                        brushesJsonExporter.launch("${name}.json")
+                    },
                     onImportPattern = {
                         patternPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
@@ -319,6 +375,93 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             }
         }
     }
+
+    // Optional quick-import presets dialog on image import (keeps Home screen & PSD/PSB flow uncluttered)
+    val importUri = pendingImportPhotoUri
+    if (importUri != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImportPhotoUri = null },
+            containerColor = StudioSheet,
+            title = {
+                Text(
+                    text = "Impor Gambar",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = InkPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Pilih mode impor untuk gambar ini:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSecondary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    ImageImportPreset.entries.forEach { preset ->
+                        Surface(
+                            onClick = {
+                                pendingImportPhotoUri = null
+                                vm.importPhotoAsNewProject(context, importUri, preset)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioCardElevated,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (preset == ImageImportPreset.ORIGINAL) AccentCoral.copy(alpha = 0.7f) else StudioDivider
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = InkPrimary
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingImportPhotoUri = null }) {
+                    Text("Batal", color = InkSecondary)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Returns the full-resolution raster bitmap for viewport-cropped tile rendering when a document
+ * consists of a single unmodified raster layer (ideal for sharp tall webtoon/comic strips).
+ */
+private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
+    if (doc == null) return null
+    val visibleLeaves = doc.layers.filter { it.visible && it.kind != LayerKind.GROUP }
+    if (visibleLeaves.size != 1) return null
+    val layer = visibleLeaves.first()
+    val bmp = layer.bitmap ?: return null
+    if (bmp.isRecycled) return null
+    val unmodified = layer.kind == LayerKind.RASTER &&
+        layer.opacity >= 0.999f &&
+        layer.fill >= 0.999f &&
+        layer.blendMode == BlendMode.NORMAL &&
+        layer.mask == null &&
+        layer.adjustment == null &&
+        !layer.style.hasAnyActive() &&
+        layer.offsetX == 0 &&
+        layer.offsetY == 0 &&
+        layer.scaleX == 1f &&
+        layer.scaleY == 1f &&
+        layer.rotationDeg == 0f
+    return if (unmodified) bmp else null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -337,6 +480,9 @@ private fun KromaStudioScreen(
     onExportAtn: (String?) -> Unit,
     onExportActionsJson: () -> Unit,
     onExportAsl: (String?) -> Unit,
+    onImportBrushes: () -> Unit,
+    onExportBrushesAbr: (String?) -> Unit,
+    onExportBrushesJson: (String?) -> Unit,
     onImportPattern: () -> Unit,
     onBackToHome: () -> Unit
 ) {
@@ -345,6 +491,8 @@ private fun KromaStudioScreen(
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
+    val highResTileSource = remember(state.document) { resolveHighResTileSource(state.document) }
+    val (coachStep, dismissCoachStep) = rememberCoachMarkState(context)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -414,6 +562,7 @@ private fun KromaStudioScreen(
                                 CanvasViewport(
                                     renderedBitmap = state.renderedPreview,
                                     beforeBitmap = state.beforePreview,
+                                    highResTileSource = highResTileSource,
                                     diffMetrics = state.diffMetrics,
                                     activeTool = state.activeTool,
                                     compareSplitEnabled = state.compareSplitEnabled,
@@ -456,6 +605,7 @@ private fun KromaStudioScreen(
                                     onPaintClone = vm::paintCloneStroke,
                                     onTapText = vm::openTextEditorAt,
                                     onCommitSelection = vm::setSelection,
+                                    onDeselectSelection = vm::deselect,
                                     onCommitShape = vm::drawShapeOnActiveLayer,
                                     onCommitCrop = vm::cropDocument,
                                     onUpdateLoupe = vm::updateLoupe,
@@ -509,6 +659,9 @@ private fun KromaStudioScreen(
                                     onExportAtn = onExportAtn,
                                     onExportActionsJson = onExportActionsJson,
                                     onExportAsl = onExportAsl,
+                                    onImportBrushes = onImportBrushes,
+                                    onExportBrushesAbr = { onExportBrushesAbr(null) },
+                                    onExportBrushesJson = { onExportBrushesJson(null) },
                                     onImportPattern = onImportPattern,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -527,6 +680,7 @@ private fun KromaStudioScreen(
                             CanvasViewport(
                                 renderedBitmap = state.renderedPreview,
                                 beforeBitmap = state.beforePreview,
+                                highResTileSource = highResTileSource,
                                 diffMetrics = state.diffMetrics,
                                 activeTool = state.activeTool,
                                 compareSplitEnabled = state.compareSplitEnabled,
@@ -569,6 +723,7 @@ private fun KromaStudioScreen(
                                 onPaintClone = vm::paintCloneStroke,
                                 onTapText = vm::openTextEditorAt,
                                 onCommitSelection = vm::setSelection,
+                                onDeselectSelection = vm::deselect,
                                 onCommitShape = vm::drawShapeOnActiveLayer,
                                 onCommitCrop = vm::cropDocument,
                                 onUpdateLoupe = vm::updateLoupe,
@@ -636,6 +791,9 @@ private fun KromaStudioScreen(
                                     onExportAtn = onExportAtn,
                                     onExportActionsJson = onExportActionsJson,
                                     onExportAsl = onExportAsl,
+                                    onImportBrushes = onImportBrushes,
+                                    onExportBrushesAbr = { onExportBrushesAbr(null) },
+                                    onExportBrushesJson = { onExportBrushesJson(null) },
                                     onImportPattern = onImportPattern,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -712,6 +870,94 @@ private fun KromaStudioScreen(
                         }
                     }
                 }
+
+                // Dismiss scrim + Studio Kuas BrushPickerPanel cleanly above BottomToolBar
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.brushPickerOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = vm::dismissBrushPicker
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .widthIn(max = 460.dp)
+                                .padding(horizontal = 6.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {}
+                                )
+                        ) {
+                            BrushPickerPanel(
+                                brushes = state.brushes,
+                                activeBrushId = state.activeBrushId,
+                                activeBrushSizePx = state.activeBrushSizePx,
+                                activeBrushOpacity = state.activeBrushOpacity,
+                                brushHardness = state.brushHardness,
+                                brushSpacing = state.brushSpacing,
+                                brushScatter = state.brushScatter,
+                                brushColor = state.activeBrushColor,
+                                searchQuery = state.brushSearchQuery,
+                                onSearchChange = vm::updateBrushSearchQuery,
+                                onSelectBrush = vm::selectBrush,
+                                onSizeChange = vm::updateBrushSize,
+                                onOpacityChange = vm::updateBrushOpacity,
+                                onHardnessChange = vm::updateBrushHardness,
+                                onSpacingChange = vm::updateBrushSpacing,
+                                onScatterChange = vm::updateBrushScatter,
+                                onCreateBrush = vm::createCustomBrush,
+                                onDuplicateBrush = vm::duplicateBrush,
+                                onRenameBrush = vm::renameBrush,
+                                onDeleteBrush = vm::deleteBrush,
+                                onImportBrushes = onImportBrushes,
+                                onExportAbr = onExportBrushesAbr,
+                                onExportJson = onExportBrushesJson,
+                                onDismiss = vm::dismissBrushPicker
+                            )
+                        }
+                    }
+                }
+
+                // Dismissible first-time coach-mark tooltips (sequential, persisted in SharedPreferences)
+                val showCoach = coachStep != null &&
+                    state.activeTextEditor == null &&
+                    !state.toolPopoverOpen &&
+                    !state.colorPickerOpen &&
+                    !state.brushPickerOpen &&
+                    !state.drawerExpanded &&
+                    state.placementState == null
+                if (showCoach) {
+                    val coachAlignment = when (coachStep) {
+                        CoachMarkStep.UNDO_REDO -> Alignment.TopStart
+                        CoachMarkStep.PINCH_ZOOM -> Alignment.TopCenter
+                        CoachMarkStep.BRUSH_BAR -> Alignment.BottomCenter
+                        null -> Alignment.TopCenter
+                    }
+                    val coachPadding = when (coachStep) {
+                        CoachMarkStep.UNDO_REDO -> Modifier.padding(start = 10.dp, top = 52.dp)
+                        CoachMarkStep.PINCH_ZOOM -> Modifier.padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                        CoachMarkStep.BRUSH_BAR -> Modifier.padding(bottom = 54.dp, start = 12.dp, end = 12.dp)
+                        null -> Modifier
+                    }
+                    CoachMarkBubble(
+                        step = coachStep,
+                        onDismiss = dismissCoachStep,
+                        modifier = Modifier
+                            .align(coachAlignment)
+                            .then(coachPadding)
+                    )
+                }
             }
 
             // Always pinned stationary at the bottom — never pushed upward by soft keyboard
@@ -722,6 +968,8 @@ private fun KromaStudioScreen(
                 drawerExpanded = state.drawerExpanded,
                 toolPopoverOpen = state.toolPopoverOpen,
                 colorPickerOpen = state.colorPickerOpen,
+                brushPickerOpen = state.brushPickerOpen,
+                activeBrushName = state.brushes.firstOrNull { it.id == state.activeBrushId }?.name ?: "Kuas",
                 layerCount = state.document?.layers?.size ?: 0,
                 brushSizePx = state.activeBrushSizePx,
                 brushOpacity = state.activeBrushOpacity,
@@ -731,8 +979,10 @@ private fun KromaStudioScreen(
                 cloneSourceLocked = state.cloneSourceLocked,
                 maskRevealMode = state.maskPaintReveal,
                 selectionTolerance = state.selectionTolerance,
+                selectionState = state.selectionState,
                 onToggleToolPopover = vm::toggleToolPopover,
                 onToggleColorPicker = vm::toggleColorPicker,
+                onToggleBrushPicker = vm::toggleBrushPicker,
                 onBrushSizeChange = vm::updateBrushSize,
                 onBrushOpacityChange = vm::updateBrushOpacity,
                 onBrushColorChange = vm::updateBrushColor,
@@ -744,6 +994,13 @@ private fun KromaStudioScreen(
                 onToggleCloneLock = vm::toggleCloneSourceLock,
                 onToggleMaskMode = vm::toggleMaskPaintMode,
                 onAdjustTolerance = vm::adjustSelectionTolerance,
+                onSelectAll = vm::selectAll,
+                onDeselect = vm::deselect,
+                onInvertSelection = vm::invertSelection,
+                onClearSelectionContent = {
+                    val targetId = state.selectedLayerId ?: state.document?.layers?.lastOrNull()?.id
+                    if (targetId != null) vm.clearLayer(targetId)
+                },
                 onToggleCollapsePanel = {
                     if (state.toolPopoverOpen) vm.dismissToolPopover() else vm.toggleDrawerExpanded()
                 },
@@ -929,6 +1186,9 @@ private fun DrawerContent(
     onExportAtn: (String?) -> Unit,
     onExportActionsJson: () -> Unit,
     onExportAsl: (String?) -> Unit,
+    onImportBrushes: () -> Unit,
+    onExportBrushesAbr: () -> Unit,
+    onExportBrushesJson: () -> Unit,
     onImportPattern: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1071,6 +1331,10 @@ private fun DrawerContent(
                 DrawerTab.ASSETS -> AssetsVaultPanel(
                     state = state,
                     onSelectBrush = vm::selectBrush,
+                    onOpenBrushPicker = vm::toggleBrushPicker,
+                    onImportBrushes = onImportBrushes,
+                    onExportBrushesAbr = onExportBrushesAbr,
+                    onExportBrushesJson = onExportBrushesJson,
                     onToggleMaskPaintMode = vm::toggleMaskPaintMode,
                     onApplyGradient = vm::addGradientLayer,
                     onImportAsset = onImportAsset,

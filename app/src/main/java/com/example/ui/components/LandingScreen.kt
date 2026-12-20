@@ -233,8 +233,8 @@ fun LandingScreen(
                         color = InkPrimary
                     )
                     Text(
-                        text = "${projects.size} · tahan untuk hapus",
-                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                        text = if (projects.isEmpty()) "Belum ada" else "${projects.size} project · tahan untuk hapus",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = InkMuted
                     )
                 }

@@ -35,11 +35,13 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SpaceBar
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
@@ -447,6 +449,50 @@ fun TextCanvasOverlay(
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
         }
+
+        // Live upright rotation angle readout pill (ibisPaint-style "-20.0°" / "90.0°" HUD)
+        if (activeHandle == TextTransformHandle.ROTATE) {
+            val rad = Math.toRadians(state.rotationDeg.toDouble())
+            val rotHandleDist = halfH + stemLen + 26.dp.toPx()
+            val badgeX = (cx + kotlin.math.sin(rad).toFloat() * rotHandleDist)
+                .coerceIn(48.dp.toPx(), (size.width - 48.dp.toPx()).coerceAtLeast(48.dp.toPx()))
+            val badgeY = (cy - kotlin.math.cos(rad).toFloat() * rotHandleDist)
+                .coerceIn(32.dp.toPx(), (size.height - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
+            val angleText = String.format(java.util.Locale.US, "%.1f°", state.rotationDeg)
+            drawIntoCanvas { canvas ->
+                val nc = canvas.nativeCanvas
+                val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = 12.5.sp.toPx()
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+                }
+                val textW = textPaint.measureText(angleText)
+                val padH = 10.dp.toPx()
+                val pillW = textW + padH * 2f
+                val pillH = 26.dp.toPx()
+                val pillRect = android.graphics.RectF(
+                    badgeX - pillW * 0.5f,
+                    badgeY - pillH * 0.5f,
+                    badgeX + pillW * 0.5f,
+                    badgeY + pillH * 0.5f
+                )
+                val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb(238, 22, 24, 28)
+                    style = android.graphics.Paint.Style.FILL
+                }
+                val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (snapAngle) android.graphics.Color.rgb(255, 114, 94) else android.graphics.Color.argb(190, 232, 230, 225)
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = 1.3.dp.toPx()
+                }
+                nc.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, bgPaint)
+                nc.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, borderPaint)
+                val fm = textPaint.fontMetrics
+                val baseline = badgeY - (fm.ascent + fm.descent) * 0.5f
+                nc.drawText(angleText, badgeX, baseline, textPaint)
+            }
+        }
     }
 }
 
@@ -493,24 +539,24 @@ fun TextEditorPanel(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .testTag("text_editor_panel")
     ) {
-        // Header row: "Teks" left + layer name preview, Cancel × and Apply ✓ right
+        // Header row: "Teks" left + compact live transform readout, Cancel × and Apply ✓ right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .padding(start = 16.dp, end = 4.dp),
+                .height(42.dp)
+                .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (state.editingLayerId != null) "Edit Teks" else "Teks Baru",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = InkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${state.rotationDeg.roundToInt()}° · ${(state.scaleX * 100).roundToInt()}%×${(state.scaleY * 100).roundToInt()}%",
+                    text = String.format(java.util.Locale.US, "%.1f° · %d%%×%d%%", state.rotationDeg, (state.scaleX * 100).roundToInt(), (state.scaleY * 100).roundToInt()),
                     style = NumericReadoutStyle.copy(fontSize = 10.sp),
                     color = InkMuted
                 )
@@ -537,25 +583,25 @@ fun TextEditorPanel(
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Active Tab Body (scrollable within compact height so keyboard never crowds canvas)
+        // Active Tab Body (compact height so canvas text box stays clearly visible above keyboard)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 216.dp)
+                .heightIn(max = 168.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             when (state.activeTab) {
                 TextPanelTab.TEXT -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(86.dp)
+                                .height(56.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xFFF6F6F4))
                                 .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             if (state.text.isEmpty()) {
                                 Text(
@@ -834,11 +880,22 @@ fun TextEditorPanel(
             TextTabItem(Icons.Rounded.Title, "Teks", state.activeTab == TextPanelTab.TEXT) {
                 onUpdate { it.copy(activeTab = TextPanelTab.TEXT) }
             }
+            TextTabItem(Icons.Rounded.FontDownload, "Fon", fontDialogOpen) {
+                fontDialogOpen = true
+            }
             TextTabItem(Icons.Rounded.FormatSize, "Ukuran", state.activeTab == TextPanelTab.SIZE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.SIZE) }
             }
             TextTabItem(Icons.Rounded.BorderColor, "Gaya", state.activeTab == TextPanelTab.STYLE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.STYLE) }
+            }
+            TextTabItem(Icons.Rounded.TextFields, "Outline", state.activeTab == TextPanelTab.STYLE && state.strokeWidthPx > 0.2f) {
+                onUpdate { cur ->
+                    cur.copy(
+                        activeTab = TextPanelTab.STYLE,
+                        strokeWidthPx = if (cur.strokeWidthPx <= 0.2f) 4f else cur.strokeWidthPx
+                    )
+                }
             }
             TextTabItem(Icons.Rounded.ViewAgenda, "Latar Belakang", state.activeTab == TextPanelTab.BACKGROUND) {
                 onUpdate { it.copy(activeTab = TextPanelTab.BACKGROUND) }

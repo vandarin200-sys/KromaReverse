@@ -7,6 +7,7 @@ import com.example.engine.model.ActionStep
 import com.example.engine.model.BevelDirection
 import com.example.engine.model.BevelStyle
 import com.example.engine.model.BlendMode
+import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.CompatibilityTier
 import com.example.engine.model.ContourCurve
 import com.example.engine.model.CurvePoint
@@ -37,6 +38,7 @@ object ActionStyleLibraryRepository {
     private const val ACTIONS_FILE = "actions.json"
     private const val STYLES_FILE = "styles.json"
     private const val PATTERNS_FILE = "patterns.json"
+    private const val BRUSHES_FILE = "brushes.json"
 
     private fun libDir(context: Context): File =
         File(context.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
@@ -653,4 +655,82 @@ object ActionStyleLibraryRepository {
         "Text" -> ActionOp.AddTextOp(o.optString("tx", "Teks"), o.optDouble("sz", 64.0).toFloat(), o.optInt("c", 0xFF111214.toInt()))
         else -> ActionOp.UnsupportedAdobeStep(o.optString("ev", "raw "), o.optString("rs", "Operasi tidak didukung"))
     }
+
+    // ------------------------------------------------------------------
+    // Brush Library Load / Save / Export (JSON)
+    // ------------------------------------------------------------------
+    fun saveBrushes(context: Context, brushes: List<BrushTipPreset>) {
+        runCatching {
+            val arr = JSONArray()
+            brushes.forEach { arr.put(brushToJson(it)) }
+            File(libDir(context), BRUSHES_FILE).writeText(arr.toString())
+        }
+    }
+
+    fun loadBrushes(context: Context): List<BrushTipPreset>? {
+        val file = File(libDir(context), BRUSHES_FILE)
+        if (!file.exists()) return null
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            buildList {
+                for (i in 0 until arr.length()) add(brushFromJson(arr.getJSONObject(i)))
+            }.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    fun serializeBrushesJson(brushes: List<BrushTipPreset>): String = JSONObject().apply {
+        put("format", "kroma-brushes-v1")
+        put("brushes", JSONArray().apply { brushes.forEach { put(brushToJson(it)) } })
+    }.toString(2)
+
+    fun looksLikeBrushJson(raw: String): Boolean {
+        val t = raw.trim()
+        return t.contains("\"kroma-brushes-v1\"") || t.contains("\"diameterPx\"")
+    }
+
+    fun deserializeBrushesJson(raw: String): Result<List<BrushTipPreset>> = runCatching {
+        val t = raw.trim()
+        val arr = when {
+            t.startsWith("[") -> JSONArray(t)
+            else -> {
+                val root = JSONObject(t)
+                when {
+                    root.has("brushes") -> root.getJSONArray("brushes")
+                    root.has("diameterPx") -> JSONArray().put(root)
+                    else -> throw IllegalArgumentException("JSON tidak berisi data kuas yang valid.")
+                }
+            }
+        }
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                add(brushFromJson(arr.getJSONObject(i)))
+            }
+        }
+        require(list.isNotEmpty()) { "Daftar kuas kosong." }
+        list
+    }
+
+    private fun brushToJson(b: BrushTipPreset): JSONObject = JSONObject().apply {
+        put("id", b.id)
+        put("name", b.name)
+        put("diameterPx", b.diameterPx.toDouble())
+        put("hardness", b.hardness.toDouble())
+        put("spacing", b.spacing.toDouble())
+        put("opacity", b.opacity.toDouble())
+        put("scatter", b.scatter.toDouble())
+        put("tier", b.tier.name)
+        put("source", b.source)
+    }
+
+    private fun brushFromJson(o: JSONObject): BrushTipPreset = BrushTipPreset(
+        id = o.optString("id").ifBlank { "brush_${java.util.UUID.randomUUID().toString().take(8)}" },
+        name = o.optString("name", "Kuas").ifBlank { "Kuas" },
+        diameterPx = o.optDouble("diameterPx", 24.0).toFloat().coerceIn(1f, 200f),
+        hardness = o.optDouble("hardness", 0.5).toFloat().coerceIn(0f, 1f),
+        spacing = o.optDouble("spacing", 0.12).toFloat().coerceIn(0.02f, 1f),
+        opacity = o.optDouble("opacity", 0.9).toFloat().coerceIn(0.05f, 1f),
+        scatter = o.optDouble("scatter", 0.0).toFloat().coerceIn(0f, 1f),
+        tier = runCatching { CompatibilityTier.valueOf(o.optString("tier")) }.getOrDefault(CompatibilityTier.NATIVE_GPU),
+        source = o.optString("source", "JSON")
+    )
 }

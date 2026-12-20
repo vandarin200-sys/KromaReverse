@@ -138,25 +138,25 @@ fun ToolGridPopover(
 
     Column(
         modifier = modifier
-            .width(196.dp)
+            .width(224.dp)
             .testTag("tool_grid_popover"),
         horizontalAlignment = Alignment.Start
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .heightIn(max = 448.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(StudioSheet.copy(alpha = 0.96f))
+                .background(StudioSheet.copy(alpha = 0.97f))
                 .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             PopoverRows.forEach { (left, right) ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PopoverCell(
                         entry = left,
@@ -222,15 +222,16 @@ private fun PopoverCell(
 ) {
     Column(
         modifier = modifier
-            .height(50.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .height(52.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) StudioCardElevated else Color.Transparent)
             .border(
                 width = if (selected) 1.dp else 0.dp,
                 color = if (selected) AccentCoral.copy(alpha = 0.7f) else Color.Transparent,
-                shape = RoundedCornerShape(9.dp)
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp)
             .testTag("popover_tool_${entry.tool.name.lowercase()}"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -244,9 +245,10 @@ private fun PopoverCell(
         Spacer(Modifier.height(3.dp))
         Text(
             text = entry.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             color = if (selected) InkPrimary else InkSecondary,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }

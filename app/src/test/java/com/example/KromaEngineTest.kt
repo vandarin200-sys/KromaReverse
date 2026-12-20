@@ -502,4 +502,42 @@ class KromaEngineTest {
         assertEquals(1, resFrom2.document.layers.size)
         assertEquals("FX Target", resFrom2.document.layers[0].name)
     }
+
+    @Test
+    fun abrWriter_exportsGenuineBinaryV2RoundTripAndReportsScatter() {
+        val brushes = listOf(
+            com.example.engine.model.BrushTipPreset(
+                id = "b1",
+                name = "Ink Liner",
+                diameterPx = 18f,
+                hardness = 0.9f,
+                spacing = 0.08f,
+                opacity = 1.0f,
+                scatter = 0f
+            ),
+            com.example.engine.model.BrushTipPreset(
+                id = "b2",
+                name = "Charcoal Spray",
+                diameterPx = 64f,
+                hardness = 0.3f,
+                spacing = 0.22f,
+                opacity = 0.7f,
+                scatter = 0.35f
+            )
+        )
+        val report = com.example.engine.parser.AbrWriter.exportAbr(brushes)
+        assertEquals(2, report.exportedCount)
+        assertTrue("Expected scatter warning in skippedItems", report.skippedItems.any { it.contains("Charcoal Spray") })
+
+        val parsed = com.example.engine.parser.AbrParser.parse("pack.abr", report.bytes).getOrThrow()
+        assertEquals(2, parsed.size)
+        assertEquals("Ink Liner", parsed[0].name)
+        assertEquals(18f, parsed[0].diameterPx, 1e-2f)
+        assertEquals(0.9f, parsed[0].hardness, 1e-2f)
+        assertEquals(0.08f, parsed[0].spacing, 1e-2f)
+        assertEquals("Charcoal Spray", parsed[1].name)
+        assertEquals(64f, parsed[1].diameterPx, 1e-2f)
+        assertEquals(0.3f, parsed[1].hardness, 1e-2f)
+        assertEquals(0.22f, parsed[1].spacing, 1e-2f)
+    }
 }
