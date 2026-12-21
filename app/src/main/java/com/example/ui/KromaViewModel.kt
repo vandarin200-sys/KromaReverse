@@ -55,15 +55,19 @@ import com.example.engine.model.PatternPreset
 import com.example.engine.model.PatternStyleKind
 import com.example.engine.model.PixelDiffMetrics
 import com.example.engine.model.SelectionShape
+import com.example.engine.model.ShapeDrawMode
 import com.example.engine.model.StylePatternItem
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
 import com.example.engine.model.TextTransformMatrix
 import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
+import com.example.engine.retouch.FloodFillEngine
 import com.example.engine.retouch.ImageImportPreset
 import com.example.engine.retouch.ImageImportProcessor
 import com.example.engine.retouch.SelectionEngine
+import com.example.ui.components.CropEdge
+import com.example.ui.components.CropFrameState
 import com.example.engine.parser.AbrParser
 import com.example.engine.parser.AbrWriter
 import com.example.engine.parser.AslParser
@@ -164,6 +168,8 @@ data class KromaUiState(
     val cloneSourceLocked: Boolean = false,
     val cloneSettingSource: Boolean = false,
     val selectionTolerance: Int = 32,
+    val shapeDrawMode: ShapeDrawMode = ShapeDrawMode.RECT,
+    val shapeFilled: Boolean = true,
     // 3-column "Lapisan" panel state
     val canvasBackdropMode: com.example.engine.model.CanvasBackdropMode = com.example.engine.model.CanvasBackdropMode.DARK_CHECK,
     val selectionLayerSelected: Boolean = false,
@@ -205,6 +211,9 @@ data class KromaUiState(
     val canvasAppearance: CanvasAppearanceSettings = CanvasAppearanceSettings(),
     val zoomCommand: ZoomCommandEvent? = null,
     val showCanvasSettingsSheet: Boolean = false,
+    val showAppSettingsSheet: Boolean = false,
+    val coachResetToken: Int = 0,
+    val cropFrame: CropFrameState = CropFrameState(),
     // Advanced Layer management, multi-select, clipboard & search
     val selectedLayerIds: Set<String> = emptySet(),
     val layerClipboard: LayerNode? = null,
@@ -402,10 +411,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val savedWeight = prefs.getInt(PREF_FONT_WEIGHT, 700).coerceIn(100, 900)
             val savedBold = prefs.getBoolean(PREF_FONT_BOLD, false)
             val savedItalic = prefs.getBoolean(PREF_FONT_ITALIC, false)
+            val appPrefs = ctx.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+            val savedBackdropName = appPrefs.getString(PREF_BACKDROP_MODE, com.example.engine.model.CanvasBackdropMode.DARK_CHECK.name)
+            val savedBackdrop = runCatching {
+                com.example.engine.model.CanvasBackdropMode.valueOf(savedBackdropName ?: com.example.engine.model.CanvasBackdropMode.DARK_CHECK.name)
+            }.getOrDefault(com.example.engine.model.CanvasBackdropMode.DARK_CHECK)
+            val savedAppearance = CanvasAppearanceSettings(
+                workspaceColor = appPrefs.getInt(PREF_WORKSPACE_COLOR, 0xFF14161A.toInt()),
+                showBorder = appPrefs.getBoolean(PREF_SHOW_BORDER, true),
+                showShadow = appPrefs.getBoolean(PREF_SHOW_SHADOW, true),
+                showRuler = appPrefs.getBoolean(PREF_SHOW_RULER, false),
+                showGrid = appPrefs.getBoolean(PREF_SHOW_GRID, false),
+                gridSizePx = appPrefs.getInt(PREF_GRID_SIZE_PX, 64).coerceIn(16, 256),
+                snapToGrid = appPrefs.getBoolean(PREF_SNAP_TO_GRID, false),
+                showCenterGuide = appPrefs.getBoolean(PREF_SHOW_CENTER_GUIDE, true)
+            )
             _uiState.update {
                 it.copy(
                     recentProjects = projects,
                     customFonts = fonts,
+                    canvasBackdropMode = savedBackdrop,
+                    canvasAppearance = savedAppearance,
                     lastUsedFontOption = savedOption,
                     lastUsedCustomFontId = matchedCustom?.id,
                     lastUsedCustomFontName = matchedCustom?.name,
@@ -912,7 +938,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTool(tool: CanvasTool) {
-        when (tool) {
+        val resolvedTool = when (tool) {
+            CanvasTool.VECTOR -> CanvasTool.SHAPE
+            CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
+            else -> tool
+        }
+        when (resolvedTool) {
             CanvasTool.FX_FILTER -> {
                 _uiState.update {
                     it.copy(
@@ -935,39 +966,42 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            CanvasTool.FILL -> {
-                _uiState.update {
-                    it.copy(
-                        activeTool = tool,
-                        toolPopoverOpen = false,
-                        drawerExpanded = false,
-                        activeInspector = ActiveInspector.NONE,
-                        loupe = it.loupe.copy(active = false)
-                    )
-                }
-                addSolidColorLayer()
-            }
             else -> {
                 _uiState.update {
                     it.copy(
-                        activeTool = tool,
+                        activeTool = resolvedTool,
                         toolPopoverOpen = false,
                         drawerExpanded = false,
                         activeInspector = ActiveInspector.NONE,
-                        activeTextEditor = if (tool == CanvasTool.TEXT) it.activeTextEditor else null,
-                        activeTextTransform = if (tool == CanvasTool.TEXT || tool == CanvasTool.PAN) it.activeTextTransform else null,
-                        transformingTextLayerId = if (tool == CanvasTool.TEXT || tool == CanvasTool.PAN) it.transformingTextLayerId else null,
-                        maskPaintReveal = if (tool == CanvasTool.ERASER) false else it.maskPaintReveal,
+                        activeTextEditor = if (resolvedTool == CanvasTool.TEXT) it.activeTextEditor else null,
+                        activeTextTransform = if (resolvedTool == CanvasTool.TEXT || resolvedTool == CanvasTool.PAN) it.activeTextTransform else null,
+                        transformingTextLayerId = if (resolvedTool == CanvasTool.TEXT || resolvedTool == CanvasTool.PAN) it.transformingTextLayerId else null,
+                        maskPaintReveal = if (resolvedTool == CanvasTool.ERASER) false else it.maskPaintReveal,
+                        cloneSettingSource = if (resolvedTool == CanvasTool.CLONE) it.cloneSettingSource else false,
+                        cropFrame = if (resolvedTool == CanvasTool.CROP) CropFrameState() else it.cropFrame,
                         loupe = it.loupe.copy(active = false)
                     )
                 }
-                if (tool == CanvasTool.TEXT) {
-                    showHud("Ketuk kanvas sekali untuk teks")
-                } else if (tool == CanvasTool.BRUSH) {
-                    showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Kuas siap · gambar di kanvas")
+                when (resolvedTool) {
+                    CanvasTool.TEXT -> showHud("Ketuk kanvas sekali untuk teks")
+                    CanvasTool.BRUSH -> showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Kuas siap · gambar di kanvas")
+                    CanvasTool.FILL -> showHud("Ketuk area di kanvas untuk mengisi warna")
+                    CanvasTool.MAGIC_SELECT -> showHud("Ketuk area warna yang ingin diseleksi")
+                    CanvasTool.REMOVE -> showHud("Oles objek yang ingin dihapus, lalu Terapkan")
+                    CanvasTool.CLONE -> showHud("Ketuk Ambil Sumber untuk menentukan titik kloning")
+                    CanvasTool.CROP -> showHud("Tarik pegangan atas/bawah/kiri/kanan secara terpisah")
+                    else -> Unit
                 }
             }
         }
+    }
+
+    fun setShapeDrawMode(mode: ShapeDrawMode) {
+        _uiState.update { it.copy(shapeDrawMode = mode, activeTool = CanvasTool.SHAPE) }
+    }
+
+    fun toggleShapeFilled() {
+        _uiState.update { it.copy(shapeFilled = !it.shapeFilled) }
     }
 
     fun updateBrushSize(px: Float) {
@@ -1080,6 +1114,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCanvasBackdropMode(mode: com.example.engine.model.CanvasBackdropMode) {
         _uiState.update { it.copy(canvasBackdropMode = mode) }
+        getApplication<Application>().getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_BACKDROP_MODE, mode.name)
+            .apply()
     }
 
     fun selectSelectionLayer(selected: Boolean) {
@@ -1231,18 +1269,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addSolidColorLayer() {
+        val state = _uiState.value
         val newLayer = LayerNode(
-            name = "Color Fill",
+            name = "Warna Solid",
             kind = LayerKind.SOLID_COLOR,
-            solidColor = Color.rgb(46, 62, 82),
-            blendMode = BlendMode.SOFT_LIGHT,
-            opacity = 0.35f
+            solidColor = state.activeBrushColor,
+            blendMode = BlendMode.NORMAL,
+            opacity = state.activeBrushOpacity.coerceIn(0.05f, 1f)
         )
         mutateDocument(recordUndo = true, immediate = true) { d ->
             d.copy(layers = d.layers + newLayer)
         }
         _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
-        showHud("Added color fill layer")
+        showHud("Layer warna solid ditambahkan")
     }
 
     fun duplicateSelectedLayer() {
@@ -3014,11 +3053,39 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateCanvasAppearance(transform: (CanvasAppearanceSettings) -> CanvasAppearanceSettings) {
-        _uiState.update { it.copy(canvasAppearance = transform(it.canvasAppearance)) }
+        var nextAppearance: CanvasAppearanceSettings? = null
+        _uiState.update {
+            val next = transform(it.canvasAppearance)
+            nextAppearance = next
+            it.copy(canvasAppearance = next)
+        }
+        nextAppearance?.let { app ->
+            getApplication<Application>().getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_WORKSPACE_COLOR, app.workspaceColor)
+                .putBoolean(PREF_SHOW_BORDER, app.showBorder)
+                .putBoolean(PREF_SHOW_SHADOW, app.showShadow)
+                .putBoolean(PREF_SHOW_RULER, app.showRuler)
+                .putBoolean(PREF_SHOW_GRID, app.showGrid)
+                .putInt(PREF_GRID_SIZE_PX, app.gridSizePx)
+                .putBoolean(PREF_SNAP_TO_GRID, app.snapToGrid)
+                .putBoolean(PREF_SHOW_CENTER_GUIDE, app.showCenterGuide)
+                .apply()
+        }
     }
 
     fun toggleCanvasSettingsSheet(open: Boolean? = null) {
         _uiState.update { it.copy(showCanvasSettingsSheet = open ?: !it.showCanvasSettingsSheet) }
+    }
+
+    fun toggleAppSettingsSheet(open: Boolean? = null) {
+        _uiState.update { it.copy(showAppSettingsSheet = open ?: !it.showAppSettingsSheet) }
+    }
+
+    fun resetCoachMarks() {
+        com.example.ui.components.CoachMarkPreferences(getApplication()).resetAll()
+        _uiState.update { it.copy(coachResetToken = it.coachResetToken + 1) }
+        showHud("Tips panduan akan ditampilkan ulang di editor")
     }
 
     fun addHorizontalGuide(normY: Float = 0.5f) {
@@ -3331,47 +3398,211 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Real Crop Document & Draw Shape ---
+    // --- Independent 4-Edge Crop / Canvas Resize & Draw Shape ---
+    fun updateCropEdge(edge: CropEdge, deltaNorm: Float) {
+        _uiState.update { s ->
+            val doc = s.document ?: return@update s
+            val minFracW = (32f / doc.width.coerceAtLeast(1)).coerceAtMost(0.5f)
+            val minFracH = (32f / doc.height.coerceAtLeast(1)).coerceAtMost(0.5f)
+            val maxExpand = 1.5f
+            val cur = s.cropFrame
+            // Strictly modify ONLY the requested edge — never combine or alter the other 3 edges
+            val next = when (edge) {
+                CropEdge.TOP -> cur.copy(
+                    topNorm = (cur.topNorm + deltaNorm).coerceIn(-maxExpand, cur.bottomNorm - minFracH)
+                )
+                CropEdge.BOTTOM -> cur.copy(
+                    bottomNorm = (cur.bottomNorm + deltaNorm).coerceIn(cur.topNorm + minFracH, 1f + maxExpand)
+                )
+                CropEdge.LEFT -> cur.copy(
+                    leftNorm = (cur.leftNorm + deltaNorm).coerceIn(-maxExpand, cur.rightNorm - minFracW)
+                )
+                CropEdge.RIGHT -> cur.copy(
+                    rightNorm = (cur.rightNorm + deltaNorm).coerceIn(cur.leftNorm + minFracW, 1f + maxExpand)
+                )
+            }
+            s.copy(cropFrame = next)
+        }
+    }
+
+    fun resetCropFrame() {
+        _uiState.update { it.copy(cropFrame = CropFrameState()) }
+    }
+
+    fun cancelCropTool() {
+        _uiState.update { it.copy(cropFrame = CropFrameState(), activeTool = CanvasTool.PAN) }
+    }
+
+    fun applyCropFrame() {
+        val state = _uiState.value
+        val f = state.cropFrame
+        if (!f.isModified()) {
+            _uiState.update { it.copy(activeTool = CanvasTool.PAN) }
+            showHud("Ukuran kanvas tidak berubah")
+            return
+        }
+        cropDocument(f.leftNorm, f.topNorm, f.rightNorm, f.bottomNorm)
+        _uiState.update { it.copy(cropFrame = CropFrameState(), activeTool = CanvasTool.PAN) }
+    }
+
     fun cropDocument(leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) {
         val doc = _uiState.value.document ?: return
-        val l = minOf(leftNorm, rightNorm).coerceIn(0f, 0.9f)
-        val r = maxOf(leftNorm, rightNorm).coerceIn(l + 0.08f, 1f)
-        val t = minOf(topNorm, bottomNorm).coerceIn(0f, 0.9f)
-        val b = maxOf(topNorm, bottomNorm).coerceIn(t + 0.08f, 1f)
+        val l = minOf(leftNorm, rightNorm).coerceIn(-1.5f, 2.4f)
+        val r = maxOf(leftNorm, rightNorm).coerceIn(l + (32f / doc.width.coerceAtLeast(1)), 2.5f)
+        val t = minOf(topNorm, bottomNorm).coerceIn(-1.5f, 2.4f)
+        val b = maxOf(topNorm, bottomNorm).coerceIn(t + (32f / doc.height.coerceAtLeast(1)), 2.5f)
+
         val x0 = (l * doc.width).toInt()
         val y0 = (t * doc.height).toInt()
-        val newW = ((r - l) * doc.width).toInt().coerceAtLeast(32)
-        val newH = ((b - t) * doc.height).toInt().coerceAtLeast(32)
+        val newW = ((r - l) * doc.width).toInt().coerceIn(32, 8192)
+        val newH = ((b - t) * doc.height).toInt().coerceIn(32, 8192)
 
-        pushHistory(doc, "Crop kanvas")
+        pushHistory(doc, "Potong/ubah ukuran kanvas")
         val nextLayers = doc.layers.map { layer ->
             val src = layer.bitmap
-            if (src == null || src.isRecycled) layer
-            else {
-                val sx = (x0.toFloat() / doc.width * src.width).toInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
-                val sy = (y0.toFloat() / doc.height * src.height).toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
-                val sw = ((r - l) * src.width).toInt().coerceIn(1, src.width - sx)
-                val sh = ((b - t) * src.height).toInt().coerceIn(1, src.height - sy)
-                val cropped = Bitmap.createBitmap(src, sx, sy, sw, sh)
-                layer.copy(bitmap = cropped)
+            val updatedBitmap = if (src == null || src.isRecycled) {
+                src
+            } else {
+                val out = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                val dstRect = android.graphics.RectF(
+                    -x0.toFloat(),
+                    -y0.toFloat(),
+                    (doc.width - x0).toFloat(),
+                    (doc.height - y0).toFloat()
+                )
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(src, null, dstRect, paint)
+                out
             }
+
+            val updatedMask = layer.mask?.let { m ->
+                val mSrc = m.bitmap
+                if (mSrc == null || mSrc.isRecycled) m
+                else {
+                    val mOut = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
+                    val mc = Canvas(mOut)
+                    val dstRect = android.graphics.RectF(
+                        -x0.toFloat(),
+                        -y0.toFloat(),
+                        (doc.width - x0).toFloat(),
+                        (doc.height - y0).toFloat()
+                    )
+                    mc.drawBitmap(mSrc, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    m.copy(bitmap = mOut)
+                }
+            }
+
+            val updatedText = layer.textState?.let { ts ->
+                val oldCenterX = ts.centerNormX * doc.width
+                val oldCenterY = ts.centerNormY * doc.height
+                ts.copy(
+                    centerNormX = (oldCenterX - x0) / newW.toFloat(),
+                    centerNormY = (oldCenterY - y0) / newH.toFloat(),
+                    boxWidthNorm = (ts.boxWidthNorm * doc.width / newW.toFloat()).coerceIn(0.08f, 1.5f),
+                    boxHeightNorm = if (ts.boxHeightNorm > 0f) {
+                        (ts.boxHeightNorm * doc.height / newH.toFloat()).coerceIn(0.04f, 1.5f)
+                    } else 0f
+                )
+            }
+
+            layer.copy(bitmap = updatedBitmap, mask = updatedMask, textState = updatedText)
         }
         val nextDoc = doc.copy(width = newW, height = newH, layers = nextLayers)
         syncDocInState(nextDoc, markDirty = true)
         scheduleRender(nextDoc, immediate = true)
         sendZoomCommand(ZoomAction.FIT_SCREEN)
         recordActionIfActive("Crop", "Crop", ActionOp.CropNormalized(l, t, r, b), "${newW}×${newH}")
-        showHud("Kanvas dipotong: ${newW}×${newH}")
+        showHud("Kanvas diperbarui: ${newW}×${newH} px")
     }
 
-    fun drawShapeOnActiveLayer(isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) {
+    fun floodFillAt(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
-        val x0 = minOf(startNorm.first, endNorm.first) * doc.width
-        val y0 = minOf(startNorm.second, endNorm.second) * doc.height
-        val x1 = maxOf(startNorm.first, endNorm.first) * doc.width
-        val y1 = maxOf(startNorm.second, endNorm.second) * doc.height
-        if (x1 - x0 < 6f || y1 - y0 < 6f) return
+        val selected = doc.layers.firstOrNull { it.id == state.selectedLayerId }
+        if (selected != null && selected.locked) {
+            showHud("Layer terkunci")
+            return
+        }
+        val targetRaster = selected?.takeIf { it.kind == LayerKind.RASTER && it.bitmap != null && !it.bitmap.isRecycled }
+        val refBmp = state.renderedPreview?.takeIf { !it.isRecycled }
+        val fillColor = state.activeBrushColor
+        val fillOpacity = state.activeBrushOpacity
+        val tolerance = state.selectionTolerance
+        val activeSel = state.selectionState
+
+        viewModelScope.launch {
+            val baseBmp = if (targetRaster != null && targetRaster.bitmap != null) {
+                targetRaster.bitmap
+            } else {
+                Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+            }
+            val filled = withContext(Dispatchers.Default) {
+                FloodFillEngine.floodFill(
+                    target = baseBmp,
+                    normX = normX,
+                    normY = normY,
+                    fillColor = fillColor,
+                    opacity = fillOpacity,
+                    tolerance = tolerance,
+                    selection = activeSel,
+                    referenceForBoundary = if (targetRaster == null) refBmp else null
+                )
+            }
+            pushHistory(doc, "Ember cat")
+            val next = if (targetRaster != null) {
+                doc.copy(layers = doc.layers.map { if (it.id == targetRaster.id) it.copy(bitmap = filled) else it })
+            } else {
+                val newLayer = LayerNode(name = "Isi ${doc.layers.size + 1}", kind = LayerKind.RASTER, bitmap = filled)
+                doc.copy(layers = doc.layers + newLayer)
+            }
+            syncDocInState(next, markDirty = true)
+            scheduleRender(next, immediate = true)
+            showHud("Area diisi warna")
+        }
+    }
+
+    fun magicSelectAt(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val source = state.renderedPreview?.takeIf { !it.isRecycled }
+            ?: state.document?.layers?.lastOrNull { it.kind == LayerKind.RASTER && it.bitmap != null && !it.bitmap.isRecycled }?.bitmap
+            ?: return
+        val tolerance = state.selectionTolerance
+        viewModelScope.launch {
+            val sel = withContext(Dispatchers.Default) {
+                FloodFillEngine.magicWandSelect(source, normX, normY, tolerance)
+            }
+            if (sel != null) {
+                setSelection(sel)
+                showHud("Area diseleksi (tol $tolerance)")
+            } else {
+                showHud("Tidak ada area yang cocok")
+            }
+        }
+    }
+
+    fun drawShapeOnActiveLayer(
+        isEllipse: Boolean,
+        startNorm: Pair<Float, Float>,
+        endNorm: Pair<Float, Float>
+    ) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val mode = if (isEllipse) ShapeDrawMode.ELLIPSE else state.shapeDrawMode
+        val filled = state.shapeFilled && mode != ShapeDrawMode.LINE
+        val sx = startNorm.first * doc.width
+        val sy = startNorm.second * doc.height
+        val ex = endNorm.first * doc.width
+        val ey = endNorm.second * doc.height
+        val x0 = minOf(sx, ex)
+        val y0 = minOf(sy, ey)
+        val x1 = maxOf(sx, ex)
+        val y1 = maxOf(sy, ey)
+        if (mode == ShapeDrawMode.LINE) {
+            if (kotlin.math.hypot((ex - sx).toDouble(), (ey - sy).toDouble()) < 6.0) return
+        } else if (x1 - x0 < 6f || y1 - y0 < 6f) {
+            return
+        }
 
         val target = doc.layers.firstOrNull { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER && !it.locked }
         val baseBmp = target?.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
@@ -3380,12 +3611,24 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = state.activeBrushColor
             alpha = (state.activeBrushOpacity * 255).toInt().coerceIn(1, 255)
-            style = Paint.Style.FILL
+            style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+            strokeWidth = (state.activeBrushSizePx * (doc.width / 320f)).coerceIn(2f, 120f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
         val rect = android.graphics.RectF(x0, y0, x1, y1)
-        if (isEllipse) c.drawOval(rect, p) else c.drawRoundRect(rect, 12f, 12f, p)
+        when (mode) {
+            ShapeDrawMode.RECT -> c.drawRoundRect(rect, 12f, 12f, p)
+            ShapeDrawMode.ELLIPSE -> c.drawOval(rect, p)
+            ShapeDrawMode.LINE -> c.drawLine(sx, sy, ex, ey, p)
+        }
 
-        pushHistory(doc, if (isEllipse) "Gambar elips" else "Gambar kotak")
+        val label = when (mode) {
+            ShapeDrawMode.RECT -> "Gambar kotak"
+            ShapeDrawMode.ELLIPSE -> "Gambar elips"
+            ShapeDrawMode.LINE -> "Gambar garis"
+        }
+        pushHistory(doc, label)
         val next = if (target != null) {
             doc.copy(layers = doc.layers.map { if (it.id == target.id) it.copy(bitmap = baseBmp) else it })
         } else {
@@ -3859,5 +4102,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREF_FONT_WEIGHT = "last_font_weight"
         private const val PREF_FONT_BOLD = "last_font_bold"
         private const val PREF_FONT_ITALIC = "last_font_italic"
+
+        private const val APP_PREFS_NAME = "kroma_app_prefs"
+        private const val PREF_WORKSPACE_COLOR = "workspace_color"
+        private const val PREF_BACKDROP_MODE = "backdrop_mode"
+        private const val PREF_SHOW_BORDER = "show_border"
+        private const val PREF_SHOW_SHADOW = "show_shadow"
+        private const val PREF_SHOW_RULER = "show_ruler"
+        private const val PREF_SHOW_GRID = "show_grid"
+        private const val PREF_GRID_SIZE_PX = "grid_size_px"
+        private const val PREF_SNAP_TO_GRID = "snap_to_grid"
+        private const val PREF_SHOW_CENTER_GUIDE = "show_center_guide"
     }
 }

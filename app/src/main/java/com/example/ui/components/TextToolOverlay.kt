@@ -431,7 +431,7 @@ fun TextCanvasOverlay(
 
         withTransform({
             translate(cx, cy)
-            rotate(state.rotationDeg)
+            rotate(degrees = state.rotationDeg, pivot = Offset.Zero)
         }) {
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f)
             drawRect(

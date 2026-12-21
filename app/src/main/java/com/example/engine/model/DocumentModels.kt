@@ -665,16 +665,16 @@ data class PixelDiffMetrics(
 
 enum class CanvasTool(val label: String) {
     PAN("Transformasi"),
-    HAND("Tangan"),
+    HAND("Geser"),
     ZOOM("Zoom"),
     RECT_SELECT("Kotak"),
     ELLIPSE_SELECT("Elips"),
     MAGIC_SELECT("Tongkat"),
     LASSO("Laso"),
-    FX_FILTER("Filter"),
+    FX_FILTER("Filter & FX"),
     BRUSH("Kuas"),
     ERASER("Hapus"),
-    REMOVE("Remove"),
+    REMOVE("Hapus Objek"),
     CLONE("Clone"),
     SMUDGE("Noda"),
     FILL("Ember Cat"),
@@ -684,6 +684,12 @@ enum class CanvasTool(val label: String) {
     LOUPE("Pipet"),
     CROP("Potong"),
     ACTIONS("Actions")
+}
+
+enum class ShapeDrawMode(val label: String) {
+    RECT("Kotak"),
+    ELLIPSE("Elips"),
+    LINE("Garis")
 }
 
 enum class ActiveInspector {

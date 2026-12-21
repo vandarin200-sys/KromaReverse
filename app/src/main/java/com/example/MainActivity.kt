@@ -102,6 +102,7 @@ import com.example.ui.KromaUiState
 import com.example.ui.KromaViewModel
 import com.example.ui.components.ActionsStudioPanel
 import com.example.ui.components.AdjustCurvesPanel
+import com.example.ui.components.AppSettingsSheet
 import com.example.ui.components.AssetsVaultPanel
 import com.example.ui.components.BottomToolBar
 import com.example.ui.components.BrushPickerPanel
@@ -110,6 +111,7 @@ import com.example.ui.components.CanvasViewport
 import com.example.ui.components.CoachMarkBubble
 import com.example.ui.components.CoachMarkStep
 import com.example.ui.components.ColorPickerPanel
+import com.example.ui.components.CropEdgesOverlay
 import com.example.ui.components.rememberCoachMarkState
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
@@ -124,6 +126,9 @@ import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.ToolGridPopover
 import com.example.ui.components.TransformLayerDialog
+import com.example.ui.components.isSelectionGroupTool
+import com.example.ui.components.isShapeOrFillGroupTool
+import com.example.ui.components.isTransformGroupTool
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -312,7 +317,8 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onImportFile = { homeFileImporter.launch(arrayOf("*/*")) },
-                onDeleteProject = vm::deleteProject
+                onDeleteProject = vm::deleteProject,
+                onOpenSettings = { vm.toggleAppSettingsSheet(true) }
             )
 
             AppScreen.EDITOR -> {
@@ -436,6 +442,20 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             }
         )
     }
+
+    if (state.showAppSettingsSheet) {
+        AppSettingsSheet(
+            appearance = state.canvasAppearance,
+            backdropMode = state.canvasBackdropMode,
+            onUpdateAppearance = vm::updateCanvasAppearance,
+            onChangeBackdropMode = vm::setCanvasBackdropMode,
+            onResetCoachMarks = {
+                vm.resetCoachMarks()
+                vm.toggleAppSettingsSheet(false)
+            },
+            onDismiss = { vm.toggleAppSettingsSheet(false) }
+        )
+    }
 }
 
 /**
@@ -492,7 +512,7 @@ private fun KromaStudioScreen(
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
     val highResTileSource = remember(state.document) { resolveHighResTileSource(state.document) }
-    val (coachStep, dismissCoachStep) = rememberCoachMarkState(context)
+    val (coachStep, dismissCoachStep) = rememberCoachMarkState(context, state.coachResetToken)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -576,6 +596,8 @@ private fun KromaStudioScreen(
                                     showRetouchMaskOverlay = state.showRetouchMaskOverlay,
                                     cloneSourceNorm = state.cloneSourceNorm,
                                     cloneSettingSource = state.cloneSettingSource,
+                                    shapeDrawMode = state.shapeDrawMode,
+                                    shapeFilled = state.shapeFilled,
                                     onCompareSplitChange = vm::updateCompareSplit,
                                     onTwoFingerUndo = { vm.undo() },
                                     onThreeFingerRedo = { vm.redo() },
@@ -593,6 +615,8 @@ private fun KromaStudioScreen(
                                     onPaintRemove = vm::appendRemoveStrokePoint,
                                     onPaintClone = vm::paintCloneStroke,
                                     onTapText = vm::openTextEditorAt,
+                                    onTapFill = vm::floodFillAt,
+                                    onTapMagicSelect = vm::magicSelectAt,
                                     onCommitSelection = vm::setSelection,
                                     onDeselectSelection = vm::deselect,
                                     onCommitShape = vm::drawShapeOnActiveLayer,
@@ -667,33 +691,38 @@ private fun KromaStudioScreen(
                                         )
                                     }
                                 }
+                                if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null) {
+                                    CropEdgesOverlay(
+                                        frame = state.cropFrame,
+                                        docWidth = state.document.width,
+                                        docHeight = state.document.height,
+                                        viewportTransform = viewportTransform,
+                                        onDragEdgeDelta = vm::updateCropEdge
+                                    )
+                                }
                                 if (state.activeTextEditor == null) {
                                     StudioMicroHeader(
                                         canUndo = state.canUndo,
                                         canRedo = state.canRedo,
                                         compareActive = state.compareSplitEnabled,
-                                        selectionActive = state.selectionState != null ||
-                                            state.activeTool == CanvasTool.RECT_SELECT ||
-                                            state.activeTool == CanvasTool.ELLIPSE_SELECT ||
-                                            state.activeTool == CanvasTool.LASSO ||
-                                            state.activeTool == CanvasTool.MAGIC_SELECT,
-                                        handActive = state.activeTool == CanvasTool.HAND,
-                                        shapeActive = state.activeTool == CanvasTool.SHAPE,
+                                        selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
+                                        handActive = isTransformGroupTool(state.activeTool),
+                                        shapeActive = isShapeOrFillGroupTool(state.activeTool),
                                         rulerActive = state.canvasAppearance.showRuler,
                                         openDocCount = state.openDocuments.size,
                                         onUndo = vm::undo,
                                         onRedo = vm::redo,
                                         onToggleCompare = vm::toggleCompareSplit,
                                         onToggleSelection = {
-                                            val next = if (state.activeTool == CanvasTool.RECT_SELECT) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
+                                            val next = if (isSelectionGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
                                             vm.selectTool(next)
                                         },
                                         onToggleHand = {
-                                            val next = if (state.activeTool == CanvasTool.HAND) CanvasTool.BRUSH else CanvasTool.HAND
+                                            val next = if (isTransformGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.PAN
                                             vm.selectTool(next)
                                         },
                                         onToggleShape = {
-                                            val next = if (state.activeTool == CanvasTool.SHAPE) CanvasTool.BRUSH else CanvasTool.SHAPE
+                                            val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.SHAPE
                                             vm.selectTool(next)
                                         },
                                         onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
@@ -764,6 +793,8 @@ private fun KromaStudioScreen(
                                 showRetouchMaskOverlay = state.showRetouchMaskOverlay,
                                 cloneSourceNorm = state.cloneSourceNorm,
                                 cloneSettingSource = state.cloneSettingSource,
+                                shapeDrawMode = state.shapeDrawMode,
+                                shapeFilled = state.shapeFilled,
                                 onCompareSplitChange = vm::updateCompareSplit,
                                 onTwoFingerUndo = { vm.undo() },
                                 onThreeFingerRedo = { vm.redo() },
@@ -781,6 +812,8 @@ private fun KromaStudioScreen(
                                 onPaintRemove = vm::appendRemoveStrokePoint,
                                 onPaintClone = vm::paintCloneStroke,
                                 onTapText = vm::openTextEditorAt,
+                                onTapFill = vm::floodFillAt,
+                                onTapMagicSelect = vm::magicSelectAt,
                                 onCommitSelection = vm::setSelection,
                                 onDeselectSelection = vm::deselect,
                                 onCommitShape = vm::drawShapeOnActiveLayer,
@@ -855,33 +888,38 @@ private fun KromaStudioScreen(
                                     )
                                 }
                             }
+                            if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null) {
+                                CropEdgesOverlay(
+                                    frame = state.cropFrame,
+                                    docWidth = state.document.width,
+                                    docHeight = state.document.height,
+                                    viewportTransform = viewportTransform,
+                                    onDragEdgeDelta = vm::updateCropEdge
+                                )
+                            }
                             if (state.activeTextEditor == null) {
                                 StudioMicroHeader(
                                     canUndo = state.canUndo,
                                     canRedo = state.canRedo,
                                     compareActive = state.compareSplitEnabled,
-                                    selectionActive = state.selectionState != null ||
-                                        state.activeTool == CanvasTool.RECT_SELECT ||
-                                        state.activeTool == CanvasTool.ELLIPSE_SELECT ||
-                                        state.activeTool == CanvasTool.LASSO ||
-                                        state.activeTool == CanvasTool.MAGIC_SELECT,
-                                    handActive = state.activeTool == CanvasTool.HAND,
-                                    shapeActive = state.activeTool == CanvasTool.SHAPE,
+                                    selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
+                                    handActive = isTransformGroupTool(state.activeTool),
+                                    shapeActive = isShapeOrFillGroupTool(state.activeTool),
                                     rulerActive = state.canvasAppearance.showRuler,
                                     openDocCount = state.openDocuments.size,
                                     onUndo = vm::undo,
                                     onRedo = vm::redo,
                                     onToggleCompare = vm::toggleCompareSplit,
                                     onToggleSelection = {
-                                        val next = if (state.activeTool == CanvasTool.RECT_SELECT) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
+                                        val next = if (isSelectionGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.RECT_SELECT
                                         vm.selectTool(next)
                                     },
                                     onToggleHand = {
-                                        val next = if (state.activeTool == CanvasTool.HAND) CanvasTool.BRUSH else CanvasTool.HAND
+                                        val next = if (isTransformGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.PAN
                                         vm.selectTool(next)
                                     },
                                     onToggleShape = {
-                                        val next = if (state.activeTool == CanvasTool.SHAPE) CanvasTool.BRUSH else CanvasTool.SHAPE
+                                        val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.SHAPE
                                         vm.selectTool(next)
                                     },
                                     onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
@@ -1106,9 +1144,25 @@ private fun KromaStudioScreen(
                 brushMaskMode = state.brushPaintMaskMode,
                 removePointCount = state.removeMaskPoints.size,
                 cloneSourceLocked = state.cloneSourceLocked,
+                cloneSettingSource = state.cloneSettingSource,
                 maskRevealMode = state.maskPaintReveal,
                 selectionTolerance = state.selectionTolerance,
                 selectionState = state.selectionState,
+                shapeDrawMode = state.shapeDrawMode,
+                shapeFilled = state.shapeFilled,
+                cropResultWidthPx = state.document?.let { state.cropFrame.resultWidthPx(it.width) } ?: 0,
+                cropResultHeightPx = state.document?.let { state.cropFrame.resultHeightPx(it.height) } ?: 0,
+                cropModified = state.cropFrame.isModified(),
+                onSelectTool = vm::selectTool,
+                onSelectShapeMode = vm::setShapeDrawMode,
+                onToggleShapeFilled = vm::toggleShapeFilled,
+                onAddSolidColorLayer = vm::addSolidColorLayer,
+                onZoomAction = vm::sendZoomCommand,
+                onQuickAddText = { vm.openTextEditorAt(0.5f, 0.44f) },
+                onResetCrop = vm::resetCropFrame,
+                onCancelCrop = vm::cancelCropTool,
+                onApplyCrop = vm::applyCropFrame,
+                onOpenSettings = { vm.toggleAppSettingsSheet(true) },
                 onToggleToolPopover = vm::toggleToolPopover,
                 onToggleColorPicker = vm::toggleColorPicker,
                 onToggleBrushPicker = vm::toggleBrushPicker,

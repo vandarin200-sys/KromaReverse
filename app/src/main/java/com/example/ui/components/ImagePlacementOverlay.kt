@@ -208,7 +208,7 @@ fun ImagePlacementOverlay(
 
             withTransform({
                 translate(cx, cy)
-                rotate(curRot)
+                rotate(degrees = curRot, pivot = Offset.Zero)
             }) {
                 // Live transformed image preview
                 drawImage(

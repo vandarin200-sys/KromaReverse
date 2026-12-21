@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -95,6 +96,7 @@ fun LandingScreen(
     onImportImage: () -> Unit,
     onImportFile: () -> Unit,
     onDeleteProject: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showNewCanvasDialog by remember { mutableStateOf(false) }
@@ -125,20 +127,44 @@ fun LandingScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Header
+            // Header with Settings button
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)) {
-                    Text(
-                        text = "KromaReverse",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp, letterSpacing = (-0.5).sp),
-                        color = InkPrimary
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Pilih project sebelumnya atau mulai kanvas baru",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "KromaReverse",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp, letterSpacing = (-0.5).sp),
+                            color = InkPrimary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Pilih project sebelumnya atau mulai kanvas baru",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkSecondary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(StudioCardElevated)
+                            .clickable(onClick = onOpenSettings)
+                            .testTag("home_settings_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Pengaturan",
+                            tint = AccentIvory,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 

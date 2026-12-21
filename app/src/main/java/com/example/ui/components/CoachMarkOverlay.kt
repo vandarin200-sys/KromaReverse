@@ -69,6 +69,12 @@ class CoachMarkPreferences(context: Context) {
         prefs.edit().putBoolean(step.prefKey, true).apply()
     }
 
+    fun resetAll() {
+        val editor = prefs.edit()
+        CoachMarkStep.entries.forEach { editor.remove(it.prefKey) }
+        editor.apply()
+    }
+
     fun nextUnseen(): CoachMarkStep? = CoachMarkStep.entries.firstOrNull { !isSeen(it) }
 }
 
@@ -154,9 +160,9 @@ fun CoachMarkBubble(
 }
 
 @Composable
-fun rememberCoachMarkState(context: Context): Pair<CoachMarkStep?, (CoachMarkStep) -> Unit> {
+fun rememberCoachMarkState(context: Context, resetKey: Int = 0): Pair<CoachMarkStep?, (CoachMarkStep) -> Unit> {
     val store = remember(context) { CoachMarkPreferences(context) }
-    var current by remember(store) { mutableStateOf(store.nextUnseen()) }
+    var current by remember(store, resetKey) { mutableStateOf(store.nextUnseen()) }
     val dismiss: (CoachMarkStep) -> Unit = { step ->
         store.markSeen(step)
         current = store.nextUnseen()

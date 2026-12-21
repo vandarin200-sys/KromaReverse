@@ -89,6 +89,7 @@ import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.LoupeState
 import com.example.engine.model.PixelDiffMetrics
 import com.example.engine.model.SelectionShape
+import com.example.engine.model.ShapeDrawMode
 import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
 import com.example.engine.retouch.SelectionEngine
@@ -146,6 +147,8 @@ fun CanvasViewport(
     showRetouchMaskOverlay: Boolean = true,
     cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
     cloneSettingSource: Boolean = false,
+    shapeDrawMode: ShapeDrawMode = ShapeDrawMode.RECT,
+    shapeFilled: Boolean = true,
     onCompareSplitChange: (Float) -> Unit,
     onTwoFingerUndo: () -> Unit,
     onThreeFingerRedo: () -> Unit,
@@ -160,6 +163,8 @@ fun CanvasViewport(
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onTapFill: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onTapMagicSelect: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onCommitSelection: (CanvasSelection?) -> Unit = {},
     onDeselectSelection: () -> Unit = {},
     onCommitShape: (isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) -> Unit = { _, _, _ -> },
@@ -214,6 +219,8 @@ fun CanvasViewport(
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnTapText by rememberUpdatedState(onTapText)
+    val latestOnTapFill by rememberUpdatedState(onTapFill)
+    val latestOnTapMagicSelect by rememberUpdatedState(onTapMagicSelect)
     val latestOnCommitSelection by rememberUpdatedState(onCommitSelection)
     val latestOnDeselectSelection by rememberUpdatedState(onDeselectSelection)
     val latestSelectionState by rememberUpdatedState(selectionState)
@@ -407,7 +414,7 @@ fun CanvasViewport(
                         screenToNorm(down.position)?.let { (nx, ny) ->
                             lassoNormPoints = listOf(nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))
                         }
-                    } else if (!isDraggingSplit && (toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.SHAPE || toolAtDown == CanvasTool.CROP)) {
+                    } else if (!isDraggingSplit && (toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.SHAPE)) {
                         screenToNorm(down.position, snap = toolAtDown == CanvasTool.SHAPE)?.let { pt ->
                             val clamped = pt.first.coerceIn(0f, 1f) to pt.second.coerceIn(0f, 1f)
                             dragRectStartNorm = clamped
@@ -528,10 +535,8 @@ fun CanvasViewport(
                                         applyZoomAndPan(nextZ, Offset(nx, ny))
                                     }
                                     CanvasTool.PAN -> {
-                                        if (zoom > 1.01f || (docH.toFloat() / docW.coerceAtLeast(1)) >= 2.2f) {
-                                            applyZoomAndPan(zoom, panOffset + delta)
-                                            ch.consume()
-                                        }
+                                        applyZoomAndPan(zoom, panOffset + delta)
+                                        ch.consume()
                                     }
                                     CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE -> {
                                         ch.consume()
@@ -573,11 +578,16 @@ fun CanvasViewport(
                                             lassoNormPoints = (lassoNormPoints + (nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))).takeLast(180)
                                         }
                                     }
-                                    CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.SHAPE, CanvasTool.CROP -> {
+                                    CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.SHAPE -> {
                                         ch.consume()
                                         screenToNorm(ch.position, snap = toolAtDown == CanvasTool.SHAPE)?.let { pt ->
                                             dragRectEndNorm = pt.first.coerceIn(0f, 1f) to pt.second.coerceIn(0f, 1f)
                                         }
+                                    }
+                                    CanvasTool.CROP -> {
+                                        // 4-edge independent crop handles live in CropEdgesOverlay; dragging empty space pans canvas
+                                        applyZoomAndPan(zoom, panOffset + delta)
+                                        ch.consume()
                                     }
                                     CanvasTool.TEXT -> {
                                         if (!ch.isConsumed && totalMoved > 16f && zoom > 1.01f) {
@@ -620,9 +630,6 @@ fun CanvasViewport(
                             }
                             CanvasTool.SHAPE -> if (sPt != null && ePt != null) {
                                 latestOnCommitShape(false, sPt, ePt)
-                            }
-                            CanvasTool.CROP -> if (sPt != null && ePt != null) {
-                                latestOnCommitCrop(sPt.first, sPt.second, ePt.first, ePt.second)
                             }
                             else -> Unit
                         }
@@ -670,7 +677,25 @@ fun CanvasViewport(
                                     applyZoomAndPan(nextZ, Offset(nx, ny))
                                     lastTapTimeMs = now
                                     lastTapPos = down.position
-                                } else if ((toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.MAGIC_SELECT) && latestSelectionState != null && !isDoubleTap) {
+                                } else if (toolAtDown == CanvasTool.FILL && !isDoubleTap) {
+                                    screenToNorm(down.position)?.let { (nx, ny) ->
+                                        if (nx in 0f..1f && ny in 0f..1f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnTapFill(nx, ny)
+                                        }
+                                    }
+                                    lastTapTimeMs = now
+                                    lastTapPos = down.position
+                                } else if (toolAtDown == CanvasTool.MAGIC_SELECT && !isDoubleTap) {
+                                    screenToNorm(down.position)?.let { (nx, ny) ->
+                                        if (nx in 0f..1f && ny in 0f..1f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnTapMagicSelect(nx, ny)
+                                        }
+                                    }
+                                    lastTapTimeMs = now
+                                    lastTapPos = down.position
+                                } else if ((toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.LASSO) && latestSelectionState != null && !isDoubleTap) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     latestOnDeselectSelection()
                                     lastTapTimeMs = now
@@ -1024,7 +1049,33 @@ fun CanvasViewport(
                 val h = abs(ePt.second - sPt.second) * docRect.height
                 when (activeTool) {
                     CanvasTool.ELLIPSE_SELECT -> drawOval(AccentIvory, Offset(x0, y0), Size(w, h), style = Stroke(1.6.dp.toPx(), pathEffect = antsEffect))
-                    CanvasTool.SHAPE -> drawRoundRect(Color(brushColor).copy(alpha = brushOpacity * 0.7f), Offset(x0, y0), Size(w, h), CornerRadius(6f, 6f))
+                    CanvasTool.SHAPE -> {
+                        val previewColor = Color(brushColor).copy(alpha = (brushOpacity * 0.85f).coerceIn(0.2f, 1f))
+                        val strokeW = (brushSizePx * (docRect.width / 320f)).coerceIn(2f, 80f)
+                        when (shapeDrawMode) {
+                            ShapeDrawMode.RECT -> {
+                                if (shapeFilled) {
+                                    drawRoundRect(previewColor, Offset(x0, y0), Size(w, h), CornerRadius(6f, 6f))
+                                } else {
+                                    drawRoundRect(previewColor, Offset(x0, y0), Size(w, h), CornerRadius(6f, 6f), style = Stroke(strokeW))
+                                }
+                            }
+                            ShapeDrawMode.ELLIPSE -> {
+                                if (shapeFilled) {
+                                    drawOval(previewColor, Offset(x0, y0), Size(w, h))
+                                } else {
+                                    drawOval(previewColor, Offset(x0, y0), Size(w, h), style = Stroke(strokeW))
+                                }
+                            }
+                            ShapeDrawMode.LINE -> {
+                                val sx = docRect.left + sPt.first * docRect.width
+                                val sy = docRect.top + sPt.second * docRect.height
+                                val ex = docRect.left + ePt.first * docRect.width
+                                val ey = docRect.top + ePt.second * docRect.height
+                                drawLine(previewColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = strokeW, cap = StrokeCap.Round)
+                            }
+                        }
+                    }
                     CanvasTool.CROP -> {
                         drawRect(AccentCoral, Offset(x0, y0), Size(w, h), style = Stroke(2.dp.toPx()))
                         drawRect(Color.White.copy(alpha = 0.8f), Offset(x0, y0), Size(w, h), style = Stroke(1.dp.toPx(), pathEffect = antsEffect))
@@ -1034,35 +1085,40 @@ fun CanvasViewport(
             }
             } // end withTransform (canvas rotation)
 
-            // Rulers (top horizontal & left vertical pixel ticks)
+            // Rulers (horizontal below header & left vertical pixel ticks)
             if (appearance.showRuler) {
                 val rulerThick = 18.dp.toPx()
-                drawRect(StudioBackdrop.copy(alpha = 0.92f), Offset.Zero, Size(size.width, rulerThick))
-                drawRect(StudioBackdrop.copy(alpha = 0.92f), Offset.Zero, Size(rulerThick, size.height))
-                drawLine(StudioDivider, Offset(0f, rulerThick), Offset(size.width, rulerThick), 1f)
-                drawLine(StudioDivider, Offset(rulerThick, 0f), Offset(rulerThick, size.height), 1f)
+                val rulerTop = topOverlayInset.toPx()
+                val rulerBottom = rulerTop + rulerThick
+                drawRect(StudioBackdrop.copy(alpha = 0.94f), Offset(0f, rulerTop), Size(size.width, rulerThick))
+                drawRect(StudioBackdrop.copy(alpha = 0.94f), Offset(0f, rulerTop), Size(rulerThick, (size.height - rulerTop).coerceAtLeast(0f)))
+                drawLine(StudioDivider, Offset(0f, rulerBottom), Offset(size.width, rulerBottom), 1f)
+                drawLine(StudioDivider, Offset(rulerThick, rulerTop), Offset(rulerThick, size.height), 1f)
+                // Small corner anchor square where horizontal & vertical rulers meet
+                drawRect(StudioSheet, Offset(0f, rulerTop), Size(rulerThick, rulerThick))
+                drawLine(StudioDivider, Offset(0f, rulerTop), Offset(size.width, rulerTop), 1f)
                 val stepDoc = when {
                     zoom >= 6f -> 20
                     zoom >= 2f -> 50
                     else -> 100
                 }
                 val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.argb(185, 220, 222, 226)
+                    color = android.graphics.Color.argb(200, 224, 226, 230)
                     textSize = 9.sp.toPx()
                 }
                 var dx = 0
                 while (dx <= docW) {
                     val sx = docRect.left + (dx / docW.toFloat()) * docRect.width
                     if (sx in rulerThick..size.width) {
-                        drawLine(InkMuted, Offset(sx, rulerThick - 6f), Offset(sx, rulerThick), 1f)
-                        drawContext.canvas.nativeCanvas.drawText("$dx", sx + 2f, rulerThick - 7f, textPaint)
+                        drawLine(InkMuted, Offset(sx, rulerBottom - 6f), Offset(sx, rulerBottom), 1f)
+                        drawContext.canvas.nativeCanvas.drawText("$dx", sx + 2f, rulerBottom - 7f, textPaint)
                     }
                     dx += stepDoc
                 }
                 var dy = 0
                 while (dy <= docH) {
                     val sy = docRect.top + (dy / docH.toFloat()) * docRect.height
-                    if (sy in rulerThick..size.height) {
+                    if (sy in rulerBottom..size.height) {
                         drawLine(InkMuted, Offset(rulerThick - 6f, sy), Offset(rulerThick, sy), 1f)
                         drawContext.canvas.nativeCanvas.drawText("$dy", 2f, sy + 9f, textPaint)
                     }

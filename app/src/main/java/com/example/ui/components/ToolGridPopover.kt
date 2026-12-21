@@ -11,15 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
@@ -54,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +61,7 @@ import com.example.engine.model.ActiveInspector
 import com.example.engine.model.CanvasTool
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.StudioCardElevated
@@ -68,33 +69,134 @@ import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
 
 private data class PopoverToolEntry(
-    val tool: CanvasTool,
+    val primaryTool: CanvasTool,
     val label: String,
-    val icon: ImageVector
+    val subtitle: String,
+    val icon: ImageVector,
+    val groupTools: Set<CanvasTool> = setOf(primaryTool)
 )
 
-private val PopoverRows: List<Pair<PopoverToolEntry, PopoverToolEntry>> = listOf(
-    PopoverToolEntry(CanvasTool.PAN, "Transformasi", Icons.Rounded.OpenWith) to
-        PopoverToolEntry(CanvasTool.HAND, "Tangan", Icons.Rounded.PanTool),
-    PopoverToolEntry(CanvasTool.ZOOM, "Zoom", Icons.Rounded.ZoomIn) to
-        PopoverToolEntry(CanvasTool.CROP, "Potong", Icons.Rounded.Crop),
-    PopoverToolEntry(CanvasTool.RECT_SELECT, "Kotak Sel", Icons.Rounded.SelectAll) to
-        PopoverToolEntry(CanvasTool.ELLIPSE_SELECT, "Elips Sel", Icons.Rounded.RadioButtonUnchecked),
-    PopoverToolEntry(CanvasTool.LASSO, "Laso", Icons.Rounded.Gesture) to
-        PopoverToolEntry(CanvasTool.MAGIC_SELECT, "Tongkat", Icons.Rounded.AutoAwesome),
-    PopoverToolEntry(CanvasTool.BRUSH, "Kuas", Icons.Rounded.Brush) to
-        PopoverToolEntry(CanvasTool.ERASER, "Hapus", Icons.Rounded.CleaningServices),
-    PopoverToolEntry(CanvasTool.REMOVE, "Remove", Icons.Rounded.Healing) to
-        PopoverToolEntry(CanvasTool.CLONE, "Clone", Icons.Rounded.ContentCopy),
-    PopoverToolEntry(CanvasTool.SMUDGE, "Noda", Icons.Rounded.BlurOn) to
-        PopoverToolEntry(CanvasTool.FILL, "Ember Cat", Icons.Rounded.FormatColorFill),
-    PopoverToolEntry(CanvasTool.SHAPE, "Bentuk", Icons.Rounded.Square) to
-        PopoverToolEntry(CanvasTool.TEXT, "Teks", Icons.Rounded.TextFields),
-    PopoverToolEntry(CanvasTool.VECTOR, "Vektor", Icons.Rounded.Polyline) to
-        PopoverToolEntry(CanvasTool.LOUPE, "Pipet", Icons.Rounded.Colorize),
-    PopoverToolEntry(CanvasTool.FX_FILTER, "Filter FX", Icons.Rounded.AutoFixHigh) to
-        PopoverToolEntry(CanvasTool.ACTIONS, "Actions", Icons.Rounded.PlayCircle)
+private data class PopoverToolSection(
+    val title: String,
+    val items: List<PopoverToolEntry>
 )
+
+private val PopoverSections: List<PopoverToolSection> = listOf(
+    PopoverToolSection(
+        title = "Navigasi & Kanvas",
+        items = listOf(
+            PopoverToolEntry(
+                primaryTool = CanvasTool.PAN,
+                label = "Transformasi",
+                subtitle = "Geser, zoom & putar",
+                icon = Icons.Rounded.OpenWith,
+                groupTools = setOf(CanvasTool.PAN, CanvasTool.HAND, CanvasTool.ZOOM)
+            ),
+            PopoverToolEntry(
+                primaryTool = CanvasTool.CROP,
+                label = "Potong",
+                subtitle = "Atur ulang bingkai",
+                icon = Icons.Rounded.Crop
+            )
+        )
+    ),
+    PopoverToolSection(
+        title = "Gambar & Retouch",
+        items = listOf(
+            PopoverToolEntry(
+                primaryTool = CanvasTool.BRUSH,
+                label = "Kuas",
+                subtitle = "Gambar, hapus, noda",
+                icon = Icons.Rounded.Brush,
+                groupTools = setOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
+            ),
+            PopoverToolEntry(
+                primaryTool = CanvasTool.REMOVE,
+                label = "Retouch",
+                subtitle = "Hapus objek & clone",
+                icon = Icons.Rounded.Healing,
+                groupTools = setOf(CanvasTool.REMOVE, CanvasTool.CLONE)
+            )
+        )
+    ),
+    PopoverToolSection(
+        title = "Seleksi & Isi",
+        items = listOf(
+            PopoverToolEntry(
+                primaryTool = CanvasTool.RECT_SELECT,
+                label = "Seleksi",
+                subtitle = "Kotak, elips, laso, wand",
+                icon = Icons.Rounded.SelectAll,
+                groupTools = setOf(
+                    CanvasTool.RECT_SELECT,
+                    CanvasTool.ELLIPSE_SELECT,
+                    CanvasTool.LASSO,
+                    CanvasTool.MAGIC_SELECT
+                )
+            ),
+            PopoverToolEntry(
+                primaryTool = CanvasTool.SHAPE,
+                label = "Bentuk & Isi",
+                subtitle = "Kotak, elips, garis, cat",
+                icon = Icons.Rounded.Square,
+                groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL)
+            )
+        )
+    ),
+    PopoverToolSection(
+        title = "Teks & Warna",
+        items = listOf(
+            PopoverToolEntry(
+                primaryTool = CanvasTool.TEXT,
+                label = "Teks",
+                subtitle = "Tambah, edit & putar",
+                icon = Icons.Rounded.TextFields
+            ),
+            PopoverToolEntry(
+                primaryTool = CanvasTool.LOUPE,
+                label = "Pipet",
+                subtitle = "Ambil warna kanvas",
+                icon = Icons.Rounded.Colorize
+            )
+        )
+    ),
+    PopoverToolSection(
+        title = "Efek & Otomasi",
+        items = listOf(
+            PopoverToolEntry(
+                primaryTool = CanvasTool.FX_FILTER,
+                label = "Filter & FX",
+                subtitle = "Warna & gaya layer",
+                icon = Icons.Rounded.AutoFixHigh
+            ),
+            PopoverToolEntry(
+                primaryTool = CanvasTool.ACTIONS,
+                label = "Actions",
+                subtitle = "Makro otomatis PSD",
+                icon = Icons.Rounded.PlayCircle
+            )
+        )
+    )
+)
+
+/** Helper predicates shared between ToolGridPopover and BottomToolBar. */
+fun isPaintGroupTool(tool: CanvasTool): Boolean =
+    tool == CanvasTool.BRUSH || tool == CanvasTool.ERASER || tool == CanvasTool.SMUDGE
+
+fun isRetouchGroupTool(tool: CanvasTool): Boolean =
+    tool == CanvasTool.REMOVE || tool == CanvasTool.CLONE
+
+fun isSelectionGroupTool(tool: CanvasTool): Boolean =
+    tool == CanvasTool.RECT_SELECT ||
+        tool == CanvasTool.ELLIPSE_SELECT ||
+        tool == CanvasTool.LASSO ||
+        tool == CanvasTool.MAGIC_SELECT
+
+fun isShapeOrFillGroupTool(tool: CanvasTool): Boolean =
+    tool == CanvasTool.SHAPE || tool == CanvasTool.FILL
+
+fun isTransformGroupTool(tool: CanvasTool): Boolean =
+    tool == CanvasTool.PAN || tool == CanvasTool.HAND || tool == CanvasTool.ZOOM
 
 /**
  * Icon helper shared between ToolGridPopover and BottomToolBar quick-badge.
@@ -123,9 +225,8 @@ fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
 }
 
 /**
- * Compact 2-column ibisPaint-inspired Tool Grid Popover anchored directly above BottomToolBar.
- * Darkroom neutral surface, crisp 1px border, zero neon glow, with downward pointer arrow
- * aimed at the leftmost Tool Switcher trigger.
+ * Consolidated, categorized Tool Popover anchored directly above BottomToolBar.
+ * Replaces the old cluttered 20-button flat list with 10 crisp, unambiguous tools.
  */
 @Composable
 fun ToolGridPopover(
@@ -138,44 +239,50 @@ fun ToolGridPopover(
 
     Column(
         modifier = modifier
-            .width(224.dp)
+            .width(304.dp)
             .testTag("tool_grid_popover"),
         horizontalAlignment = Alignment.Start
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 448.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(StudioSheet.copy(alpha = 0.97f))
-                .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
+                .heightIn(max = 468.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(StudioSheet.copy(alpha = 0.98f))
+                .border(1.dp, StudioDivider, RoundedCornerShape(16.dp))
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PopoverRows.forEach { (left, right) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PopoverCell(
-                        entry = left,
-                        selected = isEntrySelected(left.tool, activeTool, activeInspector),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTool(left.tool)
-                        },
-                        modifier = Modifier.weight(1f)
+            PopoverSections.forEach { section ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = section.title.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            letterSpacing = 0.8.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = InkMuted,
+                        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
                     )
-                    PopoverCell(
-                        entry = right,
-                        selected = isEntrySelected(right.tool, activeTool, activeInspector),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTool(right.tool)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        section.items.forEach { entry ->
+                            PopoverCell(
+                                entry = entry,
+                                selected = isEntrySelected(entry, activeTool, activeInspector),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val target = if (activeTool in entry.groupTools) activeTool else entry.primaryTool
+                                    onSelectTool(target)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -192,7 +299,7 @@ fun ToolGridPopover(
                 lineTo(size.width * 0.5f, size.height)
                 close()
             }
-            drawPath(path = triangle, color = StudioSheet.copy(alpha = 0.96f))
+            drawPath(path = triangle, color = StudioSheet.copy(alpha = 0.98f))
             val outline = Path().apply {
                 moveTo(0f, 0f)
                 lineTo(size.width * 0.5f, size.height)
@@ -204,13 +311,13 @@ fun ToolGridPopover(
 }
 
 private fun isEntrySelected(
-    entryTool: CanvasTool,
+    entry: PopoverToolEntry,
     activeTool: CanvasTool,
     activeInspector: ActiveInspector
-): Boolean = when (entryTool) {
+): Boolean = when (entry.primaryTool) {
     CanvasTool.FX_FILTER -> activeInspector == ActiveInspector.ADJUST || activeInspector == ActiveInspector.STYLE
     CanvasTool.ACTIONS -> activeInspector == ActiveInspector.ACTION
-    else -> entryTool == activeTool && activeInspector == ActiveInspector.NONE
+    else -> activeInspector == ActiveInspector.NONE && activeTool in entry.groupTools
 }
 
 @Composable
@@ -220,36 +327,56 @@ private fun PopoverCell(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    Row(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(if (selected) StudioCardElevated else Color.Transparent)
             .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) AccentCoral.copy(alpha = 0.7f) else Color.Transparent,
-                shape = RoundedCornerShape(10.dp)
+                width = 1.dp,
+                color = if (selected) AccentCoral.copy(alpha = 0.8f) else StudioDivider.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(11.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp)
-            .testTag("popover_tool_${entry.tool.name.lowercase()}"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(horizontal = 9.dp, vertical = 8.dp)
+            .testTag("popover_tool_${entry.primaryTool.name.lowercase()}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            imageVector = entry.icon,
-            contentDescription = entry.label,
-            tint = if (selected) AccentCoral else AccentIvory,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = entry.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = if (selected) InkPrimary else InkSecondary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) AccentCoral.copy(alpha = 0.16f) else StudioDivider.copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = entry.icon,
+                contentDescription = entry.label,
+                tint = if (selected) AccentCoral else AccentIvory,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) InkPrimary else AccentIvory,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = entry.subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
+                color = InkMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
