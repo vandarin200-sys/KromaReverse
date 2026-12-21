@@ -85,8 +85,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,6 +100,7 @@ import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
 import com.example.engine.model.TextTransformHandle
 import com.example.engine.model.TextTransformMatrix
+import com.example.engine.retouch.SelectionEngine
 import com.example.engine.shader.TextRenderer
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
@@ -140,6 +143,10 @@ fun TextCanvasOverlay(
     panOffset: Offset,
     viewportTransform: CanvasViewportTransform = CanvasViewportTransform(),
     onUpdate: ((TextBoxState) -> TextBoxState) -> Unit,
+    drawTextContent: Boolean = true,
+    onTransformStart: (() -> Unit)? = null,
+    onTransformEnd: (() -> Unit)? = null,
+    onTapInside: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -150,11 +157,21 @@ fun TextCanvasOverlay(
     val latestPan by rememberUpdatedState(panOffset)
     val latestTransform by rememberUpdatedState(viewportTransform)
     val latestOnUpdate by rememberUpdatedState(onUpdate)
+    val latestOnTransformStart by rememberUpdatedState(onTransformStart)
+    val latestOnTransformEnd by rememberUpdatedState(onTransformEnd)
+    val latestOnTapInside by rememberUpdatedState(onTapInside)
 
     var snapX by remember { mutableStateOf(false) }
     var snapY by remember { mutableStateOf(false) }
     var snapAngle by remember { mutableStateOf(false) }
     var activeHandle by remember { mutableStateOf(TextTransformHandle.NONE) }
+
+    LaunchedEffect(state.id) {
+        snapX = false
+        snapY = false
+        snapAngle = false
+        activeHandle = TextTransformHandle.NONE
+    }
 
     fun resolveDocRect(vpW: Float, vpH: Float): Rect {
         val vt = latestTransform
@@ -179,17 +196,25 @@ fun TextCanvasOverlay(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(docWidth, docHeight) {
+            .pointerInput(docWidth, docHeight, state.id) {
                 val handleHitRadius = with(density) { 26.dp.toPx() }
                 val stemLen = with(density) { 38.dp.toPx() }
                 val widthGap = with(density) { 24.dp.toPx() }
                 val boxHitPad = with(density) { 16.dp.toPx() }
+                val moveSlopPx = with(density) { 4.dp.toPx() }
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val s = latestState
                     val rect = resolveDocRect(size.width.toFloat(), size.height.toFloat())
                     if (rect.width <= 1f || rect.height <= 1f) return@awaitEachGesture
+                    val canvasRot = latestTransform.rotationDeg
+                    fun toDocScreen(p: Offset): Offset {
+                        if (abs(canvasRot) <= 0.02f) return p
+                        val (rx, ry) = SelectionEngine.rotatePoint(p.x, p.y, rect.center.x, rect.center.y, -canvasRot)
+                        return Offset(rx, ry)
+                    }
+                    val downDoc = toDocScreen(down.position)
 
                     val measured = TextRenderer.measure(s, rect.width, fallbackPlaceholder = "Teks")
                     val halfW = measured.widthPx * 0.5f
@@ -197,8 +222,8 @@ fun TextCanvasOverlay(
                     val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
 
                     val mode = matrix.hitTestHandle(
-                        screenX = down.position.x,
-                        screenY = down.position.y,
+                        screenX = downDoc.x,
+                        screenY = downDoc.y,
                         unscaledHalfW = halfW,
                         unscaledHalfH = halfH,
                         stemLenPx = stemLen,
@@ -207,111 +232,152 @@ fun TextCanvasOverlay(
                         boxHitPadPx = boxHitPad
                     )
                     if (mode == TextTransformHandle.NONE) return@awaitEachGesture
+                    down.consume()
 
                     activeHandle = mode
                     if (mode != TextTransformHandle.MOVE) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
 
+                    val activePointerId = down.id
                     val pivotX = matrix.centerX
                     val pivotY = matrix.centerY
-                    val startAngle = TextTransformMatrix.angleDegAroundPivot(down.position.x, down.position.y, pivotX, pivotY)
+                    val startAngle = TextTransformMatrix.angleDegAroundPivot(downDoc.x, downDoc.y, pivotX, pivotY)
+                    var prevAngle = startAngle
                     val startRot = s.rotationDeg
+                    var unSnappedRot = startRot
                     val startScaleX = s.scaleX
                     val startScaleY = s.scaleY
                     val startWidthNorm = s.boxWidthNorm
                     val startCenterX = s.centerNormX
                     val startCenterY = s.centerNormY
-                    val startDown = down.position
+                    val startDown = downDoc
                     val lockAspect = s.lockAspectRatio
                     val startRad = startRot * PI / 180.0
                     val startCos = cos(startRad).toFloat()
                     val startSin = sin(startRad).toFloat()
 
-                    var lastPos = down.position
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val ch = event.changes.firstOrNull { it.pressed } ?: break
-                        val curPos = ch.position
-                        if ((curPos - lastPos).getDistance() < 0.35f) continue
-                        lastPos = curPos
-                        ch.consume()
+                    var lastRawPos = down.position
+                    var transformStarted = false
+                    var abortedMultitouch = false
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount == 0) break
+                            if (pressedCount >= 2) {
+                                abortedMultitouch = true
+                                break
+                            }
+                            val ch = event.changes.firstOrNull { it.id == activePointerId && it.pressed } ?: break
+                            ch.consume()
+                            val rawPos = ch.position
+                            if ((rawPos - lastRawPos).getDistance() < 0.35f) continue
+                            lastRawPos = rawPos
+                            val curPos = toDocScreen(rawPos)
 
-                        when (mode) {
-                            TextTransformHandle.MOVE -> {
-                                val delta = curPos - startDown
-                                var nx = (startCenterX + delta.x / rect.width).coerceIn(0.02f, 0.98f)
-                                var ny = (startCenterY + delta.y / rect.height).coerceIn(0.02f, 0.98f)
-                                val hitX = abs(nx - 0.5f) < 0.018f
-                                val hitY = abs(ny - 0.5f) < 0.018f
-                                if (hitX) nx = 0.5f
-                                if (hitY) ny = 0.5f
-                                if ((hitX && !snapX) || (hitY && !snapY)) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val distFromDown = (curPos - startDown).getDistance()
+                            if (!transformStarted) {
+                                val threshold = if (mode == TextTransformHandle.MOVE) moveSlopPx else 1.5f
+                                if (distFromDown < threshold) continue
+                                transformStarted = true
+                                latestOnTransformStart?.invoke()
+                            }
+
+                            when (mode) {
+                                TextTransformHandle.MOVE -> {
+                                    val delta = curPos - startDown
+                                    var nx = (startCenterX + delta.x / rect.width).coerceIn(0.02f, 0.98f)
+                                    var ny = (startCenterY + delta.y / rect.height).coerceIn(0.02f, 0.98f)
+                                    val hitX = abs(nx - 0.5f) < 0.018f
+                                    val hitY = abs(ny - 0.5f) < 0.018f
+                                    if (hitX) nx = 0.5f
+                                    if (hitY) ny = 0.5f
+                                    if ((hitX && !snapX) || (hitY && !snapY)) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    snapX = hitX
+                                    snapY = hitY
+                                    latestOnUpdate { it.copy(centerNormX = nx, centerNormY = ny) }
                                 }
-                                snapX = hitX
-                                snapY = hitY
-                                latestOnUpdate { it.copy(centerNormX = nx, centerNormY = ny) }
-                            }
 
-                            TextTransformHandle.ROTATE -> {
-                                val curAngle = TextTransformMatrix.angleDegAroundPivot(curPos.x, curPos.y, pivotX, pivotY)
-                                val raw = startRot + (curAngle - startAngle)
-                                val (snapped, didSnap) = TextTransformMatrix.snapRotation(raw)
-                                if (didSnap && !snapAngle) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                TextTransformHandle.ROTATE -> {
+                                    val curAngle = TextTransformMatrix.angleDegAroundPivot(curPos.x, curPos.y, pivotX, pivotY)
+                                    val distFromPivot = kotlin.math.hypot((curPos.x - pivotX).toDouble(), (curPos.y - pivotY).toDouble())
+                                    if (distFromPivot > 6.0) {
+                                        val deltaDeg = TextTransformMatrix.normalizeAngle(curAngle - prevAngle)
+                                        prevAngle = curAngle
+                                        unSnappedRot = TextTransformMatrix.normalizeAngle(unSnappedRot + deltaDeg)
+                                        val (snapped, didSnap) = TextTransformMatrix.snapRotation(unSnappedRot)
+                                        if (didSnap && !snapAngle) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        snapAngle = didSnap
+                                        latestOnUpdate { it.copy(rotationDeg = snapped) }
+                                    }
                                 }
-                                snapAngle = didSnap
-                                latestOnUpdate { it.copy(rotationDeg = snapped) }
-                            }
 
-                            TextTransformHandle.RESIZE_WIDTH -> {
-                                val dX = curPos.x - startDown.x
-                                val dY = curPos.y - startDown.y
-                                val projected = (dX * startCos + dY * startSin) / startScaleX.coerceAtLeast(0.2f)
-                                val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.12f, 0.96f)
-                                latestOnUpdate { it.copy(boxWidthNorm = nextW) }
-                            }
+                                TextTransformHandle.RESIZE_WIDTH -> {
+                                    val dX = curPos.x - startDown.x
+                                    val dY = curPos.y - startDown.y
+                                    val projected = (dX * startCos + dY * startSin) / startScaleX.coerceAtLeast(0.2f)
+                                    val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.12f, 0.96f)
+                                    latestOnUpdate { it.copy(boxWidthNorm = nextW) }
+                                }
 
-                            TextTransformHandle.CORNER_TL,
-                            TextTransformHandle.CORNER_TR,
-                            TextTransformHandle.CORNER_BR,
-                            TextTransformHandle.CORNER_BL -> {
-                                val (nextSX, nextSY) = TextTransformMatrix.computeCornerResize(
-                                    pivotX = pivotX,
-                                    pivotY = pivotY,
-                                    rotationDeg = startRot,
-                                    startScaleX = startScaleX,
-                                    startScaleY = startScaleY,
-                                    unscaledHalfW = halfW,
-                                    unscaledHalfH = halfH,
-                                    startTouchX = startDown.x,
-                                    startTouchY = startDown.y,
-                                    curTouchX = curPos.x,
-                                    curTouchY = curPos.y,
-                                    lockAspect = lockAspect
-                                )
-                                latestOnUpdate { it.copy(scaleX = nextSX, scaleY = nextSY) }
-                            }
+                                TextTransformHandle.CORNER_TL,
+                                TextTransformHandle.CORNER_TR,
+                                TextTransformHandle.CORNER_BR,
+                                TextTransformHandle.CORNER_BL -> {
+                                    val (nextSX, nextSY) = TextTransformMatrix.computeCornerResize(
+                                        pivotX = pivotX,
+                                        pivotY = pivotY,
+                                        rotationDeg = startRot,
+                                        startScaleX = startScaleX,
+                                        startScaleY = startScaleY,
+                                        unscaledHalfW = halfW,
+                                        unscaledHalfH = halfH,
+                                        startTouchX = startDown.x,
+                                        startTouchY = startDown.y,
+                                        curTouchX = curPos.x,
+                                        curTouchY = curPos.y,
+                                        lockAspect = lockAspect
+                                    )
+                                    latestOnUpdate { it.copy(scaleX = nextSX, scaleY = nextSY) }
+                                }
 
-                            TextTransformHandle.NONE -> Unit
+                                TextTransformHandle.NONE -> Unit
+                            }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        if (transformStarted) {
+                            latestOnTransformEnd?.invoke()
+                        } else if (!abortedMultitouch && mode == TextTransformHandle.MOVE) {
+                            latestOnTapInside?.invoke()
                         }
-                    } while (event.changes.any { it.pressed })
-
-                    snapX = false
-                    snapY = false
-                    snapAngle = false
-                    activeHandle = TextTransformHandle.NONE
+                        snapX = false
+                        snapY = false
+                        snapAngle = false
+                        activeHandle = TextTransformHandle.NONE
+                    }
                 }
             }
             .testTag("text_canvas_overlay")
     ) {
         val rect = resolveDocRect(size.width, size.height)
         if (rect.width <= 1f || rect.height <= 1f) return@Canvas
+        val canvasRot = viewportTransform.rotationDeg
 
         val cx = rect.left + state.centerNormX * rect.width
         val cy = rect.top + state.centerNormY * rect.height
+        var measuredHForBadge = 0f
+        val stemLen = 38.dp.toPx()
 
+        withTransform({
+            if (abs(canvasRot) > 0.02f) {
+                rotate(degrees = canvasRot, pivot = rect.center)
+            }
+        }) {
         // Center snap guide lines while dragging
         if (snapX) {
             drawLine(
@@ -331,17 +397,24 @@ fun TextCanvasOverlay(
         }
 
         // Single authoritative live render via shared TextRenderer (Translate * Rotate * Scale)
+        // In idle post-commit transform selection mode, skip glyph drawing to prevent duplication with renderedPreview.
         var measuredW = 0f
         var measuredH = 0f
-        drawIntoCanvas { canvas ->
-            val m = TextRenderer.drawTextBox(
-                canvas = canvas.nativeCanvas,
-                state = state,
-                centerX = cx,
-                centerY = cy,
-                refWidthPx = rect.width,
-                fallbackPlaceholder = "Teks"
-            )
+        if (drawTextContent) {
+            drawIntoCanvas { canvas ->
+                val m = TextRenderer.drawTextBox(
+                    canvas = canvas.nativeCanvas,
+                    state = state,
+                    centerX = cx,
+                    centerY = cy,
+                    refWidthPx = rect.width,
+                    fallbackPlaceholder = "Teks"
+                )
+                measuredW = m.widthPx
+                measuredH = m.heightPx
+            }
+        } else {
+            val m = TextRenderer.measure(state, rect.width, fallbackPlaceholder = "Teks")
             measuredW = m.widthPx
             measuredH = m.heightPx
         }
@@ -349,9 +422,9 @@ fun TextCanvasOverlay(
         // Scaled extents in the rotated local frame (keeps handle circles crisp & un-stretched!)
         val scaledW = measuredW * abs(state.scaleX)
         val scaledH = measuredH * abs(state.scaleY)
+        measuredHForBadge = scaledH
         val halfW = scaledW * 0.5f
         val halfH = scaledH * 0.5f
-        val stemLen = 38.dp.toPx()
         val widthGap = 24.dp.toPx()
         val handleR = 13.dp.toPx()
         val cornerR = 6.5.dp.toPx()
@@ -449,16 +522,32 @@ fun TextCanvasOverlay(
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
         }
+        }
 
-        // Live upright rotation angle readout pill (ibisPaint-style "-20.0°" / "90.0°" HUD)
-        if (activeHandle == TextTransformHandle.ROTATE) {
+        // Live upright rotation angle or scale readout pill (ibisPaint-style "-20.0°" / "125%" HUD)
+        val isResizingCorner = activeHandle == TextTransformHandle.CORNER_TL ||
+            activeHandle == TextTransformHandle.CORNER_TR ||
+            activeHandle == TextTransformHandle.CORNER_BR ||
+            activeHandle == TextTransformHandle.CORNER_BL
+        if (activeHandle == TextTransformHandle.ROTATE || isResizingCorner) {
             val rad = Math.toRadians(state.rotationDeg.toDouble())
-            val rotHandleDist = halfH + stemLen + 26.dp.toPx()
-            val badgeX = (cx + kotlin.math.sin(rad).toFloat() * rotHandleDist)
-                .coerceIn(48.dp.toPx(), (size.width - 48.dp.toPx()).coerceAtLeast(48.dp.toPx()))
-            val badgeY = (cy - kotlin.math.cos(rad).toFloat() * rotHandleDist)
-                .coerceIn(32.dp.toPx(), (size.height - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
-            val angleText = String.format(java.util.Locale.US, "%.1f°", state.rotationDeg)
+            val rotHandleDist = measuredHForBadge * 0.5f + stemLen + 26.dp.toPx()
+            val localBadgeX = cx + kotlin.math.sin(rad).toFloat() * rotHandleDist
+            val localBadgeY = cy - kotlin.math.cos(rad).toFloat() * rotHandleDist
+            val (rotBadgeX, rotBadgeY) = if (abs(canvasRot) > 0.02f) {
+                SelectionEngine.rotatePoint(localBadgeX, localBadgeY, rect.center.x, rect.center.y, canvasRot)
+            } else {
+                localBadgeX to localBadgeY
+            }
+            val badgeX = rotBadgeX.coerceIn(48.dp.toPx(), (size.width - 48.dp.toPx()).coerceAtLeast(48.dp.toPx()))
+            val badgeY = rotBadgeY.coerceIn(32.dp.toPx(), (size.height - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
+            val badgeText = if (activeHandle == TextTransformHandle.ROTATE) {
+                String.format(java.util.Locale.US, "%.1f°", state.rotationDeg)
+            } else {
+                val pctX = (abs(state.scaleX) * 100f).roundToInt()
+                val pctY = (abs(state.scaleY) * 100f).roundToInt()
+                if (pctX == pctY) "${pctX}%" else "${pctX}×${pctY}%"
+            }
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
                 val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -467,7 +556,7 @@ fun TextCanvasOverlay(
                     textAlign = android.graphics.Paint.Align.CENTER
                     typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
                 }
-                val textW = textPaint.measureText(angleText)
+                val textW = textPaint.measureText(badgeText)
                 val padH = 10.dp.toPx()
                 val pillW = textW + padH * 2f
                 val pillH = 26.dp.toPx()
@@ -482,7 +571,11 @@ fun TextCanvasOverlay(
                     style = android.graphics.Paint.Style.FILL
                 }
                 val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (snapAngle) android.graphics.Color.rgb(255, 114, 94) else android.graphics.Color.argb(190, 232, 230, 225)
+                    color = if (snapAngle && activeHandle == TextTransformHandle.ROTATE) {
+                        android.graphics.Color.rgb(255, 114, 94)
+                    } else {
+                        android.graphics.Color.argb(190, 232, 230, 225)
+                    }
                     style = android.graphics.Paint.Style.STROKE
                     strokeWidth = 1.3.dp.toPx()
                 }
@@ -490,7 +583,7 @@ fun TextCanvasOverlay(
                 nc.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, borderPaint)
                 val fm = textPaint.fontMetrics
                 val baseline = badgeY - (fm.ascent + fm.descent) * 0.5f
-                nc.drawText(angleText, badgeX, baseline, textPaint)
+                nc.drawText(badgeText, badgeX, baseline, textPaint)
             }
         }
     }
@@ -594,6 +687,36 @@ fun TextEditorPanel(
             when (state.activeTab) {
                 TextPanelTab.TEXT -> {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val editorFontFamily = remember(
+                            state.fontOption,
+                            state.customFontId,
+                            state.fontWeight,
+                            state.bold,
+                            state.italic,
+                            customFonts
+                        ) {
+                            runCatching { FontFamily(TextRenderer.typefaceForState(state)) }
+                                .getOrDefault(FontFamily.Default)
+                        }
+                        val editorTextAlign = when (state.align) {
+                            com.example.engine.model.TextAlignMode.LEFT -> TextAlign.Start
+                            com.example.engine.model.TextAlignMode.CENTER -> TextAlign.Center
+                            com.example.engine.model.TextAlignMode.RIGHT -> TextAlign.End
+                        }
+                        val editorDecoration = when {
+                            state.underline && state.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                            state.underline -> TextDecoration.Underline
+                            state.strikethrough -> TextDecoration.LineThrough
+                            else -> TextDecoration.None
+                        }
+                        val editorTextStyle = TextStyle(
+                            color = Color(0xFF111214),
+                            fontSize = 17.sp,
+                            fontFamily = editorFontFamily,
+                            textAlign = editorTextAlign,
+                            letterSpacing = (state.letterSpacing.coerceIn(-0.1f, 0.8f) * 17f).sp,
+                            textDecoration = editorDecoration
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -606,24 +729,17 @@ fun TextEditorPanel(
                             if (state.text.isEmpty()) {
                                 Text(
                                     text = "Ketik teks di sini...",
-                                    style = TextStyle(color = Color(0xFF8A8E96), fontSize = 17.sp)
+                                    style = editorTextStyle.copy(
+                                        color = Color(0xFF8A8E96),
+                                        textDecoration = TextDecoration.None
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             BasicTextField(
                                 value = state.text,
                                 onValueChange = { next -> onUpdate { it.copy(text = next) } },
-                                textStyle = TextStyle(
-                                    color = Color(0xFF111214),
-                                    fontSize = 17.sp,
-                                    fontWeight = if (state.bold || state.fontWeight >= 600) FontWeight.Bold else FontWeight.Medium,
-                                    fontStyle = if (state.italic) FontStyle.Italic else FontStyle.Normal,
-                                    textDecoration = when {
-                                        state.underline && state.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
-                                        state.underline -> TextDecoration.Underline
-                                        state.strikethrough -> TextDecoration.LineThrough
-                                        else -> TextDecoration.None
-                                    }
-                                ),
+                                textStyle = editorTextStyle,
                                 cursorBrush = SolidColor(AccentCoral),
                                 modifier = Modifier
                                     .fillMaxSize()

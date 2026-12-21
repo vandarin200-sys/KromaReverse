@@ -316,10 +316,43 @@ object StudioPresets {
     )
 
     fun builtInBrushes(): List<BrushTipPreset> = listOf(
-        BrushTipPreset("b_soft", "Soft Air Mask", 48f, 0.15f, 0.12f, 0.72f, source = "Studio"),
-        BrushTipPreset("b_hard", "Hard Precision", 22f, 0.92f, 0.08f, 0.95f, source = "Studio"),
-        BrushTipPreset("b_charcoal", "Charcoal Grain", 64f, 0.42f, 0.18f, 0.65f, scatter = 0.16f, tier = CompatibilityTier.EMULATED, source = ".abr v6 IR"),
-        BrushTipPreset("b_dodge", "Dodge Feather", 80f, 0.08f, 0.10f, 0.35f, source = "Studio")
+        // Pena & Tinta (6)
+        BrushTipPreset("b_gpen_hard", "G-Pen (Keras)", 8f, 0.98f, 0.04f, 1.0f, scatter = 0f, source = "Studio", category = "Pena"),
+        BrushTipPreset("b_gpen_soft", "G-Pen (Halus)", 10f, 0.88f, 0.04f, 0.96f, scatter = 0f, source = "Studio", category = "Pena"),
+        BrushTipPreset("b_maru_pen", "Maru Pen (Mapping)", 4f, 0.96f, 0.03f, 0.98f, scatter = 0f, source = "Studio", category = "Pena"),
+        BrushTipPreset("b_dip_pen", "Dip Pen (Kasar)", 12f, 0.92f, 0.05f, 0.94f, scatter = 0.03f, source = "Studio", category = "Pena"),
+        BrushTipPreset("b_felt_marker", "Felt Tip Marker", 20f, 0.82f, 0.05f, 0.90f, scatter = 0f, source = "Studio", category = "Pena"),
+        BrushTipPreset("b_calligraphy", "Calligraphy Ink", 18f, 0.94f, 0.03f, 0.96f, scatter = 0f, source = "Studio", category = "Pena"),
+
+        // Sketsa & Pensil (5)
+        BrushTipPreset("b_hard", "Hard Precision", 22f, 0.92f, 0.08f, 0.95f, source = "Studio", category = "Sketsa"),
+        BrushTipPreset("b_graphite_2b", "Pensil Grafit 2B", 9f, 0.56f, 0.09f, 0.78f, scatter = 0.08f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Sketsa"),
+        BrushTipPreset("b_mech_pencil", "Pensil Mekanik 0.5", 5f, 0.76f, 0.06f, 0.86f, scatter = 0.02f, source = "Studio", category = "Sketsa"),
+        BrushTipPreset("b_sketch_soft", "Pensil Sketsa Lunak", 16f, 0.42f, 0.12f, 0.55f, scatter = 0.10f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Sketsa"),
+        BrushTipPreset("b_charcoal", "Charcoal Grain", 64f, 0.42f, 0.18f, 0.65f, scatter = 0.16f, tier = CompatibilityTier.EMULATED, source = ".abr v6 IR", category = "Sketsa"),
+
+        // Airbrush & Halus (4)
+        BrushTipPreset("b_soft", "Soft Air Mask", 48f, 0.15f, 0.12f, 0.72f, source = "Studio", category = "Airbrush"),
+        BrushTipPreset("b_air_trap", "Airbrush (Trapezoid)", 56f, 0.06f, 0.06f, 0.42f, source = "Studio", category = "Airbrush"),
+        BrushTipPreset("b_air_norm", "Airbrush (Normal)", 40f, 0.12f, 0.08f, 0.58f, source = "Studio", category = "Airbrush"),
+        BrushTipPreset("b_dodge", "Dodge Feather", 80f, 0.08f, 0.10f, 0.35f, source = "Studio", category = "Airbrush"),
+
+        // Cat & Kuas Lukis (5)
+        BrushTipPreset("b_watercolor", "Cat Air (Watercolor)", 38f, 0.24f, 0.07f, 0.38f, scatter = 0.04f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Cat"),
+        BrushTipPreset("b_oil_paint", "Cat Minyak (Oil)", 32f, 0.62f, 0.08f, 0.88f, scatter = 0.06f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Cat"),
+        BrushTipPreset("b_gouache", "Gouache Tebal", 28f, 0.72f, 0.06f, 0.94f, scatter = 0.02f, source = "Studio", category = "Cat"),
+        BrushTipPreset("b_flat_brush", "Kuas Datar (Flat)", 36f, 0.78f, 0.05f, 0.84f, source = "Studio", category = "Cat"),
+        BrushTipPreset("b_alcohol_marker", "Marker Alkohol", 26f, 0.50f, 0.06f, 0.52f, source = "Studio", category = "Cat"),
+
+        // Tekstur & Efek (8)
+        BrushTipPreset("b_pastel", "Pastel Lembut", 44f, 0.30f, 0.14f, 0.62f, scatter = 0.18f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_chalk", "Kapur (Chalk)", 34f, 0.48f, 0.16f, 0.70f, scatter = 0.24f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_sponge", "Spons / Sponge", 52f, 0.36f, 0.22f, 0.58f, scatter = 0.38f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_splatter", "Percikan (Splatter)", 28f, 0.86f, 0.34f, 0.82f, scatter = 0.72f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_stipple", "Stipple / Titik", 14f, 0.94f, 0.38f, 0.90f, scatter = 0.52f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_dust", "Debu / Dust Cloud", 68f, 0.10f, 0.26f, 0.28f, scatter = 0.64f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_glitter", "Kilau (Glitter Dots)", 18f, 0.90f, 0.45f, 0.96f, scatter = 0.82f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
+        BrushTipPreset("b_noise_fog", "Kabut / Noise Fog", 76f, 0.14f, 0.30f, 0.34f, scatter = 0.55f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur")
     )
 
     fun builtInGradients(): List<GradientPreset> = listOf(

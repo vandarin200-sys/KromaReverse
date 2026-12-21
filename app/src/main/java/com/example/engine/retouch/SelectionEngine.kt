@@ -99,6 +99,56 @@ object SelectionEngine {
         return nx to ny
     }
 
+    /** Normalizes any angle in degrees into (-180, 180]. */
+    fun normalizeAngleDeg(deg: Float): Float {
+        var a = deg % 360f
+        if (a > 180f) a -= 360f
+        if (a <= -180f) a += 360f
+        return a
+    }
+
+    /** Snaps canvas rotation gently to cardinal angles (0, ±90, ±180) within thresholdDeg. */
+    fun snapCanvasRotation(rawDeg: Float, thresholdDeg: Float = 3.0f): Pair<Float, Boolean> {
+        val norm = normalizeAngleDeg(rawDeg)
+        val targets = floatArrayOf(0f, 90f, -90f, 180f, -180f)
+        for (t in targets) {
+            if (kotlin.math.abs(norm - t) <= thresholdDeg) {
+                return (if (t == -180f) 180f else t) to true
+            }
+        }
+        return norm to false
+    }
+
+    /** Rotates a 2D point around pivot by deg (clockwise in screen space). */
+    fun rotatePoint(px: Float, py: Float, pivotX: Float, pivotY: Float, deg: Float): Pair<Float, Float> {
+        if (kotlin.math.abs(deg) < 1e-4f) return px to py
+        val rad = Math.toRadians(deg.toDouble())
+        val c = kotlin.math.cos(rad).toFloat()
+        val s = kotlin.math.sin(rad).toFloat()
+        val dx = px - pivotX
+        val dy = py - pivotY
+        return (pivotX + dx * c - dy * s) to (pivotY + dx * s + dy * c)
+    }
+
+    /** Computes new pan offset when zooming and rotating simultaneously around the finger centroid. */
+    fun computeAnchoredTransformPan(
+        currentPanX: Float,
+        currentPanY: Float,
+        currentZoom: Float,
+        nextZoom: Float,
+        rotationDeltaDeg: Float,
+        centroidOffsetFromCenterX: Float,
+        centroidOffsetFromCenterY: Float,
+        panDeltaX: Float,
+        panDeltaY: Float
+    ): Pair<Float, Float> {
+        val ratio = nextZoom / currentZoom.coerceAtLeast(1e-4f)
+        val scaledX = (currentPanX - centroidOffsetFromCenterX) * ratio
+        val scaledY = (currentPanY - centroidOffsetFromCenterY) * ratio
+        val (rotX, rotY) = rotatePoint(scaledX, scaledY, 0f, 0f, rotationDeltaDeg)
+        return (rotX + centroidOffsetFromCenterX + panDeltaX) to (rotY + centroidOffsetFromCenterY + panDeltaY)
+    }
+
     /** Computes memory-safe render scale so very tall webtoon/manhwa strips remain readable. */
     fun computeSmartPreviewScale(docWidth: Int, docHeight: Int, maxDim: Int = 960, maxPixels: Long = 6_000_000L): Float {
         val safeW = docWidth.coerceAtLeast(1).toFloat()

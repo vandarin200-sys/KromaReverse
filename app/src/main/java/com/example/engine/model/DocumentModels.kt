@@ -162,8 +162,8 @@ data class LayerStyleSpec(
     // --- Color Overlay ---
     val colorOverlayEnabled: Boolean = false,
     val colorOverlayColor: Int = 0xFFD99B26.toInt(),
-    val colorOverlayOpacity: Float = 0.22f,
-    val colorOverlayBlend: BlendMode = BlendMode.COLOR,
+    val colorOverlayOpacity: Float = 1.0f,
+    val colorOverlayBlend: BlendMode = BlendMode.NORMAL,
 
     // --- Gradient Overlay ---
     val gradientOverlayEnabled: Boolean = false,
@@ -278,10 +278,31 @@ data class LayerStyleSpec(
         if (strokeEnabled) add("Stroke ${strokeWidthPx.toInt()}px")
     }
 
+    fun activeEffectItems(): List<LayerEffectChild> = buildList {
+        if (colorOverlayEnabled) add(LayerEffectChild("sofi", "Color Overlay", "${(colorOverlayOpacity * 100).toInt()}%", colorOverlayColor))
+        if (gradientOverlayEnabled) add(LayerEffectChild("grfl", "Gradient Overlay", "${(gradientOverlayOpacity * 100).toInt()}%", gradientOverlayColorStops.firstOrNull()?.color ?: gradientOverlayColors.firstOrNull()))
+        if (patternOverlayEnabled) add(LayerEffectChild("pat", "Pattern Overlay", patternOverlayKind.label, null))
+        if (strokeEnabled) add(LayerEffectChild("frfx", "Stroke", "${strokeWidthPx.toInt()}px · ${strokePosition.label}", strokeColor))
+        if (dropShadowEnabled) add(LayerEffectChild("drsh", "Drop Shadow", "${dropShadowDistancePx.toInt()}px · ${(dropShadowOpacity * 100).toInt()}%", dropShadowColor))
+        if (innerShadowEnabled) add(LayerEffectChild("irsh", "Inner Shadow", "${innerShadowDistancePx.toInt()}px · ${(innerShadowOpacity * 100).toInt()}%", innerShadowColor))
+        if (outerGlowEnabled) add(LayerEffectChild("orgl", "Outer Glow", "${outerGlowBlurPx.toInt()}px · ${(outerGlowOpacity * 100).toInt()}%", outerGlowColor))
+        if (innerGlowEnabled) add(LayerEffectChild("irgl", "Inner Glow", "${innerGlowBlurPx.toInt()}px · ${(innerGlowOpacity * 100).toInt()}%", innerGlowColor))
+        if (bevelEmbossDeclared) add(LayerEffectChild("ebbl", "Bevel & Emboss", "${bevelStyle.label} · ${(bevelDepth * 100).toInt()}%", bevelHighlightColor))
+        if (satinEnabled) add(LayerEffectChild("satin", "Satin", "${(satinOpacity * 100).toInt()}%", satinColor))
+        if (hasBlendIfActive()) add(LayerEffectChild("blend", "Blend If", "Aktif", null))
+    }
+
     fun effectiveDropShadowAngle(): Float = if (dropShadowUseGlobalLight) globalLightAngleDeg else dropShadowAngleDeg
     fun effectiveInnerShadowAngle(): Float = if (innerShadowUseGlobalLight) globalLightAngleDeg else innerShadowAngleDeg
     fun effectiveBevelAngle(): Float = if (bevelUseGlobalLight) globalLightAngleDeg else bevelAngleDeg
 }
+
+data class LayerEffectChild(
+    val key: String,
+    val label: String,
+    val detail: String,
+    val colorArgb: Int? = null
+)
 
 data class ImportedLayerStyle(
     val id: String = UUID.randomUUID().toString(),
@@ -427,7 +448,11 @@ data class LayerNode(
     val expanded: Boolean = true,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
-    val rotationDeg: Float = 0f
+    val rotationDeg: Float = 0f,
+    val appliedStyleId: String? = null,
+    val appliedStyleName: String? = null,
+    val stylesExpanded: Boolean = true,
+    val effectsVisible: Boolean = true
 ) {
     fun effectiveTier(): CompatibilityTier = when {
         kind == LayerKind.TYPE_LAYER && textState != null -> CompatibilityTier.NATIVE_GPU
@@ -501,7 +526,8 @@ data class BrushTipPreset(
     val opacity: Float,
     val scatter: Float = 0f,
     val tier: CompatibilityTier = CompatibilityTier.NATIVE_GPU,
-    val source: String = "Studio"
+    val source: String = "Studio",
+    val category: String = "Kustom"
 )
 
 data class GradientPreset(

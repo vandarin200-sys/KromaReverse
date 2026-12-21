@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -72,6 +73,7 @@ import com.example.engine.model.GradientColorStop
 import com.example.engine.model.GradientOverlayStyle
 import com.example.engine.model.ImportedLayerStyle
 import com.example.engine.model.InnerGlowSource
+import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerStyleSpec
 import com.example.engine.model.LibraryFilterTab
 import com.example.engine.model.LibrarySortMode
@@ -192,17 +194,37 @@ fun LayerStylesStudioPanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Column(modifier = Modifier.padding(end = 6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = layer?.name ?: "Layer",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (layer?.kind == LayerKind.TYPE_LAYER) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AccentIvory.copy(alpha = 0.2f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text("TEKS", style = NumericReadoutStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold), color = AccentIvory)
+                        }
+                    }
+                }
                 Text(
-                    text = layer?.name ?: "Layer",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = InkPrimary,
+                    text = buildString {
+                        append("${spec.activeCount()} efek aktif")
+                        layer?.appliedStyleName?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                    },
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = InkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${spec.activeCount()} efek aktif",
-                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                    color = InkMuted
                 )
             }
             StudioPillButton(text = "Simpan", selected = true, onClick = { saveDialogOpen = true }, tag = "style_save_btn")
@@ -283,13 +305,14 @@ fun LayerStylesStudioPanel(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().testTag("style_preset_vertical_list"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     filteredStyles.forEach { preset ->
                         StylePresetCard(
                             preset = preset,
+                            isActive = preset.id == layer?.appliedStyleId,
                             onApply = { onApplyImportedStyle(preset) },
                             onToggleFavorite = { onToggleFavorite(preset.id) },
                             onRename = { renameTarget = preset },
@@ -299,7 +322,12 @@ fun LayerStylesStudioPanel(
                         )
                     }
                     if (filteredStyles.isEmpty()) {
-                        Text("Tidak ada style yang cocok.", style = MaterialTheme.typography.labelSmall, color = InkMuted, modifier = Modifier.padding(12.dp))
+                        Text(
+                            "Tidak ada style yang cocok.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
                 }
             }
@@ -471,7 +499,7 @@ fun LayerStylesStudioPanel(
             expanded = expandedSection == "sofi",
             onToggleExpand = { expandedSection = if (expandedSection == "sofi") null else "sofi" },
             onToggleEnable = { on -> onStyleChange(true) { it.copy(colorOverlayEnabled = on) } },
-            onReset = { onStyleChange(true) { it.copy(colorOverlayColor = 0xFFD99B26.toInt(), colorOverlayOpacity = 0.22f, colorOverlayBlend = BlendMode.COLOR) } }
+            onReset = { onStyleChange(true) { it.copy(colorOverlayColor = 0xFFD99B26.toInt(), colorOverlayOpacity = 1.0f, colorOverlayBlend = BlendMode.NORMAL) } }
         ) {
             BlendModePickerRow("Blend", spec.colorOverlayBlend) { m -> onStyleChange(true) { it.copy(colorOverlayBlend = m) } }
             StyleColorStrip(spec.colorOverlayColor) { c -> onStyleChange(true) { it.copy(colorOverlayColor = c) } }
@@ -620,6 +648,7 @@ fun LayerStylesStudioPanel(
 @Composable
 private fun StylePresetCard(
     preset: ImportedLayerStyle,
+    isActive: Boolean,
     onApply: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
@@ -631,45 +660,131 @@ private fun StylePresetCard(
         runCatching { LayerStyleRenderer.renderStylePreviewBitmap(preset.spec, 76).asImageBitmap() }.getOrNull()
     }
     var menuOpen by remember { mutableStateOf(false) }
+    val summary = remember(preset.spec) { preset.spec.summaryLabels().joinToString(" · ").ifBlank { "Tanpa efek" } }
+    val dots = remember(preset.spec) {
+        preset.spec.activeEffectItems().mapNotNull { it.colorArgb }.distinct().take(4)
+    }
+    val categoryLabel = when (preset.category) {
+        LibrarySourceCategory.IMPORTED -> "Impor"
+        LibrarySourceCategory.USER -> "User"
+        LibrarySourceCategory.BUILT_IN -> "Bawaan"
+    }
 
-    Column(
+    Row(
         modifier = Modifier
-            .width(86.dp)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(StudioBackdrop)
-            .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+            .background(if (isActive) StudioCardElevated else StudioBackdrop)
+            .border(
+                width = if (isActive) 1.5.dp else 1.dp,
+                color = if (isActive) AccentIvory else StudioDivider,
+                shape = RoundedCornerShape(10.dp)
+            )
             .clickable(onClick = onApply)
-            .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("style_preset_row_${preset.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1F2229)), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1F2229))
+                .border(0.75.dp, if (isActive) AccentIvory.copy(alpha = 0.7f) else StudioDivider, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center
+        ) {
             if (thumb != null) {
                 Image(bitmap = thumb, contentDescription = preset.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Text("fx", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
             }
         }
-        Text(preset.name, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.minimumInteractiveComponentSize().size(28.dp).clickable(onClick = onToggleFavorite), contentAlignment = Alignment.Center) {
-                Icon(
-                    if (preset.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                    contentDescription = "Favorit",
-                    tint = if (preset.favorite) AccentIvory else InkMuted,
-                    modifier = Modifier.size(14.dp)
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(StudioCard)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = categoryLabel,
+                        style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
+                        color = if (preset.category == LibrarySourceCategory.IMPORTED) AccentIvory else InkMuted
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                dots.forEach { argb ->
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                    )
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Box {
-                Box(modifier = Modifier.minimumInteractiveComponentSize().size(28.dp).clickable { menuOpen = true }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Menu preset", tint = InkMuted, modifier = Modifier.size(14.dp))
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.background(StudioCardElevated)) {
-                    DropdownMenuItem(text = { Text("Ganti nama", color = InkPrimary) }, onClick = { menuOpen = false; onRename() })
-                    DropdownMenuItem(text = { Text("Duplikat", color = InkPrimary) }, onClick = { menuOpen = false; onDuplicate() })
-                    DropdownMenuItem(text = { Text("Ekspor .asl", color = InkPrimary) }, onClick = { menuOpen = false; onExportSingle() })
-                    DropdownMenuItem(text = { Text("Hapus", color = AccentCoral) }, onClick = { menuOpen = false; onDelete() })
-                }
+        }
+
+        if (isActive) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Aktif",
+                tint = AccentIvory,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).clickable(onClick = onToggleFavorite),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (preset.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                contentDescription = "Favorit",
+                tint = if (preset.favorite) AccentIvory else InkMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Box {
+            Box(
+                modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).clickable { menuOpen = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Menu preset", tint = InkMuted, modifier = Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.background(StudioCardElevated)) {
+                DropdownMenuItem(text = { Text("Ganti nama", color = InkPrimary) }, onClick = { menuOpen = false; onRename() })
+                DropdownMenuItem(text = { Text("Duplikat", color = InkPrimary) }, onClick = { menuOpen = false; onDuplicate() })
+                DropdownMenuItem(text = { Text("Ekspor .asl", color = InkPrimary) }, onClick = { menuOpen = false; onExportSingle() })
+                DropdownMenuItem(text = { Text("Hapus", color = AccentCoral) }, onClick = { menuOpen = false; onDelete() })
             }
         }
     }

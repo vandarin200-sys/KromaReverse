@@ -600,18 +600,54 @@ private fun KromaStudioScreen(
                                     onUpdateLoupe = vm::updateLoupe,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                state.activeTextEditor?.let { textEd ->
-                                    val doc = state.document
-                                    if (doc != null) {
+                                val textEd = state.activeTextEditor
+                                val docForText = state.document
+                                if (docForText != null) {
+                                    if (textEd != null) {
                                         TextCanvasOverlay(
                                             state = textEd,
-                                            docWidth = doc.width,
-                                            docHeight = doc.height,
+                                            docWidth = docForText.width,
+                                            docHeight = docForText.height,
                                             zoom = canvasZoom,
                                             panOffset = canvasPanOffset,
                                             viewportTransform = viewportTransform,
-                                            onUpdate = vm::updateTextEditor
+                                            onUpdate = vm::updateTextEditor,
+                                            drawTextContent = true
                                         )
+                                    } else if (
+                                        state.placementState == null &&
+                                        (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
+                                    ) {
+                                        val selTextLayer = docForText.layers.firstOrNull {
+                                            it.id == state.selectedLayerId &&
+                                                it.kind == LayerKind.TYPE_LAYER &&
+                                                it.visible &&
+                                                !it.locked &&
+                                                it.textState != null &&
+                                                it.textState.text.isNotEmpty()
+                                        }
+                                        val activeTf = state.activeTextTransform
+                                        val isTransforming = selTextLayer != null &&
+                                            state.transformingTextLayerId == selTextLayer.id &&
+                                            activeTf != null
+                                        val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                        if (selTextLayer != null && overlayText != null) {
+                                            TextCanvasOverlay(
+                                                state = overlayText,
+                                                docWidth = docForText.width,
+                                                docHeight = docForText.height,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform,
+                                                onUpdate = vm::updateTextLayerTransform,
+                                                drawTextContent = isTransforming,
+                                                onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
+                                                onTransformEnd = vm::commitTextLayerTransform,
+                                                onTapInside = if (state.activeTool == CanvasTool.TEXT) {
+                                                    { vm.editTextLayer(selTextLayer.id) }
+                                                } else null
+                                            )
+                                        }
                                     }
                                 }
                                 state.placementState?.let { pl ->
@@ -752,18 +788,54 @@ private fun KromaStudioScreen(
                                 onUpdateLoupe = vm::updateLoupe,
                                 modifier = Modifier.fillMaxSize()
                             )
-                            state.activeTextEditor?.let { textEd ->
-                                val doc = state.document
-                                if (doc != null) {
+                            val textEd = state.activeTextEditor
+                            val docForText = state.document
+                            if (docForText != null) {
+                                if (textEd != null) {
                                     TextCanvasOverlay(
                                         state = textEd,
-                                        docWidth = doc.width,
-                                        docHeight = doc.height,
+                                        docWidth = docForText.width,
+                                        docHeight = docForText.height,
                                         zoom = canvasZoom,
                                         panOffset = canvasPanOffset,
                                         viewportTransform = viewportTransform,
-                                        onUpdate = vm::updateTextEditor
+                                        onUpdate = vm::updateTextEditor,
+                                        drawTextContent = true
                                     )
+                                } else if (
+                                    state.placementState == null &&
+                                    (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
+                                ) {
+                                    val selTextLayer = docForText.layers.firstOrNull {
+                                        it.id == state.selectedLayerId &&
+                                            it.kind == LayerKind.TYPE_LAYER &&
+                                            it.visible &&
+                                            !it.locked &&
+                                            it.textState != null &&
+                                            it.textState.text.isNotEmpty()
+                                    }
+                                    val activeTf = state.activeTextTransform
+                                    val isTransforming = selTextLayer != null &&
+                                        state.transformingTextLayerId == selTextLayer.id &&
+                                        activeTf != null
+                                    val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                    if (selTextLayer != null && overlayText != null) {
+                                        TextCanvasOverlay(
+                                            state = overlayText,
+                                            docWidth = docForText.width,
+                                            docHeight = docForText.height,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform,
+                                            onUpdate = vm::updateTextLayerTransform,
+                                            drawTextContent = isTransforming,
+                                            onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
+                                            onTransformEnd = vm::commitTextLayerTransform,
+                                            onTapInside = if (state.activeTool == CanvasTool.TEXT) {
+                                                { vm.editTextLayer(selTextLayer.id) }
+                                            } else null
+                                        )
+                                    }
                                 }
                             }
                             state.placementState?.let { pl ->
@@ -1330,7 +1402,12 @@ private fun DrawerContent(
                     onOpenTransform = { vm.toggleTransformDialog(true) },
                     onSelectAll = vm::selectAll,
                     onDeselect = vm::deselect,
-                    onInvertSelection = vm::invertSelection
+                    onInvertSelection = vm::invertSelection,
+                    onToggleStylesExpanded = vm::toggleLayerStylesExpanded,
+                    onToggleEffectsVisible = vm::toggleLayerEffectsVisible,
+                    onToggleLayerEffect = vm::toggleLayerEffect,
+                    onClearLayerStyle = vm::clearLayerStyle,
+                    onOpenStylesForLayer = vm::openStylesForLayer
                 )
                 DrawerTab.ADJUST -> AdjustCurvesPanel(
                     state = state,

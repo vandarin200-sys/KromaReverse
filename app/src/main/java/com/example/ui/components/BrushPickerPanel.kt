@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -113,11 +115,23 @@ fun BrushPickerPanel(
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<BrushTipPreset?>(null) }
     var exportMenuOpen by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf("Semua") }
 
-    val filteredBrushes = remember(brushes, searchQuery) {
+    val availableCategories = remember(brushes) {
+        val core = listOf("Semua", "Pena", "Sketsa", "Airbrush", "Cat", "Tekstur")
+        val extras = brushes.map { it.category }.distinct().filter { it !in core }
+        core + extras
+    }
+
+    val filteredBrushes = remember(brushes, searchQuery, selectedCategory) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) brushes
-        else brushes.filter { it.name.contains(q, ignoreCase = true) || it.source.contains(q, ignoreCase = true) }
+        brushes.filter { preset ->
+            val catMatch = selectedCategory == "Semua" || preset.category.equals(selectedCategory, ignoreCase = true)
+            val qMatch = q.isEmpty() || preset.name.contains(q, ignoreCase = true) ||
+                preset.source.contains(q, ignoreCase = true) ||
+                preset.category.contains(q, ignoreCase = true)
+            catMatch && qMatch
+        }
     }
 
     val previewTint = remember(brushColor) {
@@ -141,12 +155,18 @@ fun BrushPickerPanel(
                     .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Studio Kuas",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = InkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Studio Kuas",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkPrimary
+                    )
+                    Text(
+                        text = "${filteredBrushes.size} dari ${brushes.size} kuas",
+                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                        color = InkMuted
+                    )
+                }
 
                 IconButton(
                     onClick = onImportBrushes,
@@ -225,11 +245,46 @@ fun BrushPickerPanel(
                     .testTag("brush_search_input")
             )
 
+            // Category filter chip strip (Semua / Pena / Sketsa / Airbrush / Cat / Tekstur / Kustom)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                availableCategories.forEach { cat ->
+                    val isSelected = selectedCategory == cat
+                    Surface(
+                        onClick = { selectedCategory = cat },
+                        shape = RoundedCornerShape(50),
+                        color = if (isSelected) AccentCoral.copy(alpha = 0.22f) else StudioCard,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) AccentCoral else StudioDivider
+                        ),
+                        modifier = Modifier.testTag("brush_cat_${cat.lowercase()}")
+                    ) {
+                        Text(
+                            text = cat,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (isSelected) AccentCoral else InkSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
             // Scrollable brush list with live stroke preview
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 210.dp),
+                    .heightIn(min = 140.dp, max = 248.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -271,7 +326,7 @@ fun BrushPickerPanel(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${preset.diameterPx.roundToInt()}px · Keras ${(preset.hardness * 100).roundToInt()}% · ${preset.source}",
+                                text = "${preset.diameterPx.roundToInt()}px · Keras ${(preset.hardness * 100).roundToInt()}% · ${preset.category}",
                                 style = NumericReadoutStyle.copy(fontSize = 10.sp),
                                 color = InkMuted,
                                 maxLines = 1,

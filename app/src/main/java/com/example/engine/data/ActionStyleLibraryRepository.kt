@@ -40,8 +40,25 @@ object ActionStyleLibraryRepository {
     private const val PATTERNS_FILE = "patterns.json"
     private const val BRUSHES_FILE = "brushes.json"
 
+    private val fileLock = Any()
+
     private fun libDir(context: Context): File =
         File(context.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
+
+    private fun writeAtomically(context: Context, fileName: String, content: String) {
+        synchronized(fileLock) {
+            val dir = libDir(context)
+            val target = File(dir, fileName)
+            val tmp = File(dir, "$fileName.tmp")
+            tmp.writeText(content)
+            if (target.exists() && !tmp.renameTo(target)) {
+                target.writeText(content)
+                tmp.delete()
+            } else if (!target.exists()) {
+                tmp.renameTo(target)
+            }
+        }
+    }
 
     // ------------------------------------------------------------------
     // Built-in Showcase Presets (examples alongside real import/create)
@@ -141,7 +158,7 @@ object ActionStyleLibraryRepository {
         runCatching {
             val arr = JSONArray()
             sets.forEach { arr.put(actionSetToJson(it)) }
-            File(libDir(context), ACTIONS_FILE).writeText(arr.toString())
+            writeAtomically(context, ACTIONS_FILE, arr.toString())
         }
     }
 
@@ -180,20 +197,22 @@ object ActionStyleLibraryRepository {
         runCatching {
             val arr = JSONArray()
             styles.forEach { arr.put(stylePresetToJson(it)) }
-            File(libDir(context), STYLES_FILE).writeText(arr.toString())
+            writeAtomically(context, STYLES_FILE, arr.toString())
         }
     }
 
     fun loadStyles(context: Context): List<ImportedLayerStyle> {
-        val file = File(libDir(context), STYLES_FILE)
-        if (!file.exists()) return defaultStyles()
-        val parsed = runCatching {
-            val arr = JSONArray(file.readText())
-            buildList {
-                for (i in 0 until arr.length()) add(stylePresetFromJson(arr.getJSONObject(i)))
-            }
-        }.getOrNull()
-        return if (parsed.isNullOrEmpty()) defaultStyles() else parsed
+        synchronized(fileLock) {
+            val file = File(libDir(context), STYLES_FILE)
+            if (!file.exists()) return defaultStyles()
+            val parsed = runCatching {
+                val arr = JSONArray(file.readText())
+                buildList {
+                    for (i in 0 until arr.length()) add(stylePresetFromJson(arr.getJSONObject(i)))
+                }
+            }.getOrNull()
+            return if (parsed.isNullOrEmpty()) defaultStyles() else parsed
+        }
     }
 
     fun savePatterns(context: Context, patterns: List<StylePatternItem>) {
@@ -209,7 +228,7 @@ object ActionStyleLibraryRepository {
                     if (p.customImagePath != null) put("path", p.customImagePath)
                 })
             }
-            File(libDir(context), PATTERNS_FILE).writeText(arr.toString())
+            writeAtomically(context, PATTERNS_FILE, arr.toString())
         }
     }
 
@@ -421,8 +440,8 @@ object ActionStyleLibraryRepository {
 
             colorOverlayEnabled = o.optBoolean("coOn", false),
             colorOverlayColor = o.optInt("coClr", 0xFFD99B26.toInt()),
-            colorOverlayOpacity = o.optDouble("coOp", 0.22).toFloat(),
-            colorOverlayBlend = bm("coBm", BlendMode.COLOR),
+            colorOverlayOpacity = o.optDouble("coOp", 1.0).toFloat(),
+            colorOverlayBlend = bm("coBm", BlendMode.NORMAL),
 
             gradientOverlayEnabled = o.optBoolean("goOn", false),
             gradientOverlayColors = intArr("goGC", intArrayOf(0xFF000000.toInt(), 0xFFD99B26.toInt())),
@@ -720,6 +739,7 @@ object ActionStyleLibraryRepository {
         put("scatter", b.scatter.toDouble())
         put("tier", b.tier.name)
         put("source", b.source)
+        put("category", b.category)
     }
 
     private fun brushFromJson(o: JSONObject): BrushTipPreset = BrushTipPreset(
@@ -731,6 +751,7 @@ object ActionStyleLibraryRepository {
         opacity = o.optDouble("opacity", 0.9).toFloat().coerceIn(0.05f, 1f),
         scatter = o.optDouble("scatter", 0.0).toFloat().coerceIn(0f, 1f),
         tier = runCatching { CompatibilityTier.valueOf(o.optString("tier")) }.getOrDefault(CompatibilityTier.NATIVE_GPU),
-        source = o.optString("source", "JSON")
+        source = o.optString("source", "JSON"),
+        category = o.optString("category", "Kustom").ifBlank { "Kustom" }
     )
 }

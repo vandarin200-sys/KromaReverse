@@ -291,6 +291,36 @@ class KromaEngineTest {
         val scale = com.example.engine.retouch.SelectionEngine.computeSmartPreviewScale(800, 8000)
         assertTrue("Expected smart webtoon scale > 0.5, got $scale", scale > 0.5f)
         assertTrue("Expected smart webtoon scale <= 1.0, got $scale", scale <= 1.0f)
+
+        // Rotation snapping & normalization
+        assertEquals(0f, com.example.engine.retouch.SelectionEngine.snapCanvasRotation(2.1f).first, 1e-3f)
+        assertTrue(com.example.engine.retouch.SelectionEngine.snapCanvasRotation(2.1f).second)
+        assertEquals(90f, com.example.engine.retouch.SelectionEngine.snapCanvasRotation(88.2f).first, 1e-3f)
+        assertEquals(-90f, com.example.engine.retouch.SelectionEngine.snapCanvasRotation(270f).first, 1e-3f)
+        assertEquals(180f, com.example.engine.retouch.SelectionEngine.snapCanvasRotation(-179f).first, 1e-3f)
+
+        // Forward + inverse rotation round-trip preserves exact drawing coordinates at any angle
+        val (rx, ry) = com.example.engine.retouch.SelectionEngine.rotatePoint(180f, 90f, 100f, 100f, 47f)
+        val (ux, uy) = com.example.engine.retouch.SelectionEngine.rotatePoint(rx, ry, 100f, 100f, -47f)
+        assertEquals(180f, ux, 1e-2f)
+        assertEquals(90f, uy, 1e-2f)
+
+        // Anchored 90° rotation around center keeps zero pan fixed and rotates off-center pan accurately
+        val (rotPanX, rotPanY) = com.example.engine.retouch.SelectionEngine.computeAnchoredTransformPan(
+            currentPanX = 100f, currentPanY = 0f,
+            currentZoom = 1f, nextZoom = 1f,
+            rotationDeltaDeg = 90f,
+            centroidOffsetFromCenterX = 0f, centroidOffsetFromCenterY = 0f,
+            panDeltaX = 0f, panDeltaY = 0f
+        )
+        assertEquals(0f, rotPanX, 1e-2f)
+        assertEquals(100f, rotPanY, 1e-2f)
+
+        // Expanded built-in brush catalog contains >= 25 distinct brushes across multiple categories
+        val builtIns = com.example.engine.data.StudioPresets.builtInBrushes()
+        assertTrue("Expected >= 25 built-in brushes, got ${builtIns.size}", builtIns.size >= 25)
+        assertEquals(builtIns.size, builtIns.map { it.id }.distinct().size)
+        assertTrue(builtIns.map { it.category }.distinct().size >= 5)
     }
 
     @Test

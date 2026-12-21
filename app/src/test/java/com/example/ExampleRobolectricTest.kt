@@ -317,4 +317,160 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertEquals(255, android.graphics.Color.alpha(out.getPixel(10, 10)))
     org.junit.Assert.assertEquals(255, android.graphics.Color.alpha(out.getPixel(6, 6)))
   }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun `psd exporter and parser round-trip groups masks styles fills locks and editable text`() {
+    val docW = 64
+    val docH = 64
+
+    val rasterBmp = Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+    for (y in 8 until 24) {
+      for (x in 12 until 36) {
+        rasterBmp.setPixel(x, y, android.graphics.Color.argb(255, 220, 64, 48))
+      }
+    }
+    val maskBmp = Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+    maskBmp.eraseColor(android.graphics.Color.BLACK)
+    for (y in 10 until 20) {
+      for (x in 14 until 30) {
+        maskBmp.setPixel(x, y, android.graphics.Color.WHITE)
+      }
+    }
+
+    val solid = com.example.engine.model.LayerNode(
+      id = "l_solid",
+      name = "Latar Warna",
+      kind = com.example.engine.model.LayerKind.SOLID_COLOR,
+      solidColor = android.graphics.Color.rgb(24, 38, 60)
+    )
+    val grad = com.example.engine.model.LayerNode(
+      id = "l_grad",
+      name = "Gradasi Langit",
+      kind = com.example.engine.model.LayerKind.GRADIENT_FILL,
+      gradientColors = intArrayOf(android.graphics.Color.rgb(10, 20, 40), android.graphics.Color.rgb(240, 180, 60)),
+      gradientAngleDeg = 45f
+    )
+    val grp = com.example.engine.model.LayerNode(
+      id = "l_grp",
+      name = "Grup Karakter",
+      kind = com.example.engine.model.LayerKind.GROUP,
+      blendMode = com.example.engine.model.BlendMode.PASS_THROUGH,
+      expanded = true
+    )
+    val sketch = com.example.engine.model.LayerNode(
+      id = "l_sketch",
+      name = "Sketsa Utama",
+      kind = com.example.engine.model.LayerKind.RASTER,
+      parentId = "l_grp",
+      blendMode = com.example.engine.model.BlendMode.MULTIPLY,
+      opacity = 0.72f,
+      fill = 0.85f,
+      clippedToBelow = true,
+      alphaLock = true,
+      locked = true,
+      bitmap = rasterBmp,
+      mask = com.example.engine.model.LayerMask(enabled = true, inverted = true, bitmap = maskBmp)
+    )
+    val ts = com.example.engine.model.TextBoxState(
+      id = "tx_psd_1",
+      text = "HALO PSD",
+      centerNormX = 0.5f,
+      centerNormY = 0.5f,
+      rotationDeg = -22.5f,
+      scaleX = 1.25f,
+      scaleY = 1.25f,
+      fontSizePx = 120f,
+      textColor = android.graphics.Color.WHITE,
+      bgEnabled = true,
+      bgColor = android.graphics.Color.rgb(20, 20, 24)
+    )
+    val styleSpec = com.example.engine.model.LayerStyleSpec(
+      colorOverlayEnabled = true,
+      colorOverlayColor = android.graphics.Color.rgb(255, 200, 40),
+      colorOverlayOpacity = 0.9f,
+      colorOverlayBlend = com.example.engine.model.BlendMode.NORMAL,
+      dropShadowEnabled = true,
+      dropShadowDistancePx = 10f,
+      dropShadowBlurPx = 14f,
+      strokeEnabled = true,
+      strokeWidthPx = 4f,
+      strokeColor = android.graphics.Color.rgb(30, 30, 30)
+    )
+    val textLayer = com.example.engine.model.LayerNode(
+      id = "l_text",
+      name = "Judul Komik",
+      kind = com.example.engine.model.LayerKind.TYPE_LAYER,
+      parentId = "l_grp",
+      textState = ts,
+      style = styleSpec,
+      effectsVisible = false,
+      appliedStyleId = "st_gold",
+      appliedStyleName = "Emas Komik",
+      stylesExpanded = false
+    )
+
+    val doc = com.example.engine.model.KromaDocument(
+      id = "doc_psd_rt",
+      name = "RoundTrip.psd",
+      width = docW,
+      height = docH,
+      layers = listOf(solid, grad, grp, sketch, textLayer)
+    )
+    val merged = com.example.engine.shader.CompositorEngine.composite(doc, emptyMap(), maxDim = docW, showFallbackWireframe = false)
+    val baos = java.io.ByteArrayOutputStream()
+    com.example.engine.export.PsdExporter.writeLayeredPsdV1(doc, merged, baos)
+    val psdBytes = baos.toByteArray()
+    assertTrue("PSD bytes should be non-empty", psdBytes.size > 100)
+
+    val parsed = com.example.engine.parser.PsdParser.parse("RoundTrip.psd", psdBytes).getOrThrow()
+    org.junit.Assert.assertEquals(docW, parsed.width)
+    org.junit.Assert.assertEquals(docH, parsed.height)
+    org.junit.Assert.assertNotNull("Merged PackBits composite should decode", parsed.referenceComposite)
+
+    val pSolid = parsed.layers.first { it.name == "Latar Warna" }
+    org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.SOLID_COLOR, pSolid.kind)
+    org.junit.Assert.assertEquals(android.graphics.Color.rgb(24, 38, 60), pSolid.solidColor)
+
+    val pGrad = parsed.layers.first { it.name == "Gradasi Langit" }
+    org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.GRADIENT_FILL, pGrad.kind)
+    org.junit.Assert.assertEquals(45f, pGrad.gradientAngleDeg, 0.5f)
+    org.junit.Assert.assertEquals(android.graphics.Color.rgb(10, 20, 40), pGrad.gradientColors[0])
+    org.junit.Assert.assertEquals(android.graphics.Color.rgb(240, 180, 60), pGrad.gradientColors[1])
+
+    val pGroup = parsed.layers.first { it.name == "Grup Karakter" }
+    org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.GROUP, pGroup.kind)
+    org.junit.Assert.assertEquals(com.example.engine.model.BlendMode.PASS_THROUGH, pGroup.blendMode)
+    assertTrue(pGroup.expanded)
+
+    val pSketch = parsed.layers.first { it.name == "Sketsa Utama" }
+    org.junit.Assert.assertEquals(pGroup.id, pSketch.parentId)
+    org.junit.Assert.assertEquals(com.example.engine.model.BlendMode.MULTIPLY, pSketch.blendMode)
+    org.junit.Assert.assertEquals(0.72f, pSketch.opacity, 0.02f)
+    org.junit.Assert.assertEquals(0.85f, pSketch.fill, 0.02f)
+    assertTrue(pSketch.clippedToBelow && pSketch.alphaLock && pSketch.locked)
+    org.junit.Assert.assertNotNull(pSketch.bitmap)
+    org.junit.Assert.assertEquals(12, pSketch.offsetX)
+    org.junit.Assert.assertEquals(8, pSketch.offsetY)
+    val pMask = pSketch.mask!!
+    assertTrue(pMask.enabled && pMask.inverted)
+    org.junit.Assert.assertNotNull(pMask.bitmap)
+    org.junit.Assert.assertEquals(255, android.graphics.Color.red(pMask.bitmap!!.getPixel(18, 15)))
+    org.junit.Assert.assertEquals(0, android.graphics.Color.red(pMask.bitmap.getPixel(2, 2)))
+
+    val pText = parsed.layers.first { it.name == "Judul Komik" }
+    org.junit.Assert.assertEquals(pGroup.id, pText.parentId)
+    org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.TYPE_LAYER, pText.kind)
+    val pts = pText.textState!!
+    org.junit.Assert.assertEquals("HALO PSD", pts.text)
+    org.junit.Assert.assertEquals(-22.5f, pts.rotationDeg, 0.01f)
+    org.junit.Assert.assertEquals(1.25f, pts.scaleX, 0.01f)
+    assertTrue(pts.bgEnabled)
+    assertTrue(pText.style.colorOverlayEnabled && pText.style.dropShadowEnabled && pText.style.strokeEnabled)
+    org.junit.Assert.assertEquals(android.graphics.Color.rgb(255, 200, 40), pText.style.colorOverlayColor)
+    org.junit.Assert.assertEquals(false, pText.effectsVisible)
+    org.junit.Assert.assertEquals("st_gold", pText.appliedStyleId)
+    org.junit.Assert.assertEquals("Emas Komik", pText.appliedStyleName)
+    org.junit.Assert.assertEquals(false, pText.stylesExpanded)
+  }
 }

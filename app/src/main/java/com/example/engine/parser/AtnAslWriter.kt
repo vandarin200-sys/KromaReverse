@@ -243,11 +243,60 @@ object AtnAslWriter {
         )
     }
 
-    private fun writeLefxBody(d: DataOutputStream, spec: LayerStyleSpec) {
+    /** Encodes a PSD Additional Layer Info `lfx2` block (Object Effects v0 + Descriptor v16 + Lefx). */
+    fun encodeLfx2Block(spec: LayerStyleSpec, masterFxVisible: Boolean = true): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val out = DataOutputStream(bos)
+        out.writeInt(0)  // Object effects version
+        out.writeInt(16) // Descriptor version
+        writeLefxBody(out, spec, masterFxVisible)
+        return bos.toByteArray()
+    }
+
+    /** Encodes a PSD `SoCo` (Solid Color Fill) ActionDescriptor payload. */
+    fun encodeSolidColorBlock(argb: Int): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val out = DataOutputStream(bos)
+        out.writeInt(16)
+        writeUnicode(out, "")
+        writeId(out, "solidColorLayer")
+        out.writeInt(1)
+        writeRgb(out, "Clr ", argb)
+        return bos.toByteArray()
+    }
+
+    /** Encodes a PSD `GdFl` (Gradient Fill) ActionDescriptor payload. */
+    fun encodeGradientFillBlock(colors: IntArray, angleDeg: Float): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val o = DataOutputStream(bos)
+        val safeCols = if (colors.size >= 2) colors else intArrayOf(0xFF16191E.toInt(), 0xFFD99B26.toInt())
+        o.writeInt(16)
+        writeUnicode(o, "")
+        writeId(o, "gradientLayer")
+        o.writeInt(3)
+        writeId(o, "Angl"); o.writeBytes("UntF"); o.writeBytes("#Ang"); o.writeDouble(angleDeg.toDouble())
+        writeEnum(o, "Type", "GrdT", "Lnr ")
+        writeId(o, "Grad"); o.writeBytes("Objc"); writeUnicode(o, "Custom"); writeId(o, "Grdn")
+        o.writeInt(1)
+        writeId(o, "Clrs"); o.writeBytes("VlLs"); o.writeInt(safeCols.size)
+        safeCols.forEachIndexed { idx, col ->
+            o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "Clrt")
+            o.writeInt(4)
+            writeRgb(o, "Clr ", col)
+            writeEnum(o, "Type", "Clry", "UsrS")
+            writeId(o, "Lctn"); o.writeBytes("long"); o.writeInt((idx * 4096) / (safeCols.size - 1).coerceAtLeast(1))
+            writeId(o, "Mdpn"); o.writeBytes("long"); o.writeInt(50)
+        }
+        return bos.toByteArray()
+    }
+
+    private fun writeLefxBody(d: DataOutputStream, spec: LayerStyleSpec, masterFxVisible: Boolean = true) {
         writeUnicode(d, "LayerFX")
         writeId(d, "Lefx")
 
         val writers = mutableListOf<(DataOutputStream) -> Unit>()
+        writers.add { o -> writePercent(o, "Scl ", 100.0) }
+        writers.add { o -> writeBool(o, "masterFXSwitch", masterFxVisible) }
         writers.add { o ->
             writeId(o, "gagl"); o.writeBytes("doub"); o.writeDouble(spec.globalLightAngleDeg.toDouble())
         }
@@ -375,9 +424,15 @@ object AtnAslWriter {
         out.write(bytes)
     }
 
-    private fun writeId(out: DataOutputStream, fourCC: String) {
-        out.writeInt(0)
-        out.writeBytes(fourCC.padEnd(4, ' ').take(4))
+    private fun writeId(out: DataOutputStream, id: String) {
+        if (id.length <= 4) {
+            out.writeInt(0)
+            out.writeBytes(id.padEnd(4, ' '))
+        } else {
+            val bytes = id.toByteArray(Charsets.ISO_8859_1)
+            out.writeInt(bytes.size)
+            out.write(bytes)
+        }
     }
 
     private fun writeBool(out: DataOutputStream, key: String, v: Boolean) {

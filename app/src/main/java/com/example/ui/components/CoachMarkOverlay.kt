@@ -50,7 +50,7 @@ enum class CoachMarkStep(val prefKey: String, val message: String, val stepLabel
     ),
     PINCH_ZOOM(
         prefKey = "tip_pinch_zoom_seen",
-        message = "Cubit 2 jari untuk zoom & geser; ketuk 2 jari untuk Undo.",
+        message = "Cubit 2 jari untuk zoom, geser & putar kanvas 360°.",
         stepLabel = "2/3"
     ),
     BRUSH_BAR(

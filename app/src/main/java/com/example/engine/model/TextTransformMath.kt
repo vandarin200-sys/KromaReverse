@@ -25,10 +25,14 @@ data class CanvasViewportTransform(
     val viewportWidthPx: Float = 0f,
     val viewportHeightPx: Float = 0f,
     val docPixelWidth: Int = 1,
-    val docPixelHeight: Int = 1
+    val docPixelHeight: Int = 1,
+    val rotationDeg: Float = 0f
 ) {
     val isValid: Boolean
         get() = docWidthPx > 1f && docHeightPx > 1f && docPixelWidth > 0 && docPixelHeight > 0
+
+    fun docCenterScreen(): Pair<Float, Float> =
+        (docLeft + docWidthPx * 0.5f) to (docTop + docHeightPx * 0.5f)
 
     fun normToScreen(normX: Float, normY: Float): Pair<Float, Float> =
         (docLeft + normX * docWidthPx) to (docTop + normY * docHeightPx)

@@ -71,6 +71,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -104,6 +105,7 @@ import com.example.engine.export.ExportFormat
 import com.example.engine.model.BlendMode
 import com.example.engine.model.CanvasBackdropMode
 import com.example.engine.model.CanvasTool
+import com.example.engine.model.LayerEffectChild
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerNode
 import com.example.engine.model.LayerStyleSpec
@@ -174,6 +176,11 @@ fun LayersAtelierPanel(
     onSelectAll: () -> Unit = {},
     onDeselect: () -> Unit = {},
     onInvertSelection: () -> Unit = {},
+    onToggleStylesExpanded: (String) -> Unit = {},
+    onToggleEffectsVisible: (String) -> Unit = {},
+    onToggleLayerEffect: (String, String) -> Unit = { _, _ -> },
+    onClearLayerStyle: (String) -> Unit = {},
+    onOpenStylesForLayer: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -462,22 +469,35 @@ fun LayersAtelierPanel(
                             depth++
                             pId = layerMap[pId]?.parentId
                         }
-                        AtelierLayerRow(
-                            number = layerNumber,
-                            layer = layer,
-                            depth = depth,
-                            selected = isSelected,
-                            multiSelectMode = multiSelectMode,
-                            multiSelected = isMultiSelected,
-                            onSelect = {
-                                onSelectSelectionLayer(false)
-                                if (multiSelectMode) onToggleMultiSelect(layer.id) else onSelectLayer(layer.id)
-                            },
-                            onToggleMultiSelect = { onToggleMultiSelect(layer.id) },
-                            onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
-                            onToggleVisibility = { onToggleVisibility(layer.id) },
-                            onDragStep = { delta -> onMoveOrder(layer.id, delta) }
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AtelierLayerRow(
+                                number = layerNumber,
+                                layer = layer,
+                                depth = depth,
+                                selected = isSelected,
+                                multiSelectMode = multiSelectMode,
+                                multiSelected = isMultiSelected,
+                                onSelect = {
+                                    onSelectSelectionLayer(false)
+                                    if (multiSelectMode) onToggleMultiSelect(layer.id) else onSelectLayer(layer.id)
+                                },
+                                onToggleMultiSelect = { onToggleMultiSelect(layer.id) },
+                                onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
+                                onToggleVisibility = { onToggleVisibility(layer.id) },
+                                onToggleStylesExpanded = { onToggleStylesExpanded(layer.id) },
+                                onDragStep = { delta -> onMoveOrder(layer.id, delta) }
+                            )
+                            if (layer.style.hasAnyActive() && layer.stylesExpanded) {
+                                LayerStyleChildrenBlock(
+                                    layer = layer,
+                                    depth = depth,
+                                    onOpenStyles = { onOpenStylesForLayer(layer.id) },
+                                    onToggleAllEffects = { onToggleEffectsVisible(layer.id) },
+                                    onToggleSingleEffect = { key -> onToggleLayerEffect(layer.id, key) },
+                                    onClearStyle = { onClearLayerStyle(layer.id) }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1062,6 +1082,7 @@ private fun AtelierLayerRow(
     onToggleMultiSelect: () -> Unit,
     onToggleGroupExpanded: () -> Unit,
     onToggleVisibility: () -> Unit,
+    onToggleStylesExpanded: () -> Unit = {},
     onDragStep: (Int) -> Unit
 ) {
     var dragAccum by remember(layer.id) { mutableFloatStateOf(0f) }
@@ -1223,6 +1244,31 @@ private fun AtelierLayerRow(
                 if (layer.alphaLock) {
                     Text("α", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = AccentCoral)
                 }
+                if (layer.style.hasAnyActive()) {
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (layer.effectsVisible) AccentIvory.copy(alpha = 0.2f) else StudioBackdrop)
+                            .border(0.75.dp, if (layer.effectsVisible) AccentIvory else StudioDivider, RoundedCornerShape(4.dp))
+                            .clickable(onClick = onToggleStylesExpanded)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("layer_fx_badge_${layer.id}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "fx",
+                            style = NumericReadoutStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = if (layer.effectsVisible) AccentIvory else InkMuted
+                        )
+                        Icon(
+                            imageVector = if (layer.stylesExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                            contentDescription = "Tampilkan/sembunyikan efek",
+                            tint = if (layer.effectsVisible) AccentIvory else InkMuted,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = "${(layer.opacity * 100).roundToInt()}%",
@@ -1286,6 +1332,142 @@ private fun AtelierLayerRow(
                 tint = InkMuted,
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun LayerStyleChildrenBlock(
+    layer: LayerNode,
+    depth: Int,
+    onOpenStyles: () -> Unit,
+    onToggleAllEffects: () -> Unit,
+    onToggleSingleEffect: (String) -> Unit,
+    onClearStyle: () -> Unit
+) {
+    val effects = remember(layer.style) { layer.style.activeEffectItems() }
+    val indent = (depth * 14 + 16).dp
+    val styleTitle = layer.appliedStyleName?.takeIf { it.isNotBlank() } ?: "Efek Layer"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent, end = 4.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(StudioCard.copy(alpha = 0.72f))
+            .border(0.75.dp, if (layer.effectsVisible) AccentIvory.copy(alpha = 0.35f) else StudioDivider, RoundedCornerShape(6.dp))
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        // Parent "fx <Style Name>" child row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenStyles)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .testTag("layer_fx_header_${layer.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .clickable(onClick = onToggleAllEffects),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (layer.effectsVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    contentDescription = "Tampilkan semua style",
+                    tint = if (layer.effectsVisible) AccentIvory else InkMuted.copy(alpha = 0.45f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (layer.effectsVisible) AccentIvory.copy(alpha = 0.22f) else StudioBackdrop)
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "fx",
+                    style = NumericReadoutStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                    color = if (layer.effectsVisible) AccentIvory else InkMuted
+                )
+            }
+            Text(
+                text = styleTitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                color = if (layer.effectsVisible) InkPrimary else InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .clickable(onClick = onClearStyle),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Hapus style",
+                    tint = InkMuted,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        // Individual active effect sub-rows
+        effects.forEach { fx: LayerEffectChild ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenStyles)
+                    .padding(start = 18.dp, end = 6.dp, top = 1.dp, bottom = 1.dp)
+                    .testTag("layer_fx_item_${layer.id}_${fx.key}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(20.dp)
+                        .clickable { onToggleSingleEffect(fx.key) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (layer.effectsVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Toggle ${fx.label}",
+                        tint = if (layer.effectsVisible) InkSecondary else InkMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                if (fx.colorArgb != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(fx.colorArgb))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                    )
+                }
+                Text(
+                    text = fx.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = if (layer.effectsVisible) InkSecondary else InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = fx.detail,
+                    style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
+                    color = InkMuted,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

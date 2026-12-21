@@ -92,9 +92,26 @@ object CompositorEngine {
 
                 LayerKind.RASTER, LayerKind.SMART_OBJECT, LayerKind.TYPE_LAYER, LayerKind.GROUP -> {
                     val textState = layer.textState
+                    val needsStyle = layer.effectsVisible && layer.style.hasAnyActive()
+                    val isStyledTextWithBg = layer.kind == LayerKind.TYPE_LAYER && textState != null &&
+                        textState.visible && textState.text.isNotEmpty() && textState.bgEnabled && needsStyle
+                    if (isStyledTextWithBg && textState != null) {
+                        // Draw text background box unstyled FIRST so layer styles hit only the exact text glyphs
+                        val bgBmp = TextRenderer.renderLayerBitmap(
+                            w, h, textState,
+                            includeBackground = true,
+                            includeGlyphs = false
+                        )
+                        blendBitmap(accum, w, h, bgBmp, 0, 0, effAlpha, layer.blendMode, layer.mask, layer.clippedToBelow)
+                        bgBmp.recycle()
+                    }
                     val dynamicTextBmp = if (layer.kind == LayerKind.TYPE_LAYER && textState != null) {
                         if (!textState.visible || textState.text.isEmpty()) null
-                        else TextRenderer.renderLayerBitmap(w, h, textState)
+                        else TextRenderer.renderLayerBitmap(
+                            w, h, textState,
+                            includeBackground = !isStyledTextWithBg,
+                            includeGlyphs = true
+                        )
                     } else null
                     val src = dynamicTextBmp ?: layer.bitmap
                     if (src != null && !src.isRecycled) {
@@ -105,7 +122,6 @@ object CompositorEngine {
                             abs(layer.rotationDeg) > 0.25f
 
                         // Materialize positioned/scaled layer into document-sized canvas for silhouette-accurate FX
-                        val needsStyle = layer.style.hasAnyActive()
                         val workingBmp: Bitmap
                         val ownsWorking: Boolean
                         if (hasTransform || needsStyle) {
@@ -143,13 +159,13 @@ object CompositorEngine {
                         val effMode = if (layer.blendMode == BlendMode.NORMAL && layer.style.generalBlendMode != BlendMode.NORMAL) {
                             layer.style.generalBlendMode
                         } else layer.blendMode
-                        val effStyleAlpha = (effAlpha * layer.style.advancedBlendOpacity).coerceIn(0f, 1f)
+                        val effStyleAlpha = (effAlpha * (if (layer.effectsVisible) layer.style.advancedBlendOpacity else 1f)).coerceIn(0f, 1f)
                         blendBitmap(
                             accum, w, h, mainToBlend,
                             if (hasTransform || needsStyle) 0 else ox,
                             if (hasTransform || needsStyle) 0 else oy,
                             effStyleAlpha, effMode, layer.mask, layer.clippedToBelow,
-                            blendIfStyle = if (layer.style.hasBlendIfActive()) layer.style else null
+                            blendIfStyle = if (layer.effectsVisible && layer.style.hasBlendIfActive()) layer.style else null
                         )
                         styledMain?.recycle()
                         if (ownsWorking) workingBmp.recycle()
@@ -193,7 +209,7 @@ object CompositorEngine {
         return mutable
     }
 
-    private fun renderGradientLayer(w: Int, h: Int, colors: IntArray, angleDeg: Float): Bitmap {
+    internal fun renderGradientLayer(w: Int, h: Int, colors: IntArray, angleDeg: Float): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rad = angleDeg * PI / 180.0

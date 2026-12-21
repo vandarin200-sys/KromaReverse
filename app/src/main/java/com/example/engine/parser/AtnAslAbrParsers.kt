@@ -741,12 +741,12 @@ object AslParser {
 
         var colorOverlayEnabled = false
         var colorOverlayColor = 0xFFD99B26.toInt()
-        var colorOverlayOpacity = 0.25f
-        var colorOverlayBlend = BlendMode.COLOR
+        var colorOverlayOpacity = 1.0f
+        var colorOverlayBlend = BlendMode.NORMAL
         (entries["SoFi"] as? DescriptorValue.ObjVal)?.let { so ->
             colorOverlayEnabled = (so.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true
             colorOverlayColor = parseColor(so.entries["Clr "] as? DescriptorValue.ObjVal, colorOverlayColor)
-            colorOverlayOpacity = ((so.entries.num("Opct") ?: 25.0) / 100.0).toFloat().coerceIn(0f, 1f)
+            colorOverlayOpacity = ((so.entries.num("Opct") ?: 100.0) / 100.0).toFloat().coerceIn(0f, 1f)
             colorOverlayBlend = adobeBlendModeFromEnum((so.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Nrml")
         }
 
@@ -767,6 +767,10 @@ object AslParser {
                 parseColor(obj?.entries?.get("Clr ") as? DescriptorValue.ObjVal, -1).takeIf { it != -1 }
             }
             if (extracted.size >= 2) gradColors = extracted.toIntArray()
+        }
+        val gradStops = gradColors.mapIndexed { idx, col ->
+            val pos = if (gradColors.size <= 1) 0f else idx.toFloat() / (gradColors.size - 1).toFloat()
+            com.example.engine.model.GradientColorStop(pos, col)
         }
 
         var satinEnabled = false
@@ -849,6 +853,7 @@ object AslParser {
             colorOverlayBlend = colorOverlayBlend,
             gradientOverlayEnabled = gradEnabled,
             gradientOverlayColors = gradColors,
+            gradientOverlayColorStops = gradStops,
             gradientOverlayOpacity = gradOpacity,
             gradientOverlayAngleDeg = gradAngle,
             gradientOverlayBlend = gradBlend,

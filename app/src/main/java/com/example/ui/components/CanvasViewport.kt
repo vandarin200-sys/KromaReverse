@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -181,6 +183,9 @@ fun CanvasViewport(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var canvasRotationDeg by remember { mutableFloatStateOf(0f) }
+    var isRotatingGesture by remember { mutableStateOf(false) }
+    var rotationSnapped by remember { mutableStateOf(false) }
     var lassoNormPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var dragRectStartNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var dragRectEndNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
@@ -246,7 +251,14 @@ fun CanvasViewport(
         return Offset(raw.x.coerceIn(-limitX, limitX), raw.y.coerceIn(-limitY, limitY))
     }
 
-    fun emitViewportTransform(vp: IntSize = viewportSize, z: Float = zoom, pan: Offset = panOffset, w: Int = docW, h: Int = docH) {
+    fun emitViewportTransform(
+        vp: IntSize = viewportSize,
+        z: Float = zoom,
+        pan: Offset = panOffset,
+        w: Int = docW,
+        h: Int = docH,
+        rotDeg: Float = canvasRotationDeg
+    ) {
         if (vp.width <= 0 || vp.height <= 0) return
         val fit = computeFitScale(vp, w, h)
         val rect = computeDocRect(vp, w, h, z, pan)
@@ -263,23 +275,30 @@ fun CanvasViewport(
                 viewportWidthPx = vp.width.toFloat(),
                 viewportHeightPx = vp.height.toFloat(),
                 docPixelWidth = w,
-                docPixelHeight = h
+                docPixelHeight = h,
+                rotationDeg = rotDeg
             )
         )
     }
 
-    fun applyZoomAndPan(nextZoomRaw: Float, nextPanRaw: Offset) {
+    fun applyZoomAndPan(
+        nextZoomRaw: Float,
+        nextPanRaw: Offset,
+        nextRotationDeg: Float = canvasRotationDeg
+    ) {
         val nextZoom = nextZoomRaw.coerceIn(0.15f, 32f)
         val nextPan = clampPan(nextPanRaw, nextZoom)
+        val nextRot = SelectionEngine.normalizeAngleDeg(nextRotationDeg)
         zoom = nextZoom
         panOffset = nextPan
+        canvasRotationDeg = nextRot
         latestOnZoomChange(nextZoom)
         latestOnTransformChange(nextZoom, nextPan)
-        emitViewportTransform(viewportSize, nextZoom, nextPan, docW, docH)
+        emitViewportTransform(viewportSize, nextZoom, nextPan, docW, docH, nextRot)
     }
 
-    LaunchedEffect(viewportSize, docW, docH, zoom, panOffset) {
-        emitViewportTransform(viewportSize, zoom, panOffset, docW, docH)
+    LaunchedEffect(viewportSize, docW, docH, zoom, panOffset, canvasRotationDeg) {
+        emitViewportTransform(viewportSize, zoom, panOffset, docW, docH, canvasRotationDeg)
     }
 
     // Handle external zoom commands (Fit Screen, Fit Width, Fit Height, 100%, Custom %, Reset, Center)
@@ -291,18 +310,18 @@ fun CanvasViewport(
         val availH = (viewportSize.height - pad * 2f).coerceAtLeast(1f)
         val fit = computeFitScale(viewportSize, docW, docH).coerceAtLeast(1e-4f)
         when (cmd.action) {
-            ZoomAction.FIT_SCREEN, ZoomAction.RESET -> applyZoomAndPan(1f, Offset.Zero)
+            ZoomAction.FIT_SCREEN, ZoomAction.RESET -> applyZoomAndPan(1f, Offset.Zero, 0f)
             ZoomAction.FIT_WIDTH -> {
                 val z = (availW / (docW * fit)).coerceIn(0.15f, 32f)
                 val drawH = docH * fit * z
                 val topAlignY = if (drawH > availH) (drawH - availH) * 0.5f else 0f
-                applyZoomAndPan(z, Offset(0f, topAlignY))
+                applyZoomAndPan(z, Offset(0f, topAlignY), 0f)
             }
             ZoomAction.FIT_HEIGHT -> {
                 val z = (availH / (docH * fit)).coerceIn(0.15f, 32f)
-                applyZoomAndPan(z, Offset.Zero)
+                applyZoomAndPan(z, Offset.Zero, 0f)
             }
-            ZoomAction.ACTUAL_100 -> applyZoomAndPan((1f / fit).coerceIn(0.15f, 32f), Offset.Zero)
+            ZoomAction.ACTUAL_100 -> applyZoomAndPan((1f / fit).coerceIn(0.15f, 32f), Offset.Zero, 0f)
             ZoomAction.ZOOM_IN -> applyZoomAndPan(zoom * 1.25f, panOffset * 1.25f)
             ZoomAction.ZOOM_OUT -> applyZoomAndPan(zoom / 1.25f, panOffset / 1.25f)
             ZoomAction.CENTER -> applyZoomAndPan(zoom, Offset.Zero)
@@ -319,8 +338,10 @@ fun CanvasViewport(
         val rh = docHeightOverride ?: bmp?.height ?: 960
         val rect = computeDocRect(viewportSize, rw, rh)
         if (rect.width <= 1f || rect.height <= 1f) return null
-        var nx = (pos.x - rect.left) / rect.width
-        var ny = (pos.y - rect.top) / rect.height
+        // Inverse-rotate pointer position around docRect center so drawing, selection & loupe stay exact at any angle
+        val (ux, uy) = SelectionEngine.rotatePoint(pos.x, pos.y, rect.center.x, rect.center.y, -canvasRotationDeg)
+        var nx = (ux - rect.left) / rect.width
+        var ny = (uy - rect.top) / rect.height
         val app = latestAppearance
         if (snap && app.snapToGrid && app.gridSizePx >= 8) {
             val stepX = app.gridSizePx / rw.toFloat().coerceAtLeast(1f)
@@ -366,12 +387,16 @@ fun CanvasViewport(
             .pointerInput(docW, docH) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture
                     val downTime = System.currentTimeMillis()
                     var maxPointers = 1
                     var totalMoved = 0f
                     var lastPos = down.position
                     var strokeStarted = false
                     var strokeCancelledForMultitouch = false
+                    var unSnappedRotAccum = canvasRotationDeg
+                    var rotDeadzoneAccum = 0f
+                    var rotationEngaged = false
 
                     val toolAtDown = latestActiveTool
                     val compareAtDown = latestCompareEnabled
@@ -426,23 +451,53 @@ fun CanvasViewport(
                             dragRectEndNorm = null
                             val z = event.calculateZoom()
                             val p = event.calculatePan()
+                            val r = event.calculateRotation()
                             val centroid = event.calculateCentroid()
-                            if (abs(z - 1f) > 0.003f || p.getDistance() > 0.35f) {
+
+                            if (!rotationEngaged && abs(r) > 0.01f) {
+                                rotDeadzoneAccum += r
+                                // Small 2.2° threshold keeps pure straight pinches steady while making twists effortless
+                                if (abs(rotDeadzoneAccum) >= 2.2f || abs(canvasRotationDeg) > 0.5f) {
+                                    rotationEngaged = true
+                                    isRotatingGesture = true
+                                }
+                            }
+                            val effectiveRotDelta = when {
+                                rotationEngaged -> r
+                                else -> 0f
+                            }
+
+                            if (abs(z - 1f) > 0.002f || p.getDistance() > 0.35f || abs(effectiveRotDelta) > 0.02f) {
                                 val nextZoom = (zoom * z).coerceIn(0.15f, 32f)
+                                unSnappedRotAccum = SelectionEngine.normalizeAngleDeg(unSnappedRotAccum + effectiveRotDelta)
+                                val (snappedRot, didSnap) = if (rotationEngaged) {
+                                    SelectionEngine.snapCanvasRotation(unSnappedRotAccum, thresholdDeg = 3.0f)
+                                } else {
+                                    canvasRotationDeg to false
+                                }
+                                if (didSnap && !rotationSnapped) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                rotationSnapped = didSnap
+                                val appliedRotDelta = if (rotationEngaged) {
+                                    SelectionEngine.normalizeAngleDeg(snappedRot - canvasRotationDeg)
+                                } else 0f
+
                                 val cRelX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
                                 val cRelY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
-                                val (nx, ny) = SelectionEngine.computeAnchoredZoomPan(
+                                val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
                                     currentPanX = panOffset.x,
                                     currentPanY = panOffset.y,
                                     currentZoom = zoom,
                                     nextZoom = nextZoom,
+                                    rotationDeltaDeg = appliedRotDelta,
                                     centroidOffsetFromCenterX = cRelX,
                                     centroidOffsetFromCenterY = cRelY,
                                     panDeltaX = p.x,
                                     panDeltaY = p.y
                                 )
-                                applyZoomAndPan(nextZoom, Offset(nx, ny))
-                                totalMoved += p.getDistance() + abs(z - 1f) * 60f
+                                applyZoomAndPan(nextZoom, Offset(nx, ny), snappedRot)
+                                totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(effectiveRotDelta) * 4f
                                 event.changes.forEach { it.consume() }
                             }
                         } else if (activeCount == 1 && !strokeCancelledForMultitouch) {
@@ -525,7 +580,7 @@ fun CanvasViewport(
                                         }
                                     }
                                     CanvasTool.TEXT -> {
-                                        if (totalMoved > 16f && zoom > 1.01f) {
+                                        if (!ch.isConsumed && totalMoved > 16f && zoom > 1.01f) {
                                             applyZoomAndPan(zoom, panOffset + delta)
                                             ch.consume()
                                         }
@@ -544,6 +599,8 @@ fun CanvasViewport(
                     if (strokeStarted && !strokeCancelledForMultitouch) latestOnStrokeEnd()
                     liveStrokeNorms = emptyList()
                     activeCursorScreen = null
+                    isRotatingGesture = false
+                    rotationSnapped = false
 
                     // Commit selection / shape / crop drag
                     if (maxPointers == 1 && totalMoved > 10f) {
@@ -586,8 +643,8 @@ fun CanvasViewport(
                                     latestOnTapText((norm?.first ?: 0.5f).coerceIn(0.06f, 0.94f), (norm?.second ?: 0.42f).coerceIn(0.06f, 0.94f))
                                 } else if (isDoubleTap && (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND || toolAtDown == CanvasTool.ZOOM)) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (zoom > 1.2f) {
-                                        applyZoomAndPan(1f, Offset.Zero)
+                                    if (zoom > 1.2f || abs(canvasRotationDeg) > 0.5f) {
+                                        applyZoomAndPan(1f, Offset.Zero, 0f)
                                     } else {
                                         val nextZ = if (docH.toFloat() / docW.coerceAtLeast(1) >= 2.2f) {
                                             val pad = with(density) { 18.dp.toPx() }
@@ -648,6 +705,11 @@ fun CanvasViewport(
                 addRoundRect(RoundRect(rect = docRect, cornerRadius = CornerRadius(frameRadius, frameRadius)))
             }
 
+            withTransform({
+                if (abs(canvasRotationDeg) > 0.02f) {
+                    rotate(degrees = canvasRotationDeg, pivot = docRect.center)
+                }
+            }) {
             if (appearance.showShadow) {
                 drawRoundRect(
                     color = Color.Black.copy(alpha = 0.45f),
@@ -699,10 +761,15 @@ fun CanvasViewport(
                 if (canUseHighResTile && highResTileSource != null) {
                     // Viewport-cropped tile draw straight from the full-res source bitmap so
                     // tall comic/webtoon strips stay razor-sharp at 300%-800% zoom without extra RAM.
-                    val visLeft = max(docRect.left, 0f)
-                    val visTop = max(docRect.top, 0f)
-                    val visRight = minOf(docRect.right, size.width)
-                    val visBottom = minOf(docRect.bottom, size.height)
+                    // Inverse-rotate all 4 viewport corners so rotated tall strips never clip at edges
+                    val (c1x, c1y) = SelectionEngine.rotatePoint(0f, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                    val (c2x, c2y) = SelectionEngine.rotatePoint(size.width, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                    val (c3x, c3y) = SelectionEngine.rotatePoint(size.width, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                    val (c4x, c4y) = SelectionEngine.rotatePoint(0f, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                    val visLeft = max(docRect.left, minOf(c1x, c2x, c3x, c4x))
+                    val visTop = max(docRect.top, minOf(c1y, c2y, c3y, c4y))
+                    val visRight = minOf(docRect.right, maxOf(c1x, c2x, c3x, c4x))
+                    val visBottom = minOf(docRect.bottom, maxOf(c1y, c2y, c3y, c4y))
                     if (visRight > visLeft && visBottom > visTop) {
                         val srcW = highResTileSource.width.toFloat()
                         val srcH = highResTileSource.height.toFloat()
@@ -857,13 +924,14 @@ fun CanvasViewport(
             // Active Brush / Eraser / Smudge ring
             activeCursorScreen?.let { cursor ->
                 if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) {
+                    val (ux, uy) = SelectionEngine.rotatePoint(cursor.x, cursor.y, docRect.center.x, docRect.center.y, -canvasRotationDeg)
                     val r = ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
-                    drawCircle(color = Color.Black.copy(alpha = 0.5f), radius = r, center = cursor, style = Stroke(width = 2.4.dp.toPx()))
-                    drawCircle(color = if (activeTool == CanvasTool.ERASER) AccentCoral else AccentIvory, radius = r, center = cursor, style = Stroke(width = 1.2.dp.toPx()))
+                    drawCircle(color = Color.Black.copy(alpha = 0.5f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
+                    drawCircle(color = if (activeTool == CanvasTool.ERASER) AccentCoral else AccentIvory, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.2.dp.toPx()))
                 }
             }
 
-            // Split wipe divider
+            // Split wipe divider (inside rotated canvas coordinate frame)
             if (compareSplitEnabled && beforeBitmap != null) {
                 val splitX = size.width * compareSplitFraction
                 drawLine(AccentIvory, Offset(splitX, docRect.top), Offset(splitX, docRect.bottom), strokeWidth = 2.dp.toPx())
@@ -964,6 +1032,7 @@ fun CanvasViewport(
                     else -> drawRect(AccentIvory, Offset(x0, y0), Size(w, h), style = Stroke(1.6.dp.toPx(), pathEffect = antsEffect))
                 }
             }
+            } // end withTransform (canvas rotation)
 
             // Rulers (top horizontal & left vertical pixel ticks)
             if (appearance.showRuler) {
@@ -1121,25 +1190,62 @@ fun CanvasViewport(
             }
         }
 
-        // Top-right real-time Zoom % readout pill (high-contrast dark frosted pill below floating header)
-        Box(
+        // Top-right real-time Rotation Reset + Zoom % pills (high-contrast dark frosted pills below floating header)
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = topOverlayInset + if (appearance.showRuler) 22.dp else 4.dp)
-                .clip(RoundedCornerShape(50))
-                .background(StudioBackdrop.copy(alpha = 0.84f))
-                .border(1.dp, InkPrimary.copy(alpha = 0.28f), RoundedCornerShape(50))
-                .clickable(onClick = onOpenCanvasSettings)
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-                .testTag("canvas_zoom_pill")
+                .padding(end = 10.dp, top = topOverlayInset + if (appearance.showRuler) 22.dp else 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Zoom ${(zoom * 100).roundToInt()}%",
-                style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                color = if (zoom >= 16f) AccentCoral else InkPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
+            AnimatedVisibility(
+                visible = abs(canvasRotationDeg) >= 0.4f || isRotatingGesture,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(StudioBackdrop.copy(alpha = 0.88f))
+                        .border(
+                            width = 1.dp,
+                            color = if (rotationSnapped) AccentCoral else InkPrimary.copy(alpha = 0.30f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            applyZoomAndPan(zoom, panOffset, 0f)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("canvas_rotation_reset_pill")
+                ) {
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f° ×", canvasRotationDeg),
+                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                        color = if (rotationSnapped) AccentCoral else AccentIvory,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(StudioBackdrop.copy(alpha = 0.84f))
+                    .border(1.dp, InkPrimary.copy(alpha = 0.28f), RoundedCornerShape(50))
+                    .clickable(onClick = onOpenCanvasSettings)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("canvas_zoom_pill")
+            ) {
+                Text(
+                    text = "Zoom ${(zoom * 100).roundToInt()}%",
+                    style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                    color = if (zoom >= 16f) AccentCoral else InkPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
 
         // Floating Precision Loupe

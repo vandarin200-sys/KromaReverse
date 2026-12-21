@@ -186,7 +186,9 @@ object TextRenderer {
         centerX: Float,
         centerY: Float,
         refWidthPx: Float,
-        fallbackPlaceholder: String = "Teks"
+        fallbackPlaceholder: String = "Teks",
+        includeBackground: Boolean = true,
+        includeGlyphs: Boolean = true
     ): MeasuredBox {
         val measured = measure(state, refWidthPx, fallbackPlaceholder)
         if (!state.visible || state.opacity <= 0.004f) return measured
@@ -212,7 +214,7 @@ object TextRenderer {
             canvas.saveLayerAlpha(layerRect, (state.opacity.coerceIn(0f, 1f) * 255f).roundToInt())
         }
 
-        if (state.bgEnabled) {
+        if (includeBackground && state.bgEnabled) {
             val corner = (state.bgCornerRadiusPx * scale).coerceAtLeast(0f)
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
@@ -235,6 +237,7 @@ object TextRenderer {
             }
         }
 
+        if (includeGlyphs) {
         val strokeW = (state.strokeWidthPx * scale).coerceAtLeast(0f)
         if (state.orientation == TextOrientation.HORIZONTAL && measured.paragraphLayouts.isNotEmpty()) {
             val drawLeft = -measured.contentWidthPx * 0.5f
@@ -335,6 +338,7 @@ object TextRenderer {
                 }
             }
         }
+        } // end includeGlyphs
 
         if (needsLayerAlpha) {
             canvas.restore()
@@ -343,13 +347,28 @@ object TextRenderer {
         return measured
     }
 
-    fun renderLayerBitmap(docWidth: Int, docHeight: Int, state: TextBoxState): Bitmap {
+    fun renderLayerBitmap(
+        docWidth: Int,
+        docHeight: Int,
+        state: TextBoxState,
+        includeBackground: Boolean = true,
+        includeGlyphs: Boolean = true
+    ): Bitmap {
         val out = Bitmap.createBitmap(docWidth.coerceAtLeast(1), docHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         if (!state.visible || state.text.isEmpty()) return out
         val canvas = Canvas(out)
         val cx = state.centerNormX * docWidth
         val cy = state.centerNormY * docHeight
-        drawTextBox(canvas, state, cx, cy, docWidth.toFloat(), fallbackPlaceholder = "")
+        drawTextBox(
+            canvas,
+            state,
+            cx,
+            cy,
+            docWidth.toFloat(),
+            fallbackPlaceholder = "",
+            includeBackground = includeBackground,
+            includeGlyphs = includeGlyphs
+        )
         return out
     }
 

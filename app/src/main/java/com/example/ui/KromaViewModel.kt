@@ -185,6 +185,16 @@ data class KromaUiState(
     val placementState: PlacementState? = null,
     // Interactive live "Teks" tool overlay & bottom panel (ibisPaint single-tap flow)
     val activeTextEditor: TextBoxState? = null,
+    // Post-commit interactive rotate/resize/move state for the currently selected TYPE_LAYER
+    val activeTextTransform: TextBoxState? = null,
+    val transformingTextLayerId: String? = null,
+    // Remembered active font applied automatically when creating new text layers
+    val lastUsedFontOption: com.example.engine.model.TextFontOption = com.example.engine.model.TextFontOption.SANS_BOLD,
+    val lastUsedCustomFontId: String? = null,
+    val lastUsedCustomFontName: String? = null,
+    val lastUsedFontWeight: Int = 700,
+    val lastUsedBold: Boolean = false,
+    val lastUsedItalic: Boolean = false,
     val customFonts: List<CustomFontRecord> = emptyList(),
     // Live Google Fonts catalog search & download state
     val googleFontResults: List<GoogleFontResult> = emptyList(),
@@ -244,6 +254,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var smudgeSampleColor: Int = Color.TRANSPARENT
     private var isCommittingText = false
     private var textEditInitialDoc: KromaDocument? = null
+    private var isCommittingTextTransform = false
+    private var textTransformInitialDoc: KromaDocument? = null
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -380,18 +392,63 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     ActionStyleLibraryRepository.loadBrushes(ctx)
                 )
             }
+            val prefs = ctx.getSharedPreferences(TEXT_PREFS_NAME, Context.MODE_PRIVATE)
+            val savedOptionName = prefs.getString(PREF_FONT_OPTION, com.example.engine.model.TextFontOption.SANS_BOLD.name)
+            val savedOption = runCatching {
+                com.example.engine.model.TextFontOption.valueOf(savedOptionName ?: com.example.engine.model.TextFontOption.SANS_BOLD.name)
+            }.getOrDefault(com.example.engine.model.TextFontOption.SANS_BOLD)
+            val savedCustomIdRaw = prefs.getString(PREF_CUSTOM_FONT_ID, null)?.takeIf { it.isNotBlank() }
+            val matchedCustom = savedCustomIdRaw?.let { id -> fonts.firstOrNull { it.id == id } }
+            val savedWeight = prefs.getInt(PREF_FONT_WEIGHT, 700).coerceIn(100, 900)
+            val savedBold = prefs.getBoolean(PREF_FONT_BOLD, false)
+            val savedItalic = prefs.getBoolean(PREF_FONT_ITALIC, false)
             _uiState.update {
                 it.copy(
                     recentProjects = projects,
                     customFonts = fonts,
+                    lastUsedFontOption = savedOption,
+                    lastUsedCustomFontId = matchedCustom?.id,
+                    lastUsedCustomFontName = matchedCustom?.name,
+                    lastUsedFontWeight = savedWeight,
+                    lastUsedBold = savedBold,
+                    lastUsedItalic = savedItalic,
                     actionSets = if (!savedActions.isNullOrEmpty()) savedActions else it.actionSets,
                     activeActionSetId = savedActions?.firstOrNull()?.id ?: it.activeActionSetId,
                     importedStyles = savedStyles,
                     stylePatterns = savedPatterns,
-                    brushes = if (!savedBrushes.isNullOrEmpty()) savedBrushes else it.brushes
+                    brushes = if (!savedBrushes.isNullOrEmpty()) {
+                        val existingIds = savedBrushes.map { it.id }.toSet()
+                        val defaultById = StudioPresets.builtInBrushes().associateBy { it.id }
+                        val upgradedExisting = savedBrushes.map { b ->
+                            if (b.category == "Kustom" && defaultById.containsKey(b.id)) {
+                                b.copy(category = defaultById.getValue(b.id).category)
+                            } else b
+                        }
+                        val missingBuiltIns = StudioPresets.builtInBrushes().filter { it.id !in existingIds }
+                        upgradedExisting + missingBuiltIns
+                    } else it.brushes
                 )
             }
         }
+    }
+
+    private fun persistLastUsedFont(
+        fontOption: com.example.engine.model.TextFontOption,
+        customFontId: String?,
+        customFontName: String?,
+        fontWeight: Int,
+        bold: Boolean,
+        italic: Boolean
+    ) {
+        val prefs = getApplication<Application>().getSharedPreferences(TEXT_PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(PREF_FONT_OPTION, fontOption.name)
+            .putString(PREF_CUSTOM_FONT_ID, customFontId.orEmpty())
+            .putString(PREF_CUSTOM_FONT_NAME, customFontName.orEmpty())
+            .putInt(PREF_FONT_WEIGHT, fontWeight)
+            .putBoolean(PREF_FONT_BOLD, bold)
+            .putBoolean(PREF_FONT_ITALIC, italic)
+            .apply()
     }
 
     private data class Tuple6<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
@@ -703,7 +760,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isRendering = true) }
             val lutMap = _uiState.value.luts.associateBy { it.id }
             val wireframe = _uiState.value.showFallbackWireframe
-            val excludedIds = excludedOverride ?: setOfNotNull(_uiState.value.activeTextEditor?.editingLayerId)
+            val curState = _uiState.value
+            val excludedIds = excludedOverride ?: setOfNotNull(
+                curState.activeTextEditor?.editingLayerId,
+                curState.transformingTextLayerId
+            )
             val result = withContext(Dispatchers.Default) {
                 val t0 = System.nanoTime()
                 val bmp = CompositorEngine.composite(
@@ -894,6 +955,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         drawerExpanded = false,
                         activeInspector = ActiveInspector.NONE,
                         activeTextEditor = if (tool == CanvasTool.TEXT) it.activeTextEditor else null,
+                        activeTextTransform = if (tool == CanvasTool.TEXT || tool == CanvasTool.PAN) it.activeTextTransform else null,
+                        transformingTextLayerId = if (tool == CanvasTool.TEXT || tool == CanvasTool.PAN) it.transformingTextLayerId else null,
                         maskPaintReveal = if (tool == CanvasTool.ERASER) false else it.maskPaintReveal,
                         loupe = it.loupe.copy(active = false)
                     )
@@ -939,7 +1002,35 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectLayer(id: String) {
-        _uiState.update { it.copy(selectedLayerId = id) }
+        val state = _uiState.value
+        val hadTransform = state.transformingTextLayerId != null && state.transformingTextLayerId != id
+        if (hadTransform) textTransformInitialDoc = null
+        val selectedTextState = state.document?.layers
+            ?.firstOrNull { it.id == id && it.kind == LayerKind.TYPE_LAYER }
+            ?.textState
+        _uiState.update {
+            it.copy(
+                selectedLayerId = id,
+                activeTextTransform = if (hadTransform) null else it.activeTextTransform,
+                transformingTextLayerId = if (hadTransform) null else it.transformingTextLayerId,
+                lastUsedFontOption = selectedTextState?.fontOption ?: it.lastUsedFontOption,
+                lastUsedCustomFontId = if (selectedTextState != null) selectedTextState.customFontId else it.lastUsedCustomFontId,
+                lastUsedCustomFontName = if (selectedTextState != null) selectedTextState.customFontName else it.lastUsedCustomFontName,
+                lastUsedFontWeight = selectedTextState?.fontWeight ?: it.lastUsedFontWeight,
+                lastUsedBold = selectedTextState?.bold ?: it.lastUsedBold,
+                lastUsedItalic = selectedTextState?.italic ?: it.lastUsedItalic
+            )
+        }
+        if (selectedTextState != null) {
+            persistLastUsedFont(
+                selectedTextState.fontOption,
+                selectedTextState.customFontId,
+                selectedTextState.customFontName,
+                selectedTextState.fontWeight,
+                selectedTextState.bold,
+                selectedTextState.italic
+            )
+        }
     }
 
     fun toggleLayerVisibility(id: String) {
@@ -1261,23 +1352,62 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Reset ${channel.label} curve")
     }
 
+    private fun resolveStyleTargetLayerId(doc: KromaDocument): String? {
+        val sel = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId }
+        if (sel != null && sel.kind != LayerKind.GROUP && sel.kind != LayerKind.ADJUSTMENT) return sel.id
+        return doc.layers.lastOrNull {
+            it.kind == LayerKind.TYPE_LAYER || it.kind == LayerKind.RASTER || it.kind == LayerKind.SMART_OBJECT
+        }?.id
+    }
+
     fun updateSelectedStyle(recordUndo: Boolean = false, transform: (LayerStyleSpec) -> LayerStyleSpec) {
         val doc = _uiState.value.document ?: return
-        val targetId = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId && it.kind == LayerKind.RASTER }?.id
-            ?: doc.layers.firstOrNull { it.kind == LayerKind.RASTER }?.id ?: return
+        val targetId = resolveStyleTargetLayerId(doc) ?: return
         mutateDocument(recordUndo = recordUndo) { d ->
             d.copy(layers = d.layers.map { l ->
-                if (l.id == targetId) l.copy(style = transform(l.style)) else l
+                if (l.id != targetId) l else {
+                    val nextStyle = transform(l.style)
+                    val active = nextStyle.hasAnyActive()
+                    l.copy(
+                        style = nextStyle,
+                        effectsVisible = if (active) true else l.effectsVisible,
+                        appliedStyleId = if (active) l.appliedStyleId else null,
+                        appliedStyleName = when {
+                            !active -> null
+                            l.appliedStyleName != null -> l.appliedStyleName
+                            else -> "Kustom FX"
+                        },
+                        stylesExpanded = if (active) true else l.stylesExpanded
+                    )
+                }
             })
         }
     }
 
     fun applyImportedStyle(preset: ImportedLayerStyle) {
-        updateSelectedStyle(recordUndo = true) { preset.spec }
+        val doc = _uiState.value.document
+        if (doc != null) {
+            val targetId = resolveStyleTargetLayerId(doc)
+            if (targetId != null) {
+                mutateDocument(recordUndo = true) { d ->
+                    d.copy(layers = d.layers.map { l ->
+                        if (l.id == targetId) {
+                            l.copy(
+                                style = preset.spec,
+                                appliedStyleId = preset.id,
+                                appliedStyleName = preset.name,
+                                stylesExpanded = true,
+                                effectsVisible = true
+                            )
+                        } else l
+                    })
+                }
+            }
+        }
         val now = System.currentTimeMillis()
         _uiState.update { s ->
             val updated = s.importedStyles.map { if (it.id == preset.id) it.copy(lastUsedAtMs = now) else it }
-            viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveStyles(getApplication(), updated) }
+            persistStylesAsync(updated)
             s.copy(importedStyles = updated)
         }
         recordActionIfActive(
@@ -1287,6 +1417,80 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             paramsSummary = preset.spec.summaryLabels().joinToString(" · ").ifBlank { preset.name }
         )
         showHud("Gaya diterapkan: ${preset.name}")
+    }
+
+    fun toggleLayerStylesExpanded(layerId: String) {
+        val doc = _uiState.value.document ?: return
+        val next = doc.copy(layers = doc.layers.map { l ->
+            if (l.id == layerId) l.copy(stylesExpanded = !l.stylesExpanded) else l
+        })
+        syncDocInState(next, markDirty = false)
+    }
+
+    fun toggleLayerEffectsVisible(layerId: String) {
+        mutateDocument(recordUndo = true) { d ->
+            d.copy(layers = d.layers.map { l ->
+                if (l.id == layerId) l.copy(effectsVisible = !l.effectsVisible) else l
+            })
+        }
+    }
+
+    fun toggleLayerEffect(layerId: String, effectKey: String) {
+        mutateDocument(recordUndo = true) { d ->
+            d.copy(layers = d.layers.map { l ->
+                if (l.id != layerId) l else {
+                    val s = l.style
+                    val nextStyle = when (effectKey) {
+                        "sofi" -> s.copy(colorOverlayEnabled = !s.colorOverlayEnabled)
+                        "grfl" -> s.copy(gradientOverlayEnabled = !s.gradientOverlayEnabled)
+                        "pat" -> s.copy(patternOverlayEnabled = !s.patternOverlayEnabled)
+                        "frfx" -> s.copy(strokeEnabled = !s.strokeEnabled)
+                        "drsh" -> s.copy(dropShadowEnabled = !s.dropShadowEnabled)
+                        "irsh" -> s.copy(innerShadowEnabled = !s.innerShadowEnabled)
+                        "orgl" -> s.copy(outerGlowEnabled = !s.outerGlowEnabled)
+                        "irgl" -> s.copy(innerGlowEnabled = !s.innerGlowEnabled)
+                        "ebbl" -> s.copy(bevelEmbossDeclared = !s.bevelEmbossDeclared)
+                        "satin" -> s.copy(satinEnabled = !s.satinEnabled)
+                        "blend" -> s.copy(blendIfThisBlack = 0f, blendIfThisWhite = 1f, blendIfUnderBlack = 0f, blendIfUnderWhite = 1f)
+                        else -> s
+                    }
+                    val active = nextStyle.hasAnyActive()
+                    l.copy(
+                        style = nextStyle,
+                        appliedStyleId = if (active) l.appliedStyleId else null,
+                        appliedStyleName = if (active) l.appliedStyleName else null
+                    )
+                }
+            })
+        }
+    }
+
+    fun clearLayerStyle(layerId: String) {
+        mutateDocument(recordUndo = true) { d ->
+            d.copy(layers = d.layers.map { l ->
+                if (l.id == layerId) {
+                    l.copy(
+                        style = LayerStyleSpec(),
+                        appliedStyleId = null,
+                        appliedStyleName = null,
+                        effectsVisible = true
+                    )
+                } else l
+            })
+        }
+        showHud("Style layer dihapus")
+    }
+
+    fun openStylesForLayer(layerId: String) {
+        _uiState.update {
+            it.copy(
+                selectedLayerId = layerId,
+                selectionLayerSelected = false,
+                activeTab = DrawerTab.STYLES,
+                activeInspector = ActiveInspector.STYLE,
+                drawerExpanded = true
+            )
+        }
     }
 
     fun selectActionSet(id: String) {
@@ -1797,6 +2001,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             editTextLayer(hitExisting.id)
         } else {
             textEditInitialDoc = null
+            val validCustom = state.lastUsedCustomFontId?.let { cid ->
+                state.customFonts.firstOrNull { it.id == cid }
+            }
             val initial = TextBoxState(
                 id = UUID.randomUUID().toString(),
                 editingLayerId = null,
@@ -1804,6 +2011,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 centerNormX = normX.coerceIn(0.08f, 0.92f),
                 centerNormY = normY.coerceIn(0.08f, 0.92f),
                 textColor = state.activeBrushColor,
+                fontOption = state.lastUsedFontOption,
+                customFontId = validCustom?.id,
+                customFontName = validCustom?.name,
+                fontWeight = state.lastUsedFontWeight,
+                bold = state.lastUsedBold,
+                italic = state.lastUsedItalic,
                 activeTab = TextPanelTab.TEXT
             )
             _uiState.update {
@@ -1834,27 +2047,53 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 selectedLayerId = layer.id,
                 activeTool = CanvasTool.TEXT,
                 activeTextEditor = editor,
+                activeTextTransform = null,
+                transformingTextLayerId = null,
+                lastUsedFontOption = ts.fontOption,
+                lastUsedCustomFontId = ts.customFontId,
+                lastUsedCustomFontName = ts.customFontName,
+                lastUsedFontWeight = ts.fontWeight,
+                lastUsedBold = ts.bold,
+                lastUsedItalic = ts.italic,
                 drawerExpanded = false,
                 toolPopoverOpen = false,
                 colorPickerOpen = false,
                 activeInspector = ActiveInspector.NONE
             )
         }
+        persistLastUsedFont(ts.fontOption, ts.customFontId, ts.customFontName, ts.fontWeight, ts.bold, ts.italic)
         // Hide the committed text layer from renderedPreview immediately so only TextCanvasOverlay renders it
         scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id))
     }
 
     fun updateTextEditor(transform: (TextBoxState) -> TextBoxState) {
+        var fontChangedTo: TextBoxState? = null
         _uiState.update { s ->
             val cur = s.activeTextEditor ?: return@update s
-            val updated = transform(cur)
+            val updated = transform(cur).copy(
+                id = cur.id,
+                editingLayerId = cur.editingLayerId
+            )
+            val fontChanged = updated.fontOption != cur.fontOption ||
+                updated.customFontId != cur.customFontId ||
+                updated.customFontName != cur.customFontName ||
+                updated.fontWeight != cur.fontWeight ||
+                updated.bold != cur.bold ||
+                updated.italic != cur.italic
+            if (fontChanged) fontChangedTo = updated
             // Preserve consistent object ID and editingLayerId across all style/font/transform updates
             s.copy(
-                activeTextEditor = updated.copy(
-                    id = cur.id,
-                    editingLayerId = cur.editingLayerId
-                )
+                activeTextEditor = updated,
+                lastUsedFontOption = if (fontChanged) updated.fontOption else s.lastUsedFontOption,
+                lastUsedCustomFontId = if (fontChanged) updated.customFontId else s.lastUsedCustomFontId,
+                lastUsedCustomFontName = if (fontChanged) updated.customFontName else s.lastUsedCustomFontName,
+                lastUsedFontWeight = if (fontChanged) updated.fontWeight else s.lastUsedFontWeight,
+                lastUsedBold = if (fontChanged) updated.bold else s.lastUsedBold,
+                lastUsedItalic = if (fontChanged) updated.italic else s.lastUsedItalic
             )
+        }
+        fontChangedTo?.let {
+            persistLastUsedFont(it.fontOption, it.customFontId, it.customFontName, it.fontWeight, it.bold, it.italic)
         }
     }
 
@@ -1959,15 +2198,131 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(
                         activeTextEditor = null,
                         selectedLayerId = targetId,
+                        lastUsedFontOption = editor.fontOption,
+                        lastUsedCustomFontId = editor.customFontId,
+                        lastUsedCustomFontName = editor.customFontName,
+                        lastUsedFontWeight = editor.fontWeight,
+                        lastUsedBold = editor.bold,
+                        lastUsedItalic = editor.italic,
                         renderedPreview = if (s.activeDocId == nextDoc.id) composed else s.renderedPreview,
                         histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
                         cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
                         isRendering = false
                     )
                 }
+                persistLastUsedFont(
+                    editor.fontOption,
+                    editor.customFontId,
+                    editor.customFontName,
+                    editor.fontWeight,
+                    editor.bold,
+                    editor.italic
+                )
                 showHud(hudText)
             } finally {
                 isCommittingText = false
+            }
+        }
+    }
+
+    /** Begins a direct rotate/resize/move gesture on an already-committed TYPE_LAYER. */
+    fun beginTextLayerTransform(layerId: String) {
+        val state = _uiState.value
+        if (state.activeTextEditor != null || isCommittingTextTransform) return
+        val doc = state.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == layerId && it.kind == LayerKind.TYPE_LAYER && !it.locked } ?: return
+        val ts = layer.textState ?: return
+        textTransformInitialDoc = doc
+        _uiState.update {
+            it.copy(
+                selectedLayerId = layer.id,
+                transformingTextLayerId = layer.id,
+                activeTextTransform = ts.copy(editingLayerId = layer.id)
+            )
+        }
+        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id))
+    }
+
+    fun updateTextLayerTransform(transform: (TextBoxState) -> TextBoxState) {
+        _uiState.update { s ->
+            val cur = s.activeTextTransform ?: return@update s
+            val updated = transform(cur)
+            s.copy(
+                activeTextTransform = updated.copy(
+                    id = cur.id,
+                    editingLayerId = cur.editingLayerId
+                )
+            )
+        }
+    }
+
+    /** Commits the post-edit text transform cleanly with a single undo step and zero duplicate frames. */
+    fun commitTextLayerTransform() {
+        if (isCommittingTextTransform) return
+        val state = _uiState.value
+        val layerId = state.transformingTextLayerId ?: return
+        val updatedTs = state.activeTextTransform ?: return
+        val doc = state.document ?: return
+        val prevSnapshot = textTransformInitialDoc ?: doc
+        textTransformInitialDoc = null
+
+        val origLayer = doc.layers.firstOrNull { it.id == layerId } ?: run {
+            _uiState.update { it.copy(activeTextTransform = null, transformingTextLayerId = null) }
+            scheduleRender(doc, immediate = true, excludedOverride = emptySet())
+            return
+        }
+        val origTs = origLayer.textState
+        val changed = origTs == null ||
+            kotlin.math.abs(origTs.centerNormX - updatedTs.centerNormX) > 1e-4f ||
+            kotlin.math.abs(origTs.centerNormY - updatedTs.centerNormY) > 1e-4f ||
+            kotlin.math.abs(origTs.rotationDeg - updatedTs.rotationDeg) > 1e-3f ||
+            kotlin.math.abs(origTs.scaleX - updatedTs.scaleX) > 1e-4f ||
+            kotlin.math.abs(origTs.scaleY - updatedTs.scaleY) > 1e-4f ||
+            kotlin.math.abs(origTs.boxWidthNorm - updatedTs.boxWidthNorm) > 1e-4f
+
+        val nextDoc = if (changed) {
+            doc.copy(
+                layers = doc.layers.map { l ->
+                    if (l.id == layerId) {
+                        l.copy(
+                            bitmap = null,
+                            textState = updatedTs.copy(editingLayerId = layerId)
+                        )
+                    } else l
+                }
+            )
+        } else doc
+
+        isCommittingTextTransform = true
+        renderJob?.cancel()
+        viewModelScope.launch {
+            try {
+                val lutMap = state.luts.associateBy { it.id }
+                val wireframe = state.showFallbackWireframe
+                val composed = withContext(Dispatchers.Default) {
+                    CompositorEngine.composite(
+                        doc = nextDoc,
+                        lutCatalog = lutMap,
+                        maxDim = 960,
+                        showFallbackWireframe = wireframe,
+                        excludedLayerIds = emptySet()
+                    )
+                }
+                val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
+                if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
+                warmProxyCache[nextDoc.id] = composed
+                syncDocInState(nextDoc, markDirty = changed) { s ->
+                    s.copy(
+                        activeTextTransform = null,
+                        transformingTextLayerId = null,
+                        renderedPreview = if (s.activeDocId == nextDoc.id) composed else s.renderedPreview,
+                        histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
+                        cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
+                        isRendering = false
+                    )
+                }
+            } finally {
+                isCommittingTextTransform = false
             }
         }
     }
@@ -2257,13 +2612,40 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "asl" -> {
                     AslParser.parseLibrary(name, bytes).onSuccess { rawStyles ->
-                        val styles = rawStyles.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
-                        val first = styles.first()
-                        updateSelectedStyle(recordUndo = true) { first.spec }
-                        _uiState.update {
-                            val nextStyles = styles + it.importedStyles
-                            persistStylesAsync(nextStyles)
+                        val imported = rawStyles.map {
                             it.copy(
+                                category = LibrarySourceCategory.IMPORTED,
+                                createdAtMs = System.currentTimeMillis()
+                            )
+                        }
+                        var firstApplied: ImportedLayerStyle? = null
+                        var addedCount = 0
+                        _uiState.update { s ->
+                            val existingByKey = s.importedStyles.associateBy {
+                                it.name.trim().lowercase() to it.sourceFile.trim().lowercase()
+                            }
+                            val mergedNew = mutableListOf<ImportedLayerStyle>()
+                            val replacedKeys = mutableSetOf<Pair<String, String>>()
+                            imported.forEach { st ->
+                                val key = st.name.trim().lowercase() to st.sourceFile.trim().lowercase()
+                                val existing = existingByKey[key]
+                                if (existing != null) {
+                                    replacedKeys.add(key)
+                                    val updated = existing.copy(spec = st.spec, category = LibrarySourceCategory.IMPORTED)
+                                    mergedNew.add(updated)
+                                    if (firstApplied == null) firstApplied = updated
+                                } else {
+                                    mergedNew.add(st)
+                                    addedCount++
+                                    if (firstApplied == null) firstApplied = st
+                                }
+                            }
+                            val remaining = s.importedStyles.filterNot {
+                                (it.name.trim().lowercase() to it.sourceFile.trim().lowercase()) in replacedKeys
+                            }
+                            val nextStyles = mergedNew + remaining
+                            persistStylesAsync(nextStyles)
+                            s.copy(
                                 importedStyles = nextStyles,
                                 activeTab = DrawerTab.STYLES,
                                 activeInspector = ActiveInspector.STYLE,
@@ -2271,7 +2653,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                                 toolPopoverOpen = false
                             )
                         }
-                        showHud("Impor .asl · ${styles.size} gaya tersimpan")
+                        firstApplied?.let { applyImportedStyle(it) }
+                        showHud(
+                            if (addedCount > 0) "Impor .asl · $addedCount gaya baru tersimpan permanen"
+                            else "Impor .asl · ${imported.size} gaya diperbarui & tersimpan"
+                        )
                     }.onFailure { showHud("ASL error: ${it.message}") }
                 }
                 "abr" -> {
@@ -2472,7 +2858,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             ExportFormat.PNG -> PsdExporter.writePng(full, out)
                             ExportFormat.JPG -> PsdExporter.writeJpg(full, out)
                             ExportFormat.PSD -> {
-                                PsdExporter.writeBasicPsdV1(full, out)
+                                PsdExporter.writeLayeredPsdV1(doc, full, out)
                                 true
                             }
                         }
@@ -2509,8 +2895,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         customFontId = rec.id,
                         customFontName = rec.name
                     )
-                    s.copy(customFonts = nextFonts, activeTextEditor = nextEditor)
+                    s.copy(
+                        customFonts = nextFonts,
+                        activeTextEditor = nextEditor,
+                        lastUsedCustomFontId = rec.id,
+                        lastUsedCustomFontName = rec.name
+                    )
                 }
+                val st = _uiState.value
+                persistLastUsedFont(st.lastUsedFontOption, rec.id, rec.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
                 showHud("Fon dipasang: ${rec.name}")
             }.onFailure { err ->
                 showHud(err.message ?: "Gagal memasang fon")
@@ -2523,6 +2916,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val updated = withContext(Dispatchers.IO) {
                 FontRepository.deleteFont(context, record.id)
             }
+            var clearedLastUsed = false
             _uiState.update { s ->
                 val nextEditor = s.activeTextEditor?.let { ed ->
                     if (ed.customFontId == record.id) {
@@ -2531,7 +2925,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         ed
                     }
                 }
-                s.copy(customFonts = updated, activeTextEditor = nextEditor)
+                val clearLast = s.lastUsedCustomFontId == record.id
+                if (clearLast) clearedLastUsed = true
+                s.copy(
+                    customFonts = updated,
+                    activeTextEditor = nextEditor,
+                    lastUsedCustomFontId = if (clearLast) null else s.lastUsedCustomFontId,
+                    lastUsedCustomFontName = if (clearLast) null else s.lastUsedCustomFontName
+                )
+            }
+            if (clearedLastUsed) {
+                val st = _uiState.value
+                persistLastUsedFont(st.lastUsedFontOption, null, null, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
             }
             showHud("Fon dihapus: ${record.name}")
         }
@@ -2582,10 +2987,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(
                         customFonts = nextFonts,
                         activeTextEditor = nextEditor,
+                        lastUsedCustomFontId = rec.id,
+                        lastUsedCustomFontName = rec.name,
                         googleFontInstallingFamily = null,
                         googleFontError = null
                     )
                 }
+                val st = _uiState.value
+                persistLastUsedFont(st.lastUsedFontOption, rec.id, rec.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
                 showHud("Fon terpasang: ${rec.name}")
             }.onFailure { err ->
                 _uiState.update {
@@ -3269,8 +3678,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
     fun saveCurrentStylePreset(name: String) {
         val doc = _uiState.value.document ?: return
-        val target = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId }
-            ?: doc.layers.firstOrNull { it.kind == LayerKind.RASTER } ?: return
+        val targetId = resolveStyleTargetLayerId(doc) ?: return
+        val target = doc.layers.firstOrNull { it.id == targetId } ?: return
         val preset = ImportedLayerStyle(
             name = name.trim().ifBlank { "Style ${_uiState.value.importedStyles.size + 1}" },
             sourceFile = "User",
@@ -3282,6 +3691,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = listOf(preset) + s.importedStyles
             persistStylesAsync(next)
             s.copy(importedStyles = next)
+        }
+        mutateDocument(recordUndo = false) { d ->
+            d.copy(layers = d.layers.map { l ->
+                if (l.id == target.id) l.copy(appliedStyleId = preset.id, appliedStyleName = preset.name, stylesExpanded = true) else l
+            })
         }
         showHud("Gaya '${preset.name}' disimpan")
     }
@@ -3335,12 +3749,33 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rasterizeSelectedLayerStyle() {
         val doc = _uiState.value.document ?: return
-        val target = doc.layers.firstOrNull { it.id == _uiState.value.selectedLayerId } ?: return
-        val src = target.bitmap?.takeIf { !it.isRecycled } ?: return
+        val targetId = resolveStyleTargetLayerId(doc) ?: return
+        val target = doc.layers.firstOrNull { it.id == targetId } ?: return
         if (!target.style.hasAnyActive()) return
+        val textState = target.textState
+        val isStyledTextWithBg = target.kind == LayerKind.TYPE_LAYER && textState != null && textState.bgEnabled
+        val src = when {
+            target.kind == LayerKind.TYPE_LAYER && textState != null -> {
+                TextRenderer.renderLayerBitmap(
+                    doc.width, doc.height, textState,
+                    includeBackground = !isStyledTextWithBg,
+                    includeGlyphs = true
+                )
+            }
+            else -> target.bitmap?.takeIf { !it.isRecycled } ?: return
+        }
         pushHistory(doc, "Rasterisasi FX")
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
+        if (isStyledTextWithBg && textState != null) {
+            val bg = TextRenderer.renderLayerBitmap(
+                doc.width, doc.height, textState,
+                includeBackground = true,
+                includeGlyphs = false
+            )
+            c.drawBitmap(bg, 0f, 0f, null)
+            bg.recycle()
+        }
         LayerStyleRenderer.renderUnderEffects(src, target.style, 1f)?.let {
             c.drawBitmap(it, 0f, 0f, null)
             it.recycle()
@@ -3348,7 +3783,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val over = LayerStyleRenderer.renderOverlayEffects(src, target.style, 1f)
         c.drawBitmap(over ?: src, 0f, 0f, null)
         over?.recycle()
-        val next = doc.copy(layers = doc.layers.map { if (it.id == target.id) it.copy(bitmap = out, style = LayerStyleSpec()) else it })
+        if (src !== target.bitmap) src.recycle()
+        val next = doc.copy(layers = doc.layers.map {
+            if (it.id == target.id) it.copy(
+                kind = LayerKind.RASTER,
+                bitmap = out,
+                textState = null,
+                style = LayerStyleSpec(),
+                appliedStyleId = null,
+                appliedStyleName = null,
+                effectsVisible = true
+            ) else it
+        })
         syncDocInState(next, markDirty = true)
         scheduleRender(next, immediate = true)
         showHud("Layer Style dirasterisasi permanen")
@@ -3404,4 +3850,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()
+
+    companion object {
+        private const val TEXT_PREFS_NAME = "kroma_text_prefs"
+        private const val PREF_FONT_OPTION = "last_font_option"
+        private const val PREF_CUSTOM_FONT_ID = "last_custom_font_id"
+        private const val PREF_CUSTOM_FONT_NAME = "last_custom_font_name"
+        private const val PREF_FONT_WEIGHT = "last_font_weight"
+        private const val PREF_FONT_BOLD = "last_font_bold"
+        private const val PREF_FONT_ITALIC = "last_font_italic"
+    }
 }
