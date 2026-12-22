@@ -11,6 +11,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.brush.BrushEngine
 import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.FontRepository
@@ -266,6 +267,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = 2
     private var renderJob: Job? = null
+    private var lastLiveRenderMs: Long = 0L
     private var hudJob: Job? = null
     private var lastStrokeNorm: Pair<Float, Float>? = null
     private var strokeAnchorNorm: Pair<Float, Float>? = null
@@ -461,15 +463,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     importedStyles = savedStyles,
                     stylePatterns = savedPatterns,
                     brushes = if (!savedBrushes.isNullOrEmpty()) {
-                        val existingIds = savedBrushes.map { it.id }.toSet()
-                        val defaultById = StudioPresets.builtInBrushes().associateBy { it.id }
-                        val upgradedExisting = savedBrushes.map { b ->
-                            if (b.category == "Kustom" && defaultById.containsKey(b.id)) {
-                                b.copy(category = defaultById.getValue(b.id).category)
-                            } else b
+                        val defaultList = StudioPresets.builtInBrushes()
+                        val defaultById = defaultList.associateBy { it.id }
+                        val legacyRemovedIds = setOf("b_stipple", "b_sponge", "b_noise_fog")
+                        val customBrushes = savedBrushes.filter { b ->
+                            !defaultById.containsKey(b.id) && b.id !in legacyRemovedIds
+                        }.map { it.copy(isBuiltIn = false) }
+                        val mergedBuiltIns = defaultList.map { def ->
+                            val saved = savedBrushes.firstOrNull { it.id == def.id }
+                            if (saved != null) {
+                                def.copy(diameterPx = saved.diameterPx, opacity = saved.opacity)
+                            } else def
                         }
-                        val missingBuiltIns = StudioPresets.builtInBrushes().filter { it.id !in existingIds }
-                        upgradedExisting + missingBuiltIns
+                        mergedBuiltIns + customBrushes
                     } else it.brushes
                 )
             }
@@ -867,6 +873,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (recordUndo) pushHistory(current)
         syncDocInState(next, markDirty = true)
         scheduleRender(next, immediate = immediate)
+    }
+
+    private fun scheduleRenderLive(doc: KromaDocument) {
+        val now = System.currentTimeMillis()
+        if (renderJob?.isActive == true && (now - lastLiveRenderMs) < 90L) {
+            return
+        }
+        lastLiveRenderMs = now
+        scheduleRender(doc, immediate = true)
     }
 
     private fun scheduleRender(
@@ -1723,7 +1738,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createCustomBrush(name: String) {
         val state = _uiState.value
-        val clean = name.trim().ifBlank { "Kuas Kustom ${state.brushes.size + 1}" }
+        val activePreset = state.brushes.firstOrNull { it.id == state.activeBrushId }
+        val clean = name.trim().ifBlank { "Kuas Kustom ${state.brushes.count { !it.isBuiltIn } + 1}" }
         val preset = BrushTipPreset(
             id = "brush_u_${java.util.UUID.randomUUID().toString().take(8)}",
             name = clean,
@@ -1733,7 +1749,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             opacity = state.activeBrushOpacity.coerceIn(0.05f, 1f),
             scatter = state.brushScatter.coerceIn(0f, 1f),
             tier = if (state.brushScatter > 0.05f) CompatibilityTier.EMULATED else CompatibilityTier.NATIVE_GPU,
-            source = "Kustom"
+            source = "Kustom",
+            category = "Kustom",
+            styleKind = activePreset?.styleKind ?: com.example.engine.model.BrushStyleKind.TAPER_PEN,
+            aspectRatio = activePreset?.aspectRatio ?: 1f,
+            nibAngleDeg = activePreset?.nibAngleDeg ?: 38f,
+            taperAmount = activePreset?.taperAmount ?: 0.5f,
+            grainStrength = activePreset?.grainStrength ?: 0f,
+            bleedAmount = activePreset?.bleedAmount ?: 0f,
+            isBuiltIn = false
         )
         _uiState.update { s ->
             val next = listOf(preset) + s.brushes
@@ -1747,8 +1771,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val src = _uiState.value.brushes.firstOrNull { it.id == id } ?: return
         val copy = src.copy(
             id = "brush_c_${java.util.UUID.randomUUID().toString().take(8)}",
-            name = "${src.name} Salinan",
-            source = "Kustom"
+            name = "${src.name} (Kustom)",
+            source = "Kustom",
+            category = "Kustom",
+            isBuiltIn = false
         )
         _uiState.update { s ->
             val next = listOf(copy) + s.brushes
@@ -1988,52 +2014,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val brushPreset = state.brushes.firstOrNull { it.id == state.activeBrushId }
+            ?: BrushTipPreset("fallback", "Dip Pen", 6f, 0.94f, 0.03f, 1f)
         val hardness = state.brushHardness.coerceIn(0.05f, 1f)
         val scatter = state.brushScatter.coerceIn(0f, 1f)
-        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f)).coerceIn(2f, 260f)
-        val alphaInt = (state.activeBrushOpacity.coerceIn(0.05f, 1f) * 255f).toInt().coerceIn(8, 255)
+        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f)).coerceIn(1.5f, 260f)
+        val opacity = state.activeBrushOpacity.coerceIn(0.04f, 1f)
         val x0 = x0Norm * workBmp.width
         val y0 = y0Norm * workBmp.height
         val x1 = x1Norm * workBmp.width
         val y1 = y1Norm * workBmp.height
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            this.strokeWidth = strokeWidth
-            style = if (isFirstDab && x0 == x1 && y0 == y1) Paint.Style.FILL else Paint.Style.STROKE
-            when (state.activeTool) {
-                CanvasTool.ERASER -> {
-                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
-                    color = Color.TRANSPARENT
-                }
-                CanvasTool.SMUDGE -> {
-                    val c = if (Color.alpha(smudgeSampleColor) > 8) smudgeSampleColor else state.activeBrushColor
-                    color = Color.argb((alphaInt * 0.42f).toInt().coerceIn(10, 140), Color.red(c), Color.green(c), Color.blue(c))
-                    maskFilter = android.graphics.BlurMaskFilter((strokeWidth * 0.45f).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
-                    if (layer.alphaLock) {
-                        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
-                    }
-                }
-                else -> {
-                    color = Color.argb(
-                        alphaInt,
-                        Color.red(state.activeBrushColor),
-                        Color.green(state.activeBrushColor),
-                        Color.blue(state.activeBrushColor)
-                    )
-                    if (hardness < 0.85f) {
-                        maskFilter = android.graphics.BlurMaskFilter(
-                            (strokeWidth * 0.35f * (1f - hardness * 0.7f)).coerceAtLeast(1.5f),
-                            android.graphics.BlurMaskFilter.Blur.NORMAL
-                        )
-                    }
-                    if (layer.alphaLock) {
-                        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
-                    }
-                }
-            }
-        }
 
         val canvas = Canvas(workBmp)
         val segments = RulerGeometry.expandSymmetrySegments(
@@ -2045,28 +2034,49 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             bmpW = workBmp.width.toFloat(),
             bmpH = workBmp.height.toFloat()
         )
-        segments.forEach { seg ->
-            val sx0 = seg[0]; val sy0 = seg[1]; val sx1 = seg[2]; val sy1 = seg[3]
-            if (state.activeTool == CanvasTool.BRUSH && scatter > 0.03f && brushPreset != null) {
-                val dx = sx1 - sx0
-                val dy = sy1 - sy0
-                val dist = kotlin.math.hypot(dx, dy)
-                val stepPx = (strokeWidth * state.brushSpacing.coerceIn(0.08f, 0.8f)).coerceAtLeast(3f)
-                val steps = (dist / stepPx).toInt().coerceIn(1, 24)
-                val prevStyle = paint.style
-                paint.style = Paint.Style.FILL
-                for (s in 0..steps) {
-                    val t = if (steps == 0) 0f else s.toFloat() / steps.toFloat()
-                    val seed = ((sx0 + dx * t) * 73.1f + (sy0 + dy * t) * 37.7f + s * 19.3f).toDouble()
-                    val jx = (kotlin.math.sin(seed) * scatter * strokeWidth * 1.15f).toFloat()
-                    val jy = (kotlin.math.cos(seed * 1.7) * scatter * strokeWidth * 1.15f).toFloat()
-                    canvas.drawCircle(sx0 + dx * t + jx, sy0 + dy * t + jy, strokeWidth * 0.48f, paint)
+
+        if (state.activeTool == CanvasTool.SMUDGE) {
+            val c = if (Color.alpha(smudgeSampleColor) > 8) smudgeSampleColor else state.activeBrushColor
+            val alphaInt = (opacity * 255f * 0.42f).toInt().coerceIn(10, 140)
+            val smudgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                this.strokeWidth = strokeWidth
+                style = if (isFirstDab && x0 == x1 && y0 == y1) Paint.Style.FILL else Paint.Style.STROKE
+                color = Color.argb(alphaInt, Color.red(c), Color.green(c), Color.blue(c))
+                maskFilter = android.graphics.BlurMaskFilter((strokeWidth * 0.45f).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
+                if (layer.alphaLock) {
+                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
                 }
-                paint.style = prevStyle
-            } else if (paint.style == Paint.Style.FILL) {
-                canvas.drawCircle(sx1, sy1, strokeWidth * 0.5f, paint)
-            } else {
-                canvas.drawLine(sx0, sy0, sx1, sy1, paint)
+            }
+            segments.forEach { seg ->
+                if (smudgePaint.style == Paint.Style.FILL) {
+                    canvas.drawCircle(seg[2], seg[3], strokeWidth * 0.5f, smudgePaint)
+                } else {
+                    canvas.drawLine(seg[0], seg[1], seg[2], seg[3], smudgePaint)
+                }
+            }
+        } else {
+            val isEraser = state.activeTool == CanvasTool.ERASER
+            segments.forEachIndexed { idx, seg ->
+                BrushEngine.drawSegment(
+                    canvas = canvas,
+                    preset = brushPreset,
+                    colorArgb = state.activeBrushColor,
+                    opacity = opacity,
+                    hardness = hardness,
+                    spacing = state.brushSpacing,
+                    scatter = scatter,
+                    strokeWidth = strokeWidth,
+                    x0 = seg[0],
+                    y0 = seg[1],
+                    x1 = seg[2],
+                    y1 = seg[3],
+                    widthFactor = 1f,
+                    isEraser = isEraser,
+                    alphaLock = layer.alphaLock,
+                    seedOffset = idx * 31.7 + (x1 + y1) * 0.03
+                )
             }
         }
 
@@ -2074,7 +2084,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         updatedLayers[targetIdx] = layer.copy(bitmap = workBmp)
         val updatedDoc = doc.copy(layers = updatedLayers)
         syncDocInState(updatedDoc, markDirty = true)
-        scheduleRender(updatedDoc, immediate = false)
+        scheduleRenderLive(updatedDoc)
     }
 
     /** Paints a soft interpolated stroke onto the selected layer's mask bitmap. */

@@ -10,6 +10,7 @@ import com.example.engine.model.ActionSet
 import com.example.engine.model.ActionStep
 import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.BlendMode
+import com.example.engine.model.BrushStyleKind
 import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.CompatibilityTier
 import com.example.engine.model.CurvePoint
@@ -316,43 +317,73 @@ object StudioPresets {
     )
 
     fun builtInBrushes(): List<BrushTipPreset> = listOf(
-        // Pena & Tinta (6)
-        BrushTipPreset("b_gpen_hard", "G-Pen (Keras)", 8f, 0.98f, 0.04f, 1.0f, scatter = 0f, source = "Studio", category = "Pena"),
-        BrushTipPreset("b_gpen_soft", "G-Pen (Halus)", 10f, 0.88f, 0.04f, 0.96f, scatter = 0f, source = "Studio", category = "Pena"),
-        BrushTipPreset("b_maru_pen", "Maru Pen (Mapping)", 4f, 0.96f, 0.03f, 0.98f, scatter = 0f, source = "Studio", category = "Pena"),
-        BrushTipPreset("b_dip_pen", "Dip Pen (Kasar)", 12f, 0.92f, 0.05f, 0.94f, scatter = 0.03f, source = "Studio", category = "Pena"),
-        BrushTipPreset("b_felt_marker", "Felt Tip Marker", 20f, 0.82f, 0.05f, 0.90f, scatter = 0f, source = "Studio", category = "Pena"),
-        BrushTipPreset("b_calligraphy", "Calligraphy Ink", 18f, 0.94f, 0.03f, 0.96f, scatter = 0f, source = "Studio", category = "Pena"),
+        // Biasa (9)
+        BrushTipPreset("b_dip_soft", "Dip Pen (Halus)", 3f, 0.96f, 0.03f, 1.0f, category = "Biasa", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.85f),
+        BrushTipPreset("b_dip_pen", "Dip Pen (Kasar)", 4f, 0.92f, 0.03f, 1.0f, category = "Biasa", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.72f, grainStrength = 0.2f),
+        BrushTipPreset("b_dip_bleed", "Dip Pen (Berdarah)", 5f, 0.88f, 0.03f, 0.96f, category = "Biasa", styleKind = BrushStyleKind.BLEED_PEN, taperAmount = 0.75f, bleedAmount = 0.82f),
+        BrushTipPreset("b_felt_soft", "Felt Tip Pen (Halus)", 8f, 0.86f, 0.04f, 0.95f, category = "Biasa", styleKind = BrushStyleKind.SMOOTH_PEN, taperAmount = 0.35f),
+        BrushTipPreset("b_felt_marker", "Felt Tip Pen (Kasar)", 8f, 0.94f, 0.04f, 0.98f, category = "Biasa", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.55f),
+        BrushTipPreset("b_pen_fade", "Pen (Fade)", 20f, 0.78f, 0.03f, 0.85f, category = "Biasa", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.95f),
+        BrushTipPreset("b_digital_pen", "Digital Pen", 6f, 1.0f, 0.02f, 1.0f, category = "Biasa", styleKind = BrushStyleKind.SMOOTH_PEN),
+        BrushTipPreset("b_hard", "Hard Precision", 16f, 0.98f, 0.03f, 1.0f, category = "Biasa", styleKind = BrushStyleKind.SMOOTH_PEN),
+        BrushTipPreset("b_impasto_flat", "Kuas Impasto - Rata", 48f, 0.80f, 0.04f, 0.92f, category = "Biasa", styleKind = BrushStyleKind.FLAT_BRUSH, aspectRatio = 0.34f, nibAngleDeg = 22f),
 
-        // Sketsa & Pensil (5)
-        BrushTipPreset("b_hard", "Hard Precision", 22f, 0.92f, 0.08f, 0.95f, source = "Studio", category = "Sketsa"),
-        BrushTipPreset("b_graphite_2b", "Pensil Grafit 2B", 9f, 0.56f, 0.09f, 0.78f, scatter = 0.08f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Sketsa"),
-        BrushTipPreset("b_mech_pencil", "Pensil Mekanik 0.5", 5f, 0.76f, 0.06f, 0.86f, scatter = 0.02f, source = "Studio", category = "Sketsa"),
-        BrushTipPreset("b_sketch_soft", "Pensil Sketsa Lunak", 16f, 0.42f, 0.12f, 0.55f, scatter = 0.10f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Sketsa"),
-        BrushTipPreset("b_charcoal", "Charcoal Grain", 64f, 0.42f, 0.18f, 0.65f, scatter = 0.16f, tier = CompatibilityTier.EMULATED, source = ".abr v6 IR", category = "Sketsa"),
+        // Tinta (11)
+        BrushTipPreset("b_gpen_hard", "G-Pen (Keras)", 6f, 0.98f, 0.02f, 1.0f, category = "Tinta", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.92f),
+        BrushTipPreset("b_gpen_soft", "G-Pen (Halus)", 8f, 0.88f, 0.03f, 0.96f, category = "Tinta", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.82f),
+        BrushTipPreset("b_maru_pen", "Maru Pen (Mapping)", 3f, 0.98f, 0.02f, 1.0f, category = "Tinta", styleKind = BrushStyleKind.MAPPING_PEN, taperAmount = 0.90f),
+        BrushTipPreset("b_map_soft", "Pena Pemetaan (Luber)", 3f, 0.82f, 0.03f, 0.94f, category = "Tinta", styleKind = BrushStyleKind.BLEED_PEN, taperAmount = 0.82f, bleedAmount = 0.45f),
+        BrushTipPreset("b_map_hard", "Pena Pemetaan (Halus)", 3f, 0.96f, 0.02f, 0.98f, category = "Tinta", styleKind = BrushStyleKind.MAPPING_PEN, taperAmount = 0.85f),
+        BrushTipPreset("b_school_pen", "Pena Sekolah (Luber)", 3f, 0.90f, 0.03f, 0.96f, category = "Tinta", styleKind = BrushStyleKind.BLEED_PEN, taperAmount = 0.65f, bleedAmount = 0.38f),
+        BrushTipPreset("b_dip_celup", "Pena Celup (Halus)", 3f, 0.94f, 0.02f, 0.98f, category = "Tinta", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.88f),
+        BrushTipPreset("b_jp_pen", "Pena Jepang (Halus)", 3f, 0.95f, 0.02f, 1.0f, category = "Tinta", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.94f),
+        BrushTipPreset("b_love_pen", "Pena Cinta", 4f, 0.92f, 0.03f, 0.98f, category = "Tinta", styleKind = BrushStyleKind.TAPER_PEN, taperAmount = 0.78f),
+        BrushTipPreset("b_ink_pen", "Pena Tinta", 4f, 0.96f, 0.02f, 1.0f, category = "Tinta", styleKind = BrushStyleKind.SMOOTH_PEN, taperAmount = 0.62f),
+        BrushTipPreset("b_fountain_bleed", "Pulpen Tinta Meleber", 5f, 0.82f, 0.03f, 0.94f, category = "Tinta", styleKind = BrushStyleKind.BLEED_PEN, bleedAmount = 0.92f),
 
-        // Airbrush & Halus (4)
-        BrushTipPreset("b_soft", "Soft Air Mask", 48f, 0.15f, 0.12f, 0.72f, source = "Studio", category = "Airbrush"),
-        BrushTipPreset("b_air_trap", "Airbrush (Trapezoid)", 56f, 0.06f, 0.06f, 0.42f, source = "Studio", category = "Airbrush"),
-        BrushTipPreset("b_air_norm", "Airbrush (Normal)", 40f, 0.12f, 0.08f, 0.58f, source = "Studio", category = "Airbrush"),
-        BrushTipPreset("b_dodge", "Dodge Feather", 80f, 0.08f, 0.10f, 0.35f, source = "Studio", category = "Airbrush"),
+        // Komik (4)
+        BrushTipPreset("b_magnet_line", "Garis Magnet", 20f, 0.96f, 0.03f, 1.0f, category = "Komik", styleKind = BrushStyleKind.PARALLEL_PEN),
+        BrushTipPreset("b_sliced_line", "Garis Teriris", 14f, 0.94f, 0.03f, 0.96f, category = "Komik", styleKind = BrushStyleKind.CALLIGRAPHY, aspectRatio = 0.22f, nibAngleDeg = 0f),
+        BrushTipPreset("b_line_pen", "Pen Garis", 3f, 1.0f, 0.02f, 1.0f, category = "Komik", styleKind = BrushStyleKind.MAPPING_PEN, taperAmount = 0.3f),
+        BrushTipPreset("b_glass_pen", "Pena Kaca", 3f, 0.95f, 0.02f, 0.90f, category = "Komik", styleKind = BrushStyleKind.BLEED_PEN, bleedAmount = 0.28f, taperAmount = 0.78f),
 
-        // Cat & Kuas Lukis (5)
-        BrushTipPreset("b_watercolor", "Cat Air (Watercolor)", 38f, 0.24f, 0.07f, 0.38f, scatter = 0.04f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Cat"),
-        BrushTipPreset("b_oil_paint", "Cat Minyak (Oil)", 32f, 0.62f, 0.08f, 0.88f, scatter = 0.06f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Cat"),
-        BrushTipPreset("b_gouache", "Gouache Tebal", 28f, 0.72f, 0.06f, 0.94f, scatter = 0.02f, source = "Studio", category = "Cat"),
-        BrushTipPreset("b_flat_brush", "Kuas Datar (Flat)", 36f, 0.78f, 0.05f, 0.84f, source = "Studio", category = "Cat"),
-        BrushTipPreset("b_alcohol_marker", "Marker Alkohol", 26f, 0.50f, 0.06f, 0.52f, source = "Studio", category = "Cat"),
+        // Sketsa & Pensil (7)
+        BrushTipPreset("b_graphite_2b", "Pensil Grafit 2B", 6f, 0.64f, 0.04f, 0.82f, category = "Sketsa", styleKind = BrushStyleKind.PENCIL_GRAIN, grainStrength = 0.78f, taperAmount = 0.5f),
+        BrushTipPreset("b_mech_pencil", "Pensil Mekanik 0.5", 3f, 0.82f, 0.03f, 0.88f, category = "Sketsa", styleKind = BrushStyleKind.PENCIL_GRAIN, grainStrength = 0.55f, taperAmount = 0.45f),
+        BrushTipPreset("b_pencil_rough", "Pensil (Kasar)", 10f, 0.54f, 0.04f, 0.76f, category = "Sketsa", styleKind = BrushStyleKind.PENCIL_GRAIN, grainStrength = 0.95f, taperAmount = 0.6f),
+        BrushTipPreset("b_sketch_soft", "Pensil Sketsa Lunak", 12f, 0.44f, 0.05f, 0.66f, category = "Sketsa", styleKind = BrushStyleKind.PENCIL_GRAIN, grainStrength = 0.70f, taperAmount = 0.65f),
+        BrushTipPreset("b_color_pencil", "Pensil Warna", 11f, 0.58f, 0.04f, 0.78f, category = "Sketsa", styleKind = BrushStyleKind.PENCIL_GRAIN, grainStrength = 0.84f),
+        BrushTipPreset("b_charcoal", "Arang / Charcoal", 34f, 0.36f, 0.05f, 0.78f, source = ".abr v6 IR", category = "Sketsa", styleKind = BrushStyleKind.CHARCOAL, grainStrength = 0.92f),
+        BrushTipPreset("b_pastel", "Pastel Lembut", 28f, 0.30f, 0.05f, 0.72f, category = "Sketsa", styleKind = BrushStyleKind.CHARCOAL, grainStrength = 0.68f),
 
-        // Tekstur & Efek (8)
-        BrushTipPreset("b_pastel", "Pastel Lembut", 44f, 0.30f, 0.14f, 0.62f, scatter = 0.18f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_chalk", "Kapur (Chalk)", 34f, 0.48f, 0.16f, 0.70f, scatter = 0.24f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_sponge", "Spons / Sponge", 52f, 0.36f, 0.22f, 0.58f, scatter = 0.38f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_splatter", "Percikan (Splatter)", 28f, 0.86f, 0.34f, 0.82f, scatter = 0.72f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_stipple", "Stipple / Titik", 14f, 0.94f, 0.38f, 0.90f, scatter = 0.52f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_dust", "Debu / Dust Cloud", 68f, 0.10f, 0.26f, 0.28f, scatter = 0.64f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_glitter", "Kilau (Glitter Dots)", 18f, 0.90f, 0.45f, 0.96f, scatter = 0.82f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur"),
-        BrushTipPreset("b_noise_fog", "Kabut / Noise Fog", 76f, 0.14f, 0.30f, 0.34f, scatter = 0.55f, tier = CompatibilityTier.EMULATED, source = "Studio", category = "Tekstur")
+        // Airbrush (7)
+        BrushTipPreset("b_air_norm", "Airbrush (Normal)", 64f, 0.16f, 0.04f, 0.72f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+        BrushTipPreset("b_soft", "Soft Air Mask", 48f, 0.18f, 0.04f, 0.76f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+        BrushTipPreset("b_air_trap20", "Airbrush (Trapesium 20%)", 70f, 0.24f, 0.04f, 0.56f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+        BrushTipPreset("b_air_trap", "Airbrush (Trapesium 40%)", 76f, 0.40f, 0.04f, 0.60f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+        BrushTipPreset("b_air_trap60", "Airbrush (Trapesium 60%)", 80f, 0.60f, 0.04f, 0.64f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+        BrushTipPreset("b_air_particle", "Airbrush (Partikel)", 54f, 0.28f, 0.08f, 0.76f, scatter = 0.38f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH_PARTICLE),
+        BrushTipPreset("b_dodge", "Dodge Feather", 80f, 0.08f, 0.04f, 0.44f, category = "Airbrush", styleKind = BrushStyleKind.AIRBRUSH),
+
+        // Cat Air & Lukis (6)
+        BrushTipPreset("b_watercolor", "Cat Air (Asli)", 36f, 0.26f, 0.04f, 0.58f, category = "Cat Air", styleKind = BrushStyleKind.WATERCOLOR_WET, bleedAmount = 0.8f),
+        BrushTipPreset("b_wc_opaque", "Cat Air (Opak)", 42f, 0.42f, 0.04f, 0.84f, category = "Cat Air", styleKind = BrushStyleKind.WATERCOLOR_WET, bleedAmount = 0.55f),
+        BrushTipPreset("b_wc_bleed", "Cat Air (Pudar)", 46f, 0.18f, 0.04f, 0.48f, category = "Cat Air", styleKind = BrushStyleKind.WATERCOLOR_WET, bleedAmount = 0.96f),
+        BrushTipPreset("b_oil_paint", "Cat Minyak (Oil)", 30f, 0.72f, 0.03f, 0.92f, category = "Cat Air", styleKind = BrushStyleKind.IMPASTO_BRISTLE),
+        BrushTipPreset("b_gouache", "Gouache Tebal", 26f, 0.84f, 0.03f, 0.96f, category = "Cat Air", styleKind = BrushStyleKind.IMPASTO_BRISTLE),
+        BrushTipPreset("b_flat_brush", "Kuas Datar (Flat)", 32f, 0.82f, 0.03f, 0.90f, category = "Cat Air", styleKind = BrushStyleKind.FLAT_BRUSH, aspectRatio = 0.30f, nibAngleDeg = 18f),
+
+        // Spidol & Kaligrafi (4)
+        BrushTipPreset("b_alcohol_marker", "Spidol Alkohol (Bulat)", 24f, 0.82f, 0.03f, 0.70f, category = "Spidol", styleKind = BrushStyleKind.MARKER),
+        BrushTipPreset("b_marker_flat", "Spidol Alkohol (Pipih)", 28f, 0.86f, 0.03f, 0.74f, category = "Spidol", styleKind = BrushStyleKind.FLAT_BRUSH, aspectRatio = 0.28f, nibAngleDeg = 32f),
+        BrushTipPreset("b_calligraphy", "Kaligrafi", 18f, 0.96f, 0.02f, 1.0f, category = "Spidol", styleKind = BrushStyleKind.CALLIGRAPHY, aspectRatio = 0.24f, nibAngleDeg = -36f),
+        BrushTipPreset("b_highlighter", "Penanda (Stabilo)", 32f, 0.90f, 0.03f, 0.46f, category = "Spidol", styleKind = BrushStyleKind.MARKER),
+
+        // Efek & Tekstur (4)
+        BrushTipPreset("b_chalk", "Kapur (Chalk)", 24f, 0.46f, 0.05f, 0.82f, category = "Efek", styleKind = BrushStyleKind.CHARCOAL, grainStrength = 0.88f),
+        BrushTipPreset("b_splatter", "Percikan (Splatter)", 26f, 0.88f, 0.14f, 0.92f, scatter = 0.55f, category = "Efek", styleKind = BrushStyleKind.SPLATTER),
+        BrushTipPreset("b_dust", "Debu / Dust Cloud", 58f, 0.18f, 0.09f, 0.54f, scatter = 0.62f, category = "Efek", styleKind = BrushStyleKind.AIRBRUSH_PARTICLE),
+        BrushTipPreset("b_glitter", "Kilau (Soft Glow)", 28f, 0.20f, 0.06f, 0.88f, category = "Efek", styleKind = BrushStyleKind.SOFT_GLOW)
     )
 
     fun builtInGradients(): List<GradientPreset> = listOf(

@@ -1,7 +1,14 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,24 +18,38 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.BorderColor
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.FormatPaint
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,6 +64,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,15 +74,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.brush.BrushEngine
 import com.example.engine.model.BrushTipPreset
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
@@ -72,17 +97,50 @@ import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
-import kotlin.math.PI
-import kotlin.math.cos
+import java.util.Locale
 import kotlin.math.roundToInt
-import kotlin.math.sin
+
+private val PaperPreviewBg = Color(0xFFF6F6F3)
+private val PaperPreviewInk = 0xFF14161A.toInt()
+private val PaperPreviewMuted = Color(0xFF5E636E)
+
+private val BrushPreviewCache = LruCache<String, Bitmap>(128)
+
+private fun cachedPreviewBitmap(
+    preset: BrushTipPreset,
+    widthPx: Int,
+    heightPx: Int,
+    inkArgb: Int = PaperPreviewInk
+): Bitmap {
+    val key = "${preset.id}|${preset.styleKind.name}|${preset.diameterPx.roundToInt()}|${(preset.hardness * 100).roundToInt()}|${(preset.opacity * 100).roundToInt()}|${(preset.scatter * 100).roundToInt()}|$inkArgb|$widthPx|$heightPx"
+    BrushPreviewCache.get(key)?.let { if (!it.isRecycled) return it }
+    val bmp = BrushEngine.renderPreviewBitmap(preset, widthPx, heightPx, inkArgb)
+    BrushPreviewCache.put(key, bmp)
+    return bmp
+}
+
+private data class BrushCategorySpec(val id: String, val label: String, val icon: ImageVector)
+
+private val BrushCategories = listOf(
+    BrushCategorySpec("Semua", "Semua", Icons.AutoMirrored.Rounded.FormatListBulleted),
+    BrushCategorySpec("Biasa", "Biasa", Icons.Rounded.Brush),
+    BrushCategorySpec("Tinta", "Tinta", Icons.Rounded.Edit),
+    BrushCategorySpec("Sketsa", "Sketsa", Icons.Rounded.BorderColor),
+    BrushCategorySpec("Komik", "Komik", Icons.Rounded.GridView),
+    BrushCategorySpec("Airbrush", "Airbrush", Icons.Rounded.BlurOn),
+    BrushCategorySpec("Cat Air", "Cat Air", Icons.Rounded.WaterDrop),
+    BrushCategorySpec("Spidol", "Spidol", Icons.Rounded.FormatPaint),
+    BrushCategorySpec("Efek", "Efek", Icons.Rounded.AutoAwesome)
+)
 
 /**
- * Darkroom floating Brush Studio popover with:
- * - Searchable brush list with live stroke-preview thumbnails
- * - Real-time Size, Opacity, Hardness, Spacing, and Scatter tuning sliders
- * - Save custom brush, duplicate, rename, delete
- * - Import (.abr / .json) and Export (.abr binary v2 / .json full fidelity)
+ * ibisPaint-inspired Brush Studio panel:
+ * - Header: `Kuas (N)` + Import / Export / Create / Close
+ * - Large crisp paper banner showing the selected brush's real smooth S-curve stroke
+ * - `Dasar` / `Kustom` tabs + toggleable live Search
+ * - Left vertical category rail + right scrollable brush list with real smooth S-curve previews
+ * - Each row shows name, size, `+` duplicate-to-custom, and `>` detail tuning drawer
+ * - Fixed bottom `Ketebalan` and `Opasitas` sliders with `−` / `+` fine steppers
  */
 @Composable
 fun BrushPickerPanel(
@@ -112,75 +170,79 @@ fun BrushPickerPanel(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedTab by remember { mutableStateOf("Dasar") }
+    var selectedCategory by remember { mutableStateOf("Semua") }
+    var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
+    var detailBrushId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<BrushTipPreset?>(null) }
     var exportMenuOpen by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf("Semua") }
 
-    val availableCategories = remember(brushes) {
-        val core = listOf("Semua", "Pena", "Sketsa", "Airbrush", "Cat", "Tekstur")
-        val extras = brushes.map { it.category }.distinct().filter { it !in core }
-        core + extras
+    val activeBrush = remember(brushes, activeBrushId) {
+        brushes.firstOrNull { it.id == activeBrushId } ?: brushes.firstOrNull()
     }
 
-    val filteredBrushes = remember(brushes, searchQuery, selectedCategory) {
+    val liveBannerPreset = remember(activeBrush, activeBrushSizePx, activeBrushOpacity, brushHardness, brushSpacing, brushScatter) {
+        activeBrush?.copy(
+            diameterPx = activeBrushSizePx,
+            opacity = activeBrushOpacity,
+            hardness = brushHardness,
+            spacing = brushSpacing,
+            scatter = brushScatter
+        )
+    }
+
+    val filteredBrushes = remember(brushes, selectedTab, selectedCategory, searchQuery) {
         val q = searchQuery.trim()
         brushes.filter { preset ->
-            val catMatch = selectedCategory == "Semua" || preset.category.equals(selectedCategory, ignoreCase = true)
+            val tabMatch = if (selectedTab == "Kustom") !preset.isBuiltIn else preset.isBuiltIn
+            val catMatch = selectedTab == "Kustom" || selectedCategory == "Semua" ||
+                preset.category.equals(selectedCategory, ignoreCase = true)
             val qMatch = q.isEmpty() || preset.name.contains(q, ignoreCase = true) ||
-                preset.source.contains(q, ignoreCase = true) ||
                 preset.category.contains(q, ignoreCase = true)
-            catMatch && qMatch
+            tabMatch && catMatch && qMatch
         }
     }
 
-    val previewTint = remember(brushColor) {
-        val lum = (Color(brushColor).red * 0.299f + Color(brushColor).green * 0.587f + Color(brushColor).blue * 0.114f)
-        if (lum < 0.22f) AccentIvory else Color(brushColor)
+    val customCount = remember(brushes) { brushes.count { !it.isBuiltIn } }
+    val detailBrush = remember(detailBrushId, brushes) {
+        detailBrushId?.let { id -> brushes.firstOrNull { it.id == id } }
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
         color = StudioSheet,
         border = BorderStroke(1.dp, StudioDivider),
-        tonalElevation = 6.dp
+        tonalElevation = 8.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            // Header
+            // 1. Header: Kuas (N) + actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
+                    .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Studio Kuas",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = InkPrimary
-                    )
-                    Text(
-                        text = "${filteredBrushes.size} dari ${brushes.size} kuas",
-                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                        color = InkMuted
-                    )
-                }
-
+                Text(
+                    text = "Kuas (${brushes.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp),
+                    color = InkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
                 IconButton(
                     onClick = onImportBrushes,
                     modifier = Modifier.testTag("brush_import_btn")
                 ) {
-                    Icon(Icons.Rounded.FileDownload, contentDescription = "Impor kuas .abr atau .json", tint = AccentIvory, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.FileDownload, contentDescription = "Impor kuas", tint = InkSecondary, modifier = Modifier.size(19.dp))
                 }
-
                 Box {
                     IconButton(
                         onClick = { exportMenuOpen = true },
                         modifier = Modifier.testTag("brush_export_btn")
                     ) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = "Ekspor kuas", tint = AccentIvory, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.FileUpload, contentDescription = "Ekspor kuas", tint = InkSecondary, modifier = Modifier.size(19.dp))
                     }
                     DropdownMenu(
                         expanded = exportMenuOpen,
@@ -188,34 +250,26 @@ fun BrushPickerPanel(
                         modifier = Modifier.background(StudioCardElevated)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Ekspor semua (.abr Biner)", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                            onClick = { exportMenuOpen = false; onExportAbr(null) },
-                            modifier = Modifier.testTag("brush_export_all_abr")
+                            text = { Text("Ekspor semua (.abr)", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
+                            onClick = { exportMenuOpen = false; onExportAbr(null) }
                         )
                         DropdownMenuItem(
-                            text = { Text("Ekspor semua (.json Lengkap)", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                            onClick = { exportMenuOpen = false; onExportJson(null) },
-                            modifier = Modifier.testTag("brush_export_all_json")
+                            text = { Text("Ekspor semua (.json)", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
+                            onClick = { exportMenuOpen = false; onExportJson(null) }
                         )
                         HorizontalDivider(color = StudioDivider)
-                        DropdownMenuItem(
-                            text = { Text("Ekspor kuas aktif (.abr)", color = InkSecondary, style = MaterialTheme.typography.bodySmall) },
-                            onClick = { exportMenuOpen = false; onExportAbr(activeBrushId) }
-                        )
                         DropdownMenuItem(
                             text = { Text("Ekspor kuas aktif (.json)", color = InkSecondary, style = MaterialTheme.typography.bodySmall) },
                             onClick = { exportMenuOpen = false; onExportJson(activeBrushId) }
                         )
                     }
                 }
-
                 IconButton(
                     onClick = { showCreateDialog = true },
                     modifier = Modifier.testTag("brush_create_btn")
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "Simpan kuas baru", tint = AccentCoral, modifier = Modifier.size(22.dp))
                 }
-
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("brush_picker_close")
@@ -224,169 +278,304 @@ fun BrushPickerPanel(
                 }
             }
 
-            // Live search input
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Cari kuas...", style = MaterialTheme.typography.bodySmall, color = InkMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = InkPrimary),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = StudioBackdrop,
-                    unfocusedContainerColor = StudioBackdrop,
-                    focusedBorderColor = AccentIvory.copy(alpha = 0.6f),
-                    unfocusedBorderColor = StudioDivider
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag("brush_search_input")
-            )
+            // 2. Full-width ibisPaint-style live S-curve paper preview banner
+            if (liveBannerPreset != null) {
+                val bannerBmp = remember(
+                    liveBannerPreset.id,
+                    liveBannerPreset.styleKind,
+                    liveBannerPreset.diameterPx.roundToInt(),
+                    (liveBannerPreset.opacity * 100).roundToInt(),
+                    (liveBannerPreset.hardness * 100).roundToInt(),
+                    (liveBannerPreset.scatter * 100).roundToInt(),
+                    brushColor
+                ) {
+                    val useInk = brushColor.takeIf {
+                        val lum = (Color(it).red * 0.299f + Color(it).green * 0.587f + Color(it).blue * 0.114f)
+                        lum < 0.85f
+                    } ?: PaperPreviewInk
+                    BrushEngine.renderPreviewBitmap(liveBannerPreset, 680, 118, useInk)
+                }
 
-            // Category filter chip strip (Semua / Pena / Sketsa / Airbrush / Cat / Tekstur / Kustom)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PaperPreviewBg)
+                        .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+                        .testTag("brush_active_preview_banner")
+                ) {
+                    Image(
+                        bitmap = bannerBmp.asImageBitmap(),
+                        contentDescription = "Pratinjau ${liveBannerPreset.name}",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 12.dp, start = 4.dp, end = 4.dp)
+                    )
+                    Text(
+                        text = liveBannerPreset.name,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = PaperPreviewMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // 3. Dasar / Kustom tabs + Search toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                availableCategories.forEach { cat ->
-                    val isSelected = selectedCategory == cat
-                    Surface(
-                        onClick = { selectedCategory = cat },
-                        shape = RoundedCornerShape(50),
-                        color = if (isSelected) AccentCoral.copy(alpha = 0.22f) else StudioCard,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isSelected) AccentCoral else StudioDivider
-                        ),
-                        modifier = Modifier.testTag("brush_cat_${cat.lowercase()}")
-                    ) {
-                        Text(
-                            text = cat,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                            ),
-                            color = if (isSelected) AccentCoral else InkSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioBackdrop)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    BrushSourceTab(
+                        label = "Dasar",
+                        selected = selectedTab == "Dasar",
+                        testTag = "brush_tab_dasar",
+                        onClick = { selectedTab = "Dasar" },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BrushSourceTab(
+                        label = if (customCount > 0) "Kustom ($customCount)" else "Kustom",
+                        selected = selectedTab == "Kustom",
+                        testTag = "brush_tab_kustom",
+                        onClick = { selectedTab = "Kustom" },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (searchExpanded) AccentIvory else StudioCard)
+                        .clickable {
+                            searchExpanded = !searchExpanded
+                            if (!searchExpanded) onSearchChange("")
+                        }
+                        .testTag("brush_search_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = "Cari kuas",
+                        tint = if (searchExpanded) StudioBackdrop else AccentIvory,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
 
-            // Scrollable brush list with live stroke preview
-            LazyColumn(
+            AnimatedVisibility(
+                visible = searchExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Cari nama kuas...", style = MaterialTheme.typography.bodySmall, color = InkMuted) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = InkPrimary),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = StudioBackdrop,
+                        unfocusedContainerColor = StudioBackdrop,
+                        focusedBorderColor = AccentIvory.copy(alpha = 0.6f),
+                        unfocusedBorderColor = StudioDivider
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("brush_search_input")
+                )
+            }
+
+            // 4. Two-Pane Body (Left vertical category rail + Right brush list with smooth S-curve previews)
+            HorizontalDivider(color = StudioDivider)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 248.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .height(268.dp)
             ) {
-                items(filteredBrushes, key = { it.id }) { preset ->
-                    val selected = preset.id == activeBrushId
-                    var menuOpen by remember(preset.id) { mutableStateOf(false) }
-
-                    Row(
+                if (selectedTab == "Dasar") {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) StudioCardElevated else StudioCard)
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) AccentCoral else StudioDivider,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { onSelectBrush(preset.id) }
-                            .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
-                            .testTag("brush_item_${preset.id}"),
-                        verticalAlignment = Alignment.CenterVertically
+                            .width(66.dp)
+                            .fillMaxHeight()
+                            .background(StudioBackdrop)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        BrushStrokePreviewCanvas(
-                            preset = preset,
-                            strokeColor = previewTint,
-                            modifier = Modifier
-                                .width(88.dp)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(StudioBackdrop)
+                        BrushCategories.forEach { cat ->
+                            val selected = selectedCategory == cat.id
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedCategory = cat.id
+                                        detailBrushId = null
+                                    }
+                                    .background(if (selected) StudioSheet else Color.Transparent)
+                                    .padding(vertical = 9.dp)
+                                    .testTag("brush_cat_${cat.id.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .width(3.dp)
+                                            .height(26.dp)
+                                            .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                                            .background(AccentCoral)
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = cat.icon,
+                                        contentDescription = cat.label,
+                                        tint = if (selected) AccentCoral else InkSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = cat.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) InkPrimary else InkMuted,
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    VerticalDivider(color = StudioDivider)
+                }
+
+                // Right column: Brush list OR Detail tuning sub-panel
+                if (detailBrush != null) {
+                    BrushDetailPane(
+                        preset = detailBrush,
+                        hardness = brushHardness,
+                        spacing = brushSpacing,
+                        scatter = brushScatter,
+                        onBack = { detailBrushId = null },
+                        onHardnessChange = onHardnessChange,
+                        onSpacingChange = onSpacingChange,
+                        onScatterChange = onScatterChange,
+                        onRename = { renameTarget = detailBrush },
+                        onDuplicate = {
+                            onDuplicateBrush(detailBrush.id)
+                            detailBrushId = null
+                        },
+                        onDelete = {
+                            onDeleteBrush(detailBrush.id)
+                            detailBrushId = null
+                        },
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                } else if (filteredBrushes.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.Brush, contentDescription = null, tint = InkMuted, modifier = Modifier.size(30.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (selectedTab == "Kustom") "Belum ada kuas kustom" else "Kuas tidak ditemukan",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkPrimary
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        if (selectedTab == "Kustom") {
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = preset.name,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-                                color = InkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${preset.diameterPx.roundToInt()}px · Keras ${(preset.hardness * 100).roundToInt()}% · ${preset.category}",
-                                style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                                text = "Tekan tombol + di samping kuas mana saja untuk menyalin ke Kustom.",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = InkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "Opsi kuas", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                            }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false },
-                                modifier = Modifier.background(StudioCardElevated)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Duplikat", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { menuOpen = false; onDuplicateBrush(preset.id) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Ganti Nama", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { menuOpen = false; renameTarget = preset }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Ekspor .abr", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { menuOpen = false; onExportAbr(preset.id) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Ekspor .json", color = InkPrimary, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { menuOpen = false; onExportJson(preset.id) }
-                                )
-                                HorizontalDivider(color = StudioDivider)
-                                DropdownMenuItem(
-                                    text = { Text("Hapus", color = AccentCoral, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { menuOpen = false; onDeleteBrush(preset.id) }
-                                )
-                            }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(StudioSheet),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        items(filteredBrushes, key = { it.id }) { preset ->
+                            val selected = preset.id == activeBrushId
+                            BrushRowCard(
+                                preset = preset,
+                                selected = selected,
+                                onSelect = { onSelectBrush(preset.id) },
+                                onDuplicate = { onDuplicateBrush(preset.id) },
+                                onOpenDetail = {
+                                    onSelectBrush(preset.id)
+                                    detailBrushId = preset.id
+                                }
+                            )
                         }
                     }
                 }
             }
+            HorizontalDivider(color = StudioDivider)
 
-            HorizontalDivider(color = StudioDivider, modifier = Modifier.padding(vertical = 4.dp))
-
-            // Compact live brush tuning sliders
+            // 5. Fixed Bottom Sliders: Ketebalan & Opasitas (matching ibisPaint!)
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                BrushParamSlider("Ukuran", activeBrushSizePx, 1f..80f, "${activeBrushSizePx.roundToInt()} px", onSizeChange)
-                BrushParamSlider("Opasitas", activeBrushOpacity, 0.05f..1f, "${(activeBrushOpacity * 100).roundToInt()}%", onOpacityChange)
-                BrushParamSlider("Kekerasan", brushHardness, 0.05f..1f, "${(brushHardness * 100).roundToInt()}%", onHardnessChange)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        BrushParamSlider("Spasi", brushSpacing, 0.02f..1f, "${(brushSpacing * 100).roundToInt()}%", onSpacingChange)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        BrushParamSlider("Sebar", brushScatter, 0f..1f, "${(brushScatter * 100).roundToInt()}%", onScatterChange)
-                    }
-                }
+                BrushStepperSlider(
+                    label = "Ketebalan",
+                    value = activeBrushSizePx,
+                    range = 1f..100f,
+                    step = 1f,
+                    readout = String.format(Locale.US, "%.1fpx", activeBrushSizePx),
+                    testTag = "brush_size_slider",
+                    onValueChange = onSizeChange
+                )
+                BrushStepperSlider(
+                    label = "Opasitas",
+                    value = activeBrushOpacity,
+                    range = 0.05f..1f,
+                    step = 0.05f,
+                    readout = "${(activeBrushOpacity * 100).roundToInt()}%",
+                    testTag = "brush_opacity_slider",
+                    onValueChange = onOpacityChange
+                )
             }
         }
     }
@@ -410,6 +599,7 @@ fun BrushPickerPanel(
                 TextButton(
                     onClick = {
                         onCreateBrush(newName)
+                        selectedTab = "Kustom"
                         showCreateDialog = false
                     },
                     modifier = Modifier.testTag("brush_create_confirm")
@@ -450,25 +640,229 @@ fun BrushPickerPanel(
 }
 
 @Composable
-private fun BrushParamSlider(
+private fun BrushSourceTab(
     label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    readout: String,
-    onValueChange: (Float) -> Unit
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(34.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) AccentIvory else Color.Transparent)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 12.sp
+            ),
+            color = if (selected) StudioBackdrop else InkSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun BrushRowCard(
+    preset: BrushTipPreset,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onDuplicate: () -> Unit,
+    onOpenDetail: () -> Unit
+) {
+    val bmp = remember(preset.id, preset.styleKind, preset.diameterPx, preset.hardness, preset.opacity, preset.scatter) {
+        cachedPreviewBitmap(preset, 360, 74, PaperPreviewInk)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(PaperPreviewBg)
+            .border(
+                width = if (selected) 2.2.dp else 0.8.dp,
+                color = if (selected) AccentCoral else Color(0x33000000),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onSelect)
+            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .testTag("brush_item_${preset.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = Color(0xFF1A1C21),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = String.format(Locale.US, "%.1f", preset.diameterPx),
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = PaperPreviewMuted
+                )
+            }
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Goresan ${preset.name}",
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, Color(0x33000000), CircleShape)
+                    .clickable(onClick = onDuplicate),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Salin ke Kustom", tint = Color(0xFF282C35), modifier = Modifier.size(16.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, Color(0x33000000), CircleShape)
+                    .clickable(onClick = onOpenDetail),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "Atur ${preset.name}", tint = Color(0xFF282C35), modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrushDetailPane(
+    preset: BrushTipPreset,
+    hardness: Float,
+    spacing: Float,
+    scatter: Float,
+    onBack: () -> Unit,
+    onHardnessChange: (Float) -> Unit,
+    onSpacingChange: (Float) -> Unit,
+    onScatterChange: (Float) -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .background(StudioSheet)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = preset.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                color = InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onBack) {
+                Text("Kembali", color = AccentCoral, fontSize = 12.sp)
+            }
+        }
+
+        BrushStepperSlider("Keras", hardness, 0.05f..1f, 0.05f, "${(hardness * 100).roundToInt()}%", "brush_detail_hardness", onHardnessChange)
+        BrushStepperSlider("Spasi", spacing, 0.02f..0.8f, 0.04f, "${(spacing * 100).roundToInt()}%", "brush_detail_spacing", onSpacingChange)
+        BrushStepperSlider("Sebar", scatter, 0f..1f, 0.05f, "${(scatter * 100).roundToInt()}%", "brush_detail_scatter", onScatterChange)
+
+        HorizontalDivider(color = StudioDivider)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioPillButton("Duplikat", false, onDuplicate, "brush_detail_dup", modifier = Modifier.weight(1f))
+            StudioPillButton("Ubah Nama", false, onRename, "brush_detail_rename", modifier = Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(StudioCard)
+                .clickable(onClick = onDelete)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Hapus Kuas", style = MaterialTheme.typography.labelSmall, color = AccentCoral)
+        }
+    }
+}
+
+@Composable
+private fun BrushStepperSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    readout: String,
+    testTag: String,
+    onValueChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = InkSecondary,
             modifier = Modifier.width(56.dp),
             maxLines = 1
         )
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(StudioCard)
+                .clickable { onValueChange((value - step).coerceIn(range.start, range.endInclusive)) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Remove, contentDescription = "Kurangi $label", tint = InkPrimary, modifier = Modifier.size(14.dp))
+        }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
@@ -478,13 +872,25 @@ private fun BrushParamSlider(
                 activeTrackColor = AccentIvory,
                 inactiveTrackColor = StudioDivider
             ),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).testTag(testTag)
         )
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(StudioCard)
+                .clickable { onValueChange((value + step).coerceIn(range.start, range.endInclusive)) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = "Tambah $label", tint = InkPrimary, modifier = Modifier.size(14.dp))
+        }
         Text(
             text = readout,
-            style = NumericReadoutStyle.copy(fontSize = 10.sp),
+            style = NumericReadoutStyle.copy(fontSize = 10.5.sp),
             color = InkPrimary,
-            modifier = Modifier.width(38.dp),
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(42.dp),
             maxLines = 1
         )
     }
@@ -496,58 +902,20 @@ fun BrushStrokePreviewCanvas(
     strokeColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val pad = 10f
-        val dabs = if (preset.scatter > 0.05f) 18 else (28f / (0.6f + preset.spacing * 2.2f)).toInt().coerceIn(8, 28)
-        val baseRadius = ((preset.diameterPx / 80f) * 8f + 3f).coerceIn(3f, h * 0.34f)
-        val softness = (1f - preset.hardness.coerceIn(0f, 1f))
-        val alphaBase = preset.opacity.coerceIn(0.2f, 1f)
-
-        for (i in 0..dabs) {
-            val t = i.toFloat() / dabs.coerceAtLeast(1)
-            val x = pad + (w - pad * 2f) * t
-            val wave = sin(t * PI.toFloat() * 1.8f) * (h * 0.22f)
-            val scatterSeed = (i * 19.7f).toDouble()
-            val jx = if (preset.scatter > 0.02f) (sin(scatterSeed) * preset.scatter * 6f).toFloat() else 0f
-            val jy = if (preset.scatter > 0.02f) (cos(scatterSeed * 1.3) * preset.scatter * 7f).toFloat() else 0f
-            val taper = sin(t * PI.toFloat()).coerceIn(0.25f, 1f)
-            val r = (baseRadius * (0.45f + 0.55f * taper)).coerceAtLeast(2f)
-            val cx = x + jx
-            val cy = h * 0.5f + wave + jy
-
-            if (softness > 0.15f) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            strokeColor.copy(alpha = alphaBase * 0.85f),
-                            strokeColor.copy(alpha = alphaBase * (1f - softness) * 0.45f),
-                            Color.Transparent
-                        ),
-                        center = Offset(cx, cy),
-                        radius = r * (1f + softness * 0.65f)
-                    ),
-                    radius = r * (1f + softness * 0.65f),
-                    center = Offset(cx, cy)
-                )
-            } else {
-                drawCircle(
-                    color = strokeColor.copy(alpha = alphaBase),
-                    radius = r,
-                    center = Offset(cx, cy)
-                )
-            }
-        }
-        // crisp hint stroke center for hard brushes
-        if (preset.hardness > 0.85f && preset.scatter < 0.03f) {
-            drawLine(
-                color = strokeColor.copy(alpha = alphaBase * 0.35f),
-                start = Offset(pad, h * 0.5f),
-                end = Offset(pad + 2f, h * 0.5f),
-                strokeWidth = 2f,
-                cap = StrokeCap.Round
-            )
-        }
+    val bmp = remember(preset.id, preset.styleKind, preset.diameterPx, preset.hardness, preset.opacity, preset.scatter) {
+        cachedPreviewBitmap(preset, 240, 64, PaperPreviewInk)
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(PaperPreviewBg),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = preset.name,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }

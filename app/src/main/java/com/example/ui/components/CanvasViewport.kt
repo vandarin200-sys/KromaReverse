@@ -194,7 +194,6 @@ fun CanvasViewport(
     var lassoNormPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var dragRectStartNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var dragRectEndNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    var liveStrokeNorms by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var activeCursorScreen by remember { mutableStateOf<Offset?>(null) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -428,7 +427,6 @@ fun CanvasViewport(
                         screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
                             if (nx in 0f..1f && ny in 0f..1f) {
                                 strokeStarted = true
-                                liveStrokeNorms = listOf(nx to ny)
                                 latestOnStrokeStart(nx, ny)
                             }
                         }
@@ -450,7 +448,6 @@ fun CanvasViewport(
                         if (activeCount >= 2) {
                             if (strokeStarted && !strokeCancelledForMultitouch) {
                                 strokeCancelledForMultitouch = true
-                                liveStrokeNorms = emptyList()
                                 activeCursorScreen = null
                                 latestOnStrokeEnd()
                             }
@@ -546,10 +543,8 @@ fun CanvasViewport(
                                             val cy = ny.coerceIn(0f, 1f)
                                             if (!strokeStarted) {
                                                 strokeStarted = true
-                                                liveStrokeNorms = listOf(cx to cy)
                                                 latestOnStrokeStart(cx, cy)
                                             } else {
-                                                liveStrokeNorms = (liveStrokeNorms + (cx to cy)).takeLast(240)
                                                 latestOnStrokeMove(cx, cy)
                                             }
                                         }
@@ -607,7 +602,6 @@ fun CanvasViewport(
                     } while (event.changes.any { it.pressed })
 
                     if (strokeStarted && !strokeCancelledForMultitouch) latestOnStrokeEnd()
-                    liveStrokeNorms = emptyList()
                     activeCursorScreen = null
                     isRotatingGesture = false
                     rotationSnapped = false
@@ -902,26 +896,6 @@ fun CanvasViewport(
                             radius = rPx,
                             center = Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
                         )
-                    }
-                }
-
-                // Zero-latency live brush preview path
-                if (liveStrokeNorms.isNotEmpty() && !brushMaskMode && activeTool == CanvasTool.BRUSH) {
-                    val strokeW = (brushSizePx * (docRect.width / 320f)).coerceIn(2f, 220f)
-                    val previewColor = Color(brushColor).copy(alpha = brushOpacity.coerceIn(0.05f, 1f))
-                    if (liveStrokeNorms.size == 1) {
-                        val (nx, ny) = liveStrokeNorms.first()
-                        drawCircle(previewColor, strokeW * 0.5f, Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height))
-                    } else {
-                        val p = Path().apply {
-                            val first = liveStrokeNorms.first()
-                            moveTo(docRect.left + first.first * docRect.width, docRect.top + first.second * docRect.height)
-                            for (i in 1 until liveStrokeNorms.size) {
-                                val pt = liveStrokeNorms[i]
-                                lineTo(docRect.left + pt.first * docRect.width, docRect.top + pt.second * docRect.height)
-                            }
-                        }
-                        drawPath(p, previewColor, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
                 }
             }

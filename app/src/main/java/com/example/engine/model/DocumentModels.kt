@@ -517,6 +517,25 @@ data class Lut3D(
     }
 }
 
+enum class BrushStyleKind {
+    SMOOTH_PEN,
+    TAPER_PEN,
+    BLEED_PEN,
+    MAPPING_PEN,
+    CALLIGRAPHY,
+    FLAT_BRUSH,
+    IMPASTO_BRISTLE,
+    AIRBRUSH,
+    AIRBRUSH_PARTICLE,
+    PENCIL_GRAIN,
+    CHARCOAL,
+    WATERCOLOR_WET,
+    MARKER,
+    PARALLEL_PEN,
+    SPLATTER,
+    SOFT_GLOW
+}
+
 data class BrushTipPreset(
     val id: String,
     val name: String,
@@ -527,7 +546,14 @@ data class BrushTipPreset(
     val scatter: Float = 0f,
     val tier: CompatibilityTier = CompatibilityTier.NATIVE_GPU,
     val source: String = "Studio",
-    val category: String = "Kustom"
+    val category: String = "Kustom",
+    val styleKind: BrushStyleKind = BrushStyleKind.SMOOTH_PEN,
+    val aspectRatio: Float = 1f,
+    val nibAngleDeg: Float = 38f,
+    val taperAmount: Float = 0f,
+    val grainStrength: Float = 0f,
+    val bleedAmount: Float = 0f,
+    val isBuiltIn: Boolean = true
 )
 
 data class GradientPreset(

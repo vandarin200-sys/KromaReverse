@@ -7,6 +7,7 @@ import com.example.engine.model.ActionStep
 import com.example.engine.model.BevelDirection
 import com.example.engine.model.BevelStyle
 import com.example.engine.model.BlendMode
+import com.example.engine.model.BrushStyleKind
 import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.CompatibilityTier
 import com.example.engine.model.ContourCurve
@@ -740,6 +741,13 @@ object ActionStyleLibraryRepository {
         put("tier", b.tier.name)
         put("source", b.source)
         put("category", b.category)
+        put("styleKind", b.styleKind.name)
+        put("aspectRatio", b.aspectRatio.toDouble())
+        put("nibAngleDeg", b.nibAngleDeg.toDouble())
+        put("taperAmount", b.taperAmount.toDouble())
+        put("grainStrength", b.grainStrength.toDouble())
+        put("bleedAmount", b.bleedAmount.toDouble())
+        put("isBuiltIn", b.isBuiltIn)
     }
 
     private fun brushFromJson(o: JSONObject): BrushTipPreset = BrushTipPreset(
@@ -752,6 +760,13 @@ object ActionStyleLibraryRepository {
         scatter = o.optDouble("scatter", 0.0).toFloat().coerceIn(0f, 1f),
         tier = runCatching { CompatibilityTier.valueOf(o.optString("tier")) }.getOrDefault(CompatibilityTier.NATIVE_GPU),
         source = o.optString("source", "JSON"),
-        category = o.optString("category", "Kustom").ifBlank { "Kustom" }
+        category = o.optString("category", "Kustom").ifBlank { "Kustom" },
+        styleKind = runCatching { BrushStyleKind.valueOf(o.optString("styleKind", "SMOOTH_PEN")) }.getOrDefault(BrushStyleKind.SMOOTH_PEN),
+        aspectRatio = o.optDouble("aspectRatio", 1.0).toFloat().coerceIn(0.15f, 1f),
+        nibAngleDeg = o.optDouble("nibAngleDeg", 38.0).toFloat().coerceIn(-90f, 90f),
+        taperAmount = o.optDouble("taperAmount", 0.0).toFloat().coerceIn(0f, 1f),
+        grainStrength = o.optDouble("grainStrength", 0.0).toFloat().coerceIn(0f, 1f),
+        bleedAmount = o.optDouble("bleedAmount", 0.0).toFloat().coerceIn(0f, 1f),
+        isBuiltIn = o.optBoolean("isBuiltIn", false)
     )
 }
