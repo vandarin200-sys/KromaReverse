@@ -191,9 +191,6 @@ fun AppSettingsSheet(
             AppSettingToggle("Border Kanvas", appearance.showBorder, "settings_toggle_border") { v ->
                 onUpdateAppearance { it.copy(showBorder = v) }
             }
-            AppSettingToggle("Bayangan Kanvas", appearance.showShadow, "settings_toggle_shadow") { v ->
-                onUpdateAppearance { it.copy(showShadow = v) }
-            }
 
             HorizontalDivider(color = StudioDivider)
 

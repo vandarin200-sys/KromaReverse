@@ -727,7 +727,7 @@ data class LoupeState(
 data class CanvasAppearanceSettings(
     val workspaceColor: Int = 0xFF14161A.toInt(),
     val showBorder: Boolean = true,
-    val showShadow: Boolean = true,
+    val showShadow: Boolean = false,
     val showRuler: Boolean = false,
     val showGrid: Boolean = false,
     val gridSizePx: Int = 64,

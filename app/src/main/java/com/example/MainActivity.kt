@@ -112,6 +112,8 @@ import com.example.ui.components.CoachMarkBubble
 import com.example.ui.components.CoachMarkStep
 import com.example.ui.components.ColorPickerPanel
 import com.example.ui.components.CropEdgesOverlay
+import com.example.ui.components.DrawingRulerOverlay
+import com.example.ui.components.RulerPopover
 import com.example.ui.components.rememberCoachMarkState
 import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
@@ -311,6 +313,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         when (screen) {
             AppScreen.HOME -> LandingScreen(
                 projects = state.recentProjects,
+                groups = state.projectGroups,
                 onOpenProject = vm::openProject,
                 onCreateBlank = vm::createBlankProject,
                 onImportImage = {
@@ -318,6 +321,11 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 },
                 onImportFile = { homeFileImporter.launch(arrayOf("*/*")) },
                 onDeleteProject = vm::deleteProject,
+                onRenameProject = vm::renameProject,
+                onCreateGroup = vm::createProjectGroup,
+                onUpdateGroup = vm::updateProjectGroup,
+                onDeleteGroup = vm::deleteProjectGroup,
+                onAssignProjectToGroup = vm::assignProjectToGroup,
                 onOpenSettings = { vm.toggleAppSettingsSheet(true) }
             )
 
@@ -325,6 +333,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 BackHandler {
                     when {
                         state.activeTextEditor != null -> vm.cancelTextEditor()
+                        state.rulerPopoverOpen -> vm.toggleRulerPopover(false)
                         state.brushPickerOpen -> vm.dismissBrushPicker()
                         state.colorPickerOpen -> vm.dismissColorPicker()
                         state.toolPopoverOpen -> vm.dismissToolPopover()
@@ -700,6 +709,15 @@ private fun KromaStudioScreen(
                                         onDragEdgeDelta = vm::updateCropEdge
                                     )
                                 }
+                                if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
+                                    DrawingRulerOverlay(
+                                        ruler = state.drawingRuler,
+                                        docWidth = state.document.width,
+                                        docHeight = state.document.height,
+                                        viewportTransform = viewportTransform,
+                                        onUpdateRuler = vm::updateDrawingRuler
+                                    )
+                                }
                                 if (state.activeTextEditor == null) {
                                     StudioMicroHeader(
                                         canUndo = state.canUndo,
@@ -708,7 +726,7 @@ private fun KromaStudioScreen(
                                         selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
                                         handActive = isTransformGroupTool(state.activeTool),
                                         shapeActive = isShapeOrFillGroupTool(state.activeTool),
-                                        rulerActive = state.canvasAppearance.showRuler,
+                                        rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
                                         openDocCount = state.openDocuments.size,
                                         onUndo = vm::undo,
                                         onRedo = vm::redo,
@@ -725,7 +743,7 @@ private fun KromaStudioScreen(
                                             val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.SHAPE
                                             vm.selectTool(next)
                                         },
-                                        onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
+                                        onOpenCanvasSettings = { vm.toggleRulerPopover() },
                                         onOpenOverflow = { overflowSheetOpen = true },
                                         modifier = Modifier.align(Alignment.TopCenter)
                                     )
@@ -897,6 +915,15 @@ private fun KromaStudioScreen(
                                     onDragEdgeDelta = vm::updateCropEdge
                                 )
                             }
+                            if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
+                                DrawingRulerOverlay(
+                                    ruler = state.drawingRuler,
+                                    docWidth = state.document.width,
+                                    docHeight = state.document.height,
+                                    viewportTransform = viewportTransform,
+                                    onUpdateRuler = vm::updateDrawingRuler
+                                )
+                            }
                             if (state.activeTextEditor == null) {
                                 StudioMicroHeader(
                                     canUndo = state.canUndo,
@@ -905,7 +932,7 @@ private fun KromaStudioScreen(
                                     selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
                                     handActive = isTransformGroupTool(state.activeTool),
                                     shapeActive = isShapeOrFillGroupTool(state.activeTool),
-                                    rulerActive = state.canvasAppearance.showRuler,
+                                    rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
                                     openDocCount = state.openDocuments.size,
                                     onUndo = vm::undo,
                                     onRedo = vm::redo,
@@ -922,7 +949,7 @@ private fun KromaStudioScreen(
                                         val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else CanvasTool.SHAPE
                                         vm.selectTool(next)
                                     },
-                                    onOpenCanvasSettings = { vm.toggleCanvasSettingsSheet(true) },
+                                    onOpenCanvasSettings = { vm.toggleRulerPopover() },
                                     onOpenOverflow = { overflowSheetOpen = true },
                                     modifier = Modifier.align(Alignment.TopCenter)
                                 )
@@ -965,6 +992,49 @@ private fun KromaStudioScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Dismiss scrim + ibisPaint-style floating RulerPopover anchored below header Ruler button
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.rulerPopoverOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = { vm.toggleRulerPopover(false) }
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 56.dp, end = 8.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {}
+                                )
+                        ) {
+                            RulerPopover(
+                                ruler = state.drawingRuler,
+                                appearance = state.canvasAppearance,
+                                zoomPercent = (state.zoomReadout * 100f).toInt(),
+                                onUpdateRuler = vm::updateDrawingRuler,
+                                onAddStraightPreset = vm::addStraightRulerPreset,
+                                onSelectStraightPreset = vm::selectStraightRulerPreset,
+                                onDeleteStraightPreset = vm::deleteSelectedStraightRulerPreset,
+                                onZoomCommand = vm::sendZoomCommand,
+                                onUpdateAppearance = vm::updateCanvasAppearance,
+                                onAddHGuide = { vm.addHorizontalGuide(0.5f) },
+                                onAddVGuide = { vm.addVerticalGuide(0.5f) },
+                                onClearGuides = vm::clearGuides
+                            )
                         }
                     }
                 }

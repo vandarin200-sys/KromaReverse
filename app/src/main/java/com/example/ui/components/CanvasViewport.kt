@@ -725,9 +725,8 @@ fun CanvasViewport(
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (docRect.width <= 1f || docRect.height <= 1f) return@Canvas
-            val frameRadius = if (zoom > 2.5f) 0f else 8.dp.toPx()
-            val clipRounded = Path().apply {
-                addRoundRect(RoundRect(rect = docRect, cornerRadius = CornerRadius(frameRadius, frameRadius)))
+            val clipRectPath = Path().apply {
+                addRect(docRect)
             }
 
             withTransform({
@@ -735,18 +734,10 @@ fun CanvasViewport(
                     rotate(degrees = canvasRotationDeg, pivot = docRect.center)
                 }
             }) {
-            if (appearance.showShadow) {
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    topLeft = Offset(docRect.left, docRect.top + 8.dp.toPx()),
-                    size = docRect.size,
-                    cornerRadius = CornerRadius(frameRadius + 2f, frameRadius + 2f)
-                )
-            }
 
             val filterQuality = FilterQuality.High
 
-            clipPath(clipRounded) {
+            clipPath(clipRectPath) {
                 when (canvasBackdropMode) {
                     CanvasBackdropMode.WHITE -> drawRect(Color(0xFFF3F3F1), topLeft = docRect.topLeft, size = docRect.size)
                     CanvasBackdropMode.LIGHT_CHECK -> {
@@ -935,13 +926,12 @@ fun CanvasViewport(
                 }
             }
 
-            // Optional crisp canvas border
+            // Optional crisp sharp-cornered canvas border
             if (appearance.showBorder) {
-                drawRoundRect(
+                drawRect(
                     color = StudioDivider,
                     topLeft = docRect.topLeft,
                     size = docRect.size,
-                    cornerRadius = CornerRadius(frameRadius, frameRadius),
                     style = Stroke(width = 1.dp.toPx())
                 )
             }

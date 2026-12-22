@@ -15,6 +15,7 @@ import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.FontRepository
 import com.example.engine.data.GoogleFontResult
+import com.example.engine.data.ProjectGroup
 import com.example.engine.data.ProjectRecord
 import com.example.engine.data.ProjectRepository
 import com.example.engine.data.SamplePlate
@@ -37,7 +38,12 @@ import com.example.engine.model.CompatibilityTier
 import com.example.engine.model.CurveChannel
 import com.example.engine.model.CurvePoint
 import com.example.engine.model.DrawerTab
+import com.example.engine.model.DrawingRulerState
+import com.example.engine.model.DrawingRulerType
 import com.example.engine.model.FallbackNotice
+import com.example.engine.model.RulerGeometry
+import com.example.engine.model.RulerGuidePreset
+import com.example.engine.model.SymmetryRulerType
 import com.example.engine.model.GradientPreset
 import com.example.engine.model.HistoryEntry
 import com.example.engine.model.ImportedLayerStyle
@@ -123,6 +129,7 @@ data class PlacementState(
 data class KromaUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
     val recentProjects: List<ProjectRecord> = emptyList(),
+    val projectGroups: List<ProjectGroup> = emptyList(),
     val openDocuments: List<KromaDocument> = emptyList(),
     val activeDocId: String? = null,
     val dirtyFlags: Map<String, Boolean> = emptyMap(),
@@ -212,6 +219,8 @@ data class KromaUiState(
     val zoomCommand: ZoomCommandEvent? = null,
     val showCanvasSettingsSheet: Boolean = false,
     val showAppSettingsSheet: Boolean = false,
+    val rulerPopoverOpen: Boolean = false,
+    val drawingRuler: DrawingRulerState = DrawingRulerState(),
     val coachResetToken: Int = 0,
     val cropFrame: CropFrameState = CropFrameState(),
     // Advanced Layer management, multi-select, clipboard & search
@@ -259,6 +268,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var renderJob: Job? = null
     private var hudJob: Job? = null
     private var lastStrokeNorm: Pair<Float, Float>? = null
+    private var strokeAnchorNorm: Pair<Float, Float>? = null
     private var strokeUndoRecorded = false
     private var smudgeSampleColor: Int = Color.TRANSPARENT
     private var isCommittingText = false
@@ -401,6 +411,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     ActionStyleLibraryRepository.loadBrushes(ctx)
                 )
             }
+            val savedGroups = withContext(Dispatchers.IO) { ProjectRepository.loadGroups(ctx) }
             val prefs = ctx.getSharedPreferences(TEXT_PREFS_NAME, Context.MODE_PRIVATE)
             val savedOptionName = prefs.getString(PREF_FONT_OPTION, com.example.engine.model.TextFontOption.SANS_BOLD.name)
             val savedOption = runCatching {
@@ -419,19 +430,26 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val savedAppearance = CanvasAppearanceSettings(
                 workspaceColor = appPrefs.getInt(PREF_WORKSPACE_COLOR, 0xFF14161A.toInt()),
                 showBorder = appPrefs.getBoolean(PREF_SHOW_BORDER, true),
-                showShadow = appPrefs.getBoolean(PREF_SHOW_SHADOW, true),
+                showShadow = false,
                 showRuler = appPrefs.getBoolean(PREF_SHOW_RULER, false),
                 showGrid = appPrefs.getBoolean(PREF_SHOW_GRID, false),
                 gridSizePx = appPrefs.getInt(PREF_GRID_SIZE_PX, 64).coerceIn(16, 256),
                 snapToGrid = appPrefs.getBoolean(PREF_SNAP_TO_GRID, false),
                 showCenterGuide = appPrefs.getBoolean(PREF_SHOW_CENTER_GUIDE, true)
             )
+            val savedRuler = DrawingRulerState(
+                rulerColor = appPrefs.getInt(PREF_RULER_COLOR, 0xFFE53935.toInt()),
+                symmetryColor = appPrefs.getInt(PREF_SYMMETRY_COLOR, 0xFF1E88E5.toInt()),
+                spacingPx = appPrefs.getFloat(PREF_RULER_SPACING_PX, 96f).coerceIn(36f, 220f)
+            )
             _uiState.update {
                 it.copy(
                     recentProjects = projects,
+                    projectGroups = savedGroups,
                     customFonts = fonts,
                     canvasBackdropMode = savedBackdrop,
                     canvasAppearance = savedAppearance,
+                    drawingRuler = savedRuler,
                     lastUsedFontOption = savedOption,
                     lastUsedCustomFontId = matchedCustom?.id,
                     lastUsedCustomFontName = matchedCustom?.name,
@@ -577,7 +595,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Duplikat dibuat")
     }
 
-    fun createBlankProject(width: Int, height: Int, label: String) {
+    fun createBlankProject(width: Int, height: Int, label: String, groupId: String? = null) {
         val id = java.util.UUID.randomUUID().toString()
         val blankBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.WHITE)
@@ -600,6 +618,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             referenceComposite = blankBmp.copy(Bitmap.Config.ARGB_8888, false)
         )
         activateDocument(doc, markDirty = true, resetHistory = true)
+        if (!groupId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val updated = withContext(Dispatchers.IO) {
+                    ProjectRepository.saveSnapshot(getApplication(), doc, doc.referenceComposite)
+                    ProjectRepository.assignProjectToGroup(getApplication(), id, groupId)
+                }
+                _uiState.update { it.copy(recentProjects = updated) }
+            }
+        }
         showHud("Project baru siap")
     }
 
@@ -639,6 +666,73 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 ProjectRepository.deleteProject(getApplication(), id)
             }
             _uiState.update { it.copy(recentProjects = updated) }
+        }
+    }
+
+    fun renameProject(id: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        sessionDocCache[id]?.let { cached ->
+            sessionDocCache[id] = cached.copy(name = trimmed)
+        }
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                ProjectRepository.renameProject(getApplication(), id, trimmed)
+            }
+            _uiState.update { s ->
+                s.copy(
+                    recentProjects = updated,
+                    openDocuments = s.openDocuments.map { d -> if (d.id == id) d.copy(name = trimmed) else d },
+                    document = s.document?.let { d -> if (d.id == id) d.copy(name = trimmed) else d }
+                )
+            }
+            showHud("Nama project diperbarui")
+        }
+    }
+
+    fun createProjectGroup(name: String, colorArgb: Int, onCreated: ((ProjectGroup) -> Unit)? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            val (groups, created) = withContext(Dispatchers.IO) {
+                ProjectRepository.createGroup(getApplication(), trimmed, colorArgb)
+            }
+            _uiState.update { it.copy(projectGroups = groups) }
+            onCreated?.invoke(created)
+            showHud("Grup \"${created.name}\" dibuat")
+        }
+    }
+
+    fun updateProjectGroup(groupId: String, newName: String, newColorArgb: Int) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            val groups = withContext(Dispatchers.IO) {
+                ProjectRepository.updateGroup(getApplication(), groupId, trimmed, newColorArgb)
+            }
+            _uiState.update { it.copy(projectGroups = groups) }
+            showHud("Grup diperbarui")
+        }
+    }
+
+    fun deleteProjectGroup(groupId: String) {
+        viewModelScope.launch {
+            val (groups, projects) = withContext(Dispatchers.IO) {
+                ProjectRepository.deleteGroup(getApplication(), groupId)
+            }
+            _uiState.update { it.copy(projectGroups = groups, recentProjects = projects) }
+            showHud("Grup dihapus")
+        }
+    }
+
+    fun assignProjectToGroup(projectId: String, groupId: String?) {
+        viewModelScope.launch {
+            val projects = withContext(Dispatchers.IO) {
+                ProjectRepository.assignProjectToGroup(getApplication(), projectId, groupId)
+            }
+            _uiState.update { it.copy(recentProjects = projects) }
+            val label = _uiState.value.projectGroups.firstOrNull { it.id == groupId }?.name ?: "Tanpa Grup"
+            showHud("Dipindahkan ke $label")
         }
     }
 
@@ -1784,12 +1878,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun beginBrushStroke(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
-        lastStrokeNorm = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
+        val sx = normX.coerceIn(0f, 1f)
+        val sy = normY.coerceIn(0f, 1f)
+        strokeAnchorNorm = sx to sy
+        lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
             pushHistory(doc)
             strokeUndoRecorded = true
-            paintMaskSegment(normX, normY, normX, normY)
+            paintMaskSegment(sx, sy, sx, sy)
             return
         }
         // Snapshot undo once per stroke before modifying pixels
@@ -1801,12 +1898,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: targetDoc.layers.lastOrNull { it.kind == LayerKind.RASTER }
             val bmp = layer?.bitmap?.takeIf { !it.isRecycled }
             smudgeSampleColor = if (bmp != null) {
-                val px = (normX.coerceIn(0f, 1f) * (bmp.width - 1)).toInt()
-                val py = (normY.coerceIn(0f, 1f) * (bmp.height - 1)).toInt()
+                val px = (sx * (bmp.width - 1)).toInt()
+                val py = (sy * (bmp.height - 1)).toInt()
                 bmp.getPixel(px, py)
             } else Color.TRANSPARENT
         }
-        paintLayerSegment(targetDoc, normX, normY, normX, normY, isFirstDab = true)
+        paintLayerSegment(targetDoc, sx, sy, sx, sy, isFirstDab = true)
     }
 
     /** Continues the active stroke smoothly from the previous normalized point. */
@@ -1814,8 +1911,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val doc = state.document ?: return
         val prev = lastStrokeNorm ?: (normX to normY)
-        val cx = normX.coerceIn(0f, 1f)
-        val cy = normY.coerceIn(0f, 1f)
+        val anchor = strokeAnchorNorm ?: prev
+        val rawX = normX.coerceIn(0f, 1f)
+        val rawY = normY.coerceIn(0f, 1f)
+        val (cx, cy) = RulerGeometry.snapStrokePoint(
+            ruler = state.drawingRuler,
+            startNormX = anchor.first,
+            startNormY = anchor.second,
+            curNormX = rawX,
+            curNormY = rawY,
+            docW = doc.width,
+            docH = doc.height
+        )
         lastStrokeNorm = cx to cy
 
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
@@ -1828,6 +1935,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Finalizes the active stroke and triggers a crisp immediate composite refresh. */
     fun endBrushStroke() {
         lastStrokeNorm = null
+        strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
@@ -1928,24 +2036,38 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val canvas = Canvas(workBmp)
-        if (state.activeTool == CanvasTool.BRUSH && scatter > 0.03f && brushPreset != null) {
-            val dx = x1 - x0
-            val dy = y1 - y0
-            val dist = kotlin.math.hypot(dx, dy)
-            val stepPx = (strokeWidth * state.brushSpacing.coerceIn(0.08f, 0.8f)).coerceAtLeast(3f)
-            val steps = (dist / stepPx).toInt().coerceIn(1, 24)
-            paint.style = Paint.Style.FILL
-            for (s in 0..steps) {
-                val t = if (steps == 0) 0f else s.toFloat() / steps.toFloat()
-                val seed = ((x0 + dx * t) * 73.1f + (y0 + dy * t) * 37.7f + s * 19.3f).toDouble()
-                val jx = (kotlin.math.sin(seed) * scatter * strokeWidth * 1.15f).toFloat()
-                val jy = (kotlin.math.cos(seed * 1.7) * scatter * strokeWidth * 1.15f).toFloat()
-                canvas.drawCircle(x0 + dx * t + jx, y0 + dy * t + jy, strokeWidth * 0.48f, paint)
+        val segments = RulerGeometry.expandSymmetrySegments(
+            ruler = state.drawingRuler,
+            x0 = x0,
+            y0 = y0,
+            x1 = x1,
+            y1 = y1,
+            bmpW = workBmp.width.toFloat(),
+            bmpH = workBmp.height.toFloat()
+        )
+        segments.forEach { seg ->
+            val sx0 = seg[0]; val sy0 = seg[1]; val sx1 = seg[2]; val sy1 = seg[3]
+            if (state.activeTool == CanvasTool.BRUSH && scatter > 0.03f && brushPreset != null) {
+                val dx = sx1 - sx0
+                val dy = sy1 - sy0
+                val dist = kotlin.math.hypot(dx, dy)
+                val stepPx = (strokeWidth * state.brushSpacing.coerceIn(0.08f, 0.8f)).coerceAtLeast(3f)
+                val steps = (dist / stepPx).toInt().coerceIn(1, 24)
+                val prevStyle = paint.style
+                paint.style = Paint.Style.FILL
+                for (s in 0..steps) {
+                    val t = if (steps == 0) 0f else s.toFloat() / steps.toFloat()
+                    val seed = ((sx0 + dx * t) * 73.1f + (sy0 + dy * t) * 37.7f + s * 19.3f).toDouble()
+                    val jx = (kotlin.math.sin(seed) * scatter * strokeWidth * 1.15f).toFloat()
+                    val jy = (kotlin.math.cos(seed * 1.7) * scatter * strokeWidth * 1.15f).toFloat()
+                    canvas.drawCircle(sx0 + dx * t + jx, sy0 + dy * t + jy, strokeWidth * 0.48f, paint)
+                }
+                paint.style = prevStyle
+            } else if (paint.style == Paint.Style.FILL) {
+                canvas.drawCircle(sx1, sy1, strokeWidth * 0.5f, paint)
+            } else {
+                canvas.drawLine(sx0, sy0, sx1, sy1, paint)
             }
-        } else if (paint.style == Paint.Style.FILL) {
-            canvas.drawCircle(x1, y1, strokeWidth * 0.5f, paint)
-        } else {
-            canvas.drawLine(x0, y0, x1, y1, paint)
         }
 
         val updatedLayers = doc.layers.toMutableList()
@@ -3082,6 +3204,86 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showAppSettingsSheet = open ?: !it.showAppSettingsSheet) }
     }
 
+    fun toggleRulerPopover(open: Boolean? = null) {
+        _uiState.update { s ->
+            val next = open ?: !s.rulerPopoverOpen
+            s.copy(
+                rulerPopoverOpen = next,
+                toolPopoverOpen = if (next) false else s.toolPopoverOpen,
+                colorPickerOpen = if (next) false else s.colorPickerOpen,
+                brushPickerOpen = if (next) false else s.brushPickerOpen
+            )
+        }
+    }
+
+    fun updateDrawingRuler(transform: (DrawingRulerState) -> DrawingRulerState) {
+        var nextRuler: DrawingRulerState? = null
+        _uiState.update { s ->
+            val next = transform(s.drawingRuler)
+            nextRuler = next
+            s.copy(drawingRuler = next)
+        }
+        nextRuler?.let { r ->
+            getApplication<Application>().getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_RULER_COLOR, r.rulerColor)
+                .putInt(PREF_SYMMETRY_COLOR, r.symmetryColor)
+                .putFloat(PREF_RULER_SPACING_PX, r.spacingPx)
+                .apply()
+        }
+    }
+
+    fun addStraightRulerPreset() {
+        _uiState.update { s ->
+            val r = s.drawingRuler
+            val idx = r.savedStraightRulers.size + 1
+            val preset = RulerGuidePreset(
+                id = java.util.UUID.randomUUID().toString(),
+                name = "Lurus $idx",
+                centerNormX = r.centerNormX,
+                centerNormY = r.centerNormY,
+                angleDeg = r.angleDeg
+            )
+            s.copy(
+                drawingRuler = r.copy(
+                    type = DrawingRulerType.STRAIGHT,
+                    savedStraightRulers = r.savedStraightRulers + preset,
+                    selectedPresetId = preset.id
+                )
+            )
+        }
+        showHud("Penggaris lurus ditambahkan")
+    }
+
+    fun selectStraightRulerPreset(preset: RulerGuidePreset) {
+        _uiState.update { s ->
+            s.copy(
+                drawingRuler = s.drawingRuler.copy(
+                    type = DrawingRulerType.STRAIGHT,
+                    centerNormX = preset.centerNormX,
+                    centerNormY = preset.centerNormY,
+                    angleDeg = preset.angleDeg,
+                    selectedPresetId = preset.id
+                )
+            )
+        }
+    }
+
+    fun deleteSelectedStraightRulerPreset() {
+        _uiState.update { s ->
+            val r = s.drawingRuler
+            val targetId = r.selectedPresetId ?: r.savedStraightRulers.lastOrNull()?.id ?: return@update s
+            val nextList = r.savedStraightRulers.filterNot { it.id == targetId }
+            s.copy(
+                drawingRuler = r.copy(
+                    savedStraightRulers = nextList,
+                    selectedPresetId = nextList.lastOrNull()?.id
+                )
+            )
+        }
+        showHud("Penggaris lurus dihapus")
+    }
+
     fun resetCoachMarks() {
         com.example.ui.components.CoachMarkPreferences(getApplication()).resetAll()
         _uiState.update { it.copy(coachResetToken = it.coachResetToken + 1) }
@@ -4113,5 +4315,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREF_GRID_SIZE_PX = "grid_size_px"
         private const val PREF_SNAP_TO_GRID = "snap_to_grid"
         private const val PREF_SHOW_CENTER_GUIDE = "show_center_guide"
+        private const val PREF_RULER_COLOR = "ruler_color"
+        private const val PREF_SYMMETRY_COLOR = "symmetry_color"
+        private const val PREF_RULER_SPACING_PX = "ruler_spacing_px"
     }
 }

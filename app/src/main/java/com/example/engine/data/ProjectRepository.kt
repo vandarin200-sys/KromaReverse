@@ -16,6 +16,13 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
+data class ProjectGroup(
+    val id: String,
+    val name: String,
+    val colorArgb: Int = 0xFFE86E50.toInt(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class ProjectRecord(
     val id: String,
     val name: String,
@@ -24,7 +31,8 @@ data class ProjectRecord(
     val layerCount: Int,
     val updatedAtMs: Long,
     val thumbnailPath: String? = null,
-    val samplePlate: String? = null
+    val samplePlate: String? = null,
+    val groupId: String? = null
 )
 
 /**
@@ -36,12 +44,16 @@ object ProjectRepository {
 
     private const val DIR_NAME = "kroma_projects"
     private const val INDEX_FILE = "index.json"
+    private const val GROUPS_FILE = "groups.json"
 
     private fun projectDir(context: Context): File =
         File(context.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
 
     private fun indexFile(context: Context): File =
         File(projectDir(context), INDEX_FILE)
+
+    private fun groupsFile(context: Context): File =
+        File(projectDir(context), GROUPS_FILE)
 
     private fun manifestFile(dir: File, docId: String): File =
         File(dir, "${docId}_manifest.json")
@@ -67,7 +79,8 @@ object ProjectRepository {
                             layerCount = o.optInt("layerCount", 1),
                             updatedAtMs = o.optLong("updatedAt", System.currentTimeMillis()),
                             thumbnailPath = thumb,
-                            samplePlate = o.optString("samplePlate", "").takeIf { it.isNotBlank() }
+                            samplePlate = o.optString("samplePlate", "").takeIf { it.isNotBlank() },
+                            groupId = o.optString("groupId", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -88,10 +101,108 @@ object ProjectRepository {
                     put("updatedAt", rec.updatedAtMs)
                     if (rec.thumbnailPath != null) put("thumb", rec.thumbnailPath)
                     if (rec.samplePlate != null) put("samplePlate", rec.samplePlate)
+                    if (rec.groupId != null) put("groupId", rec.groupId)
                 }
             )
         }
         indexFile(context).writeText(arr.toString())
+    }
+
+    fun loadGroups(context: Context): List<ProjectGroup> {
+        val file = groupsFile(context)
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val id = o.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                    val name = o.optString("name", "").trim().takeIf { it.isNotBlank() } ?: continue
+                    add(
+                        ProjectGroup(
+                            id = id,
+                            name = name,
+                            colorArgb = o.optInt("color", 0xFFE86E50.toInt()),
+                            createdAtMs = o.optLong("createdAt", 0L)
+                        )
+                    )
+                }
+            }.sortedBy { it.createdAtMs }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeGroups(context: Context, groups: List<ProjectGroup>) {
+        val arr = JSONArray()
+        groups.forEach { g ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("color", g.colorArgb)
+                    put("createdAt", g.createdAtMs)
+                }
+            )
+        }
+        groupsFile(context).writeText(arr.toString())
+    }
+
+    fun createGroup(context: Context, name: String, colorArgb: Int): Pair<List<ProjectGroup>, ProjectGroup> {
+        val trimmed = name.trim().ifBlank { "Grup Baru" }
+        val created = ProjectGroup(
+            id = java.util.UUID.randomUUID().toString(),
+            name = trimmed,
+            colorArgb = colorArgb,
+            createdAtMs = System.currentTimeMillis()
+        )
+        val updated = loadGroups(context) + created
+        writeGroups(context, updated)
+        return updated to created
+    }
+
+    fun updateGroup(context: Context, groupId: String, newName: String, newColorArgb: Int): List<ProjectGroup> {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return loadGroups(context)
+        val updated = loadGroups(context).map { g ->
+            if (g.id == groupId) g.copy(name = trimmed, colorArgb = newColorArgb) else g
+        }
+        writeGroups(context, updated)
+        return updated
+    }
+
+    fun deleteGroup(context: Context, groupId: String): Pair<List<ProjectGroup>, List<ProjectRecord>> {
+        val updatedGroups = loadGroups(context).filterNot { it.id == groupId }
+        writeGroups(context, updatedGroups)
+        val updatedProjects = loadProjects(context).map { p ->
+            if (p.groupId == groupId) p.copy(groupId = null) else p
+        }
+        writeIndex(context, updatedProjects)
+        return updatedGroups to updatedProjects
+    }
+
+    fun assignProjectToGroup(context: Context, projectId: String, groupId: String?): List<ProjectRecord> {
+        val updated = loadProjects(context).map { p ->
+            if (p.id == projectId) p.copy(groupId = groupId) else p
+        }
+        writeIndex(context, updated)
+        return updated
+    }
+
+    fun renameProject(context: Context, projectId: String, newName: String): List<ProjectRecord> {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return loadProjects(context)
+        val updated = loadProjects(context).map { p ->
+            if (p.id == projectId) p.copy(name = trimmed) else p
+        }
+        writeIndex(context, updated)
+        val manifest = manifestFile(projectDir(context), projectId)
+        if (manifest.exists()) {
+            runCatching {
+                val root = JSONObject(manifest.readText())
+                root.put("name", trimmed)
+                manifest.writeText(root.toString())
+            }
+        }
+        return updated
     }
 
     fun seedIfNeeded(context: Context): List<ProjectRecord> {
@@ -272,6 +383,7 @@ object ProjectRepository {
         }
 
         val current = loadProjects(context).toMutableList()
+        val existingGroupId = current.firstOrNull { it.id == doc.id }?.groupId
         current.removeAll { it.id == doc.id }
         val cleanName = doc.name.substringBeforeLast('.').ifBlank { doc.name }
         current.add(
@@ -284,10 +396,11 @@ object ProjectRepository {
                 layerCount = doc.layers.size,
                 updatedAtMs = System.currentTimeMillis(),
                 thumbnailPath = thumbFile.absolutePath.takeIf { thumbFile.exists() },
-                samplePlate = samplePlate
+                samplePlate = samplePlate,
+                groupId = existingGroupId
             )
         )
-        val bounded = current.take(24)
+        val bounded = current.take(48)
         writeIndex(context, bounded)
         return bounded
     }

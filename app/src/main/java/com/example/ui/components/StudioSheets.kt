@@ -184,7 +184,6 @@ fun CanvasSettingsSheet(
 
             // Toggles
             SettingToggleRow("Border Kanvas", appearance.showBorder) { v -> onUpdateAppearance { it.copy(showBorder = v) } }
-            SettingToggleRow("Bayangan Kanvas", appearance.showShadow) { v -> onUpdateAppearance { it.copy(showShadow = v) } }
             SettingToggleRow("Penggaris (Ruler)", appearance.showRuler) { v -> onUpdateAppearance { it.copy(showRuler = v) } }
             SettingToggleRow("Grid", appearance.showGrid) { v -> onUpdateAppearance { it.copy(showGrid = v) } }
             if (appearance.showGrid) {
