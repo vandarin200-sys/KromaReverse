@@ -11,13 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -39,6 +37,7 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Square
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,16 +53,20 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.CanvasTool
 import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.StudioBackdrop
+import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
@@ -71,110 +74,74 @@ import com.example.ui.theme.StudioSheet
 private data class PopoverToolEntry(
     val primaryTool: CanvasTool,
     val label: String,
-    val subtitle: String,
     val icon: ImageVector,
     val groupTools: Set<CanvasTool> = setOf(primaryTool)
 )
 
-private data class PopoverToolSection(
-    val title: String,
-    val items: List<PopoverToolEntry>
-)
-
-private val PopoverSections: List<PopoverToolSection> = listOf(
-    PopoverToolSection(
-        title = "Navigasi & Kanvas",
-        items = listOf(
-            PopoverToolEntry(
-                primaryTool = CanvasTool.PAN,
-                label = "Transformasi",
-                subtitle = "Geser, zoom & putar",
-                icon = Icons.Rounded.OpenWith,
-                groupTools = setOf(CanvasTool.PAN, CanvasTool.HAND, CanvasTool.ZOOM)
-            ),
-            PopoverToolEntry(
-                primaryTool = CanvasTool.CROP,
-                label = "Potong",
-                subtitle = "Atur ulang bingkai",
-                icon = Icons.Rounded.Crop
+/**
+ * Symmetrical 3×3 studio tool grid (9 tools; Pipet removed from menu and triggered via
+ * long-pressing the Brush tool directly on the canvas).
+ */
+private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
+    listOf(
+        PopoverToolEntry(
+            primaryTool = CanvasTool.BRUSH,
+            label = "Kuas",
+            icon = Icons.Rounded.Brush,
+            groupTools = setOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.REMOVE,
+            label = "Retouch",
+            icon = Icons.Rounded.Healing,
+            groupTools = setOf(CanvasTool.REMOVE, CanvasTool.CLONE)
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.RECT_SELECT,
+            label = "Seleksi",
+            icon = Icons.Rounded.SelectAll,
+            groupTools = setOf(
+                CanvasTool.RECT_SELECT,
+                CanvasTool.ELLIPSE_SELECT,
+                CanvasTool.LASSO,
+                CanvasTool.MAGIC_SELECT
             )
         )
     ),
-    PopoverToolSection(
-        title = "Gambar & Retouch",
-        items = listOf(
-            PopoverToolEntry(
-                primaryTool = CanvasTool.BRUSH,
-                label = "Kuas",
-                subtitle = "Gambar, hapus, noda",
-                icon = Icons.Rounded.Brush,
-                groupTools = setOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
-            ),
-            PopoverToolEntry(
-                primaryTool = CanvasTool.REMOVE,
-                label = "Retouch",
-                subtitle = "Hapus objek & clone",
-                icon = Icons.Rounded.Healing,
-                groupTools = setOf(CanvasTool.REMOVE, CanvasTool.CLONE)
-            )
+    listOf(
+        PopoverToolEntry(
+            primaryTool = CanvasTool.SHAPE,
+            label = "Bentuk",
+            icon = Icons.Rounded.Square,
+            groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL)
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.TEXT,
+            label = "Teks",
+            icon = Icons.Rounded.TextFields
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.CROP,
+            label = "Potong",
+            icon = Icons.Rounded.Crop
         )
     ),
-    PopoverToolSection(
-        title = "Seleksi & Isi",
-        items = listOf(
-            PopoverToolEntry(
-                primaryTool = CanvasTool.RECT_SELECT,
-                label = "Seleksi",
-                subtitle = "Kotak, elips, laso, wand",
-                icon = Icons.Rounded.SelectAll,
-                groupTools = setOf(
-                    CanvasTool.RECT_SELECT,
-                    CanvasTool.ELLIPSE_SELECT,
-                    CanvasTool.LASSO,
-                    CanvasTool.MAGIC_SELECT
-                )
-            ),
-            PopoverToolEntry(
-                primaryTool = CanvasTool.SHAPE,
-                label = "Bentuk & Isi",
-                subtitle = "Kotak, elips, garis, cat",
-                icon = Icons.Rounded.Square,
-                groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL)
-            )
-        )
-    ),
-    PopoverToolSection(
-        title = "Teks & Warna",
-        items = listOf(
-            PopoverToolEntry(
-                primaryTool = CanvasTool.TEXT,
-                label = "Teks",
-                subtitle = "Tambah, edit & putar",
-                icon = Icons.Rounded.TextFields
-            ),
-            PopoverToolEntry(
-                primaryTool = CanvasTool.LOUPE,
-                label = "Pipet",
-                subtitle = "Ambil warna kanvas",
-                icon = Icons.Rounded.Colorize
-            )
-        )
-    ),
-    PopoverToolSection(
-        title = "Efek & Otomasi",
-        items = listOf(
-            PopoverToolEntry(
-                primaryTool = CanvasTool.FX_FILTER,
-                label = "Filter & FX",
-                subtitle = "Warna & gaya layer",
-                icon = Icons.Rounded.AutoFixHigh
-            ),
-            PopoverToolEntry(
-                primaryTool = CanvasTool.ACTIONS,
-                label = "Actions",
-                subtitle = "Makro otomatis PSD",
-                icon = Icons.Rounded.PlayCircle
-            )
+    listOf(
+        PopoverToolEntry(
+            primaryTool = CanvasTool.PAN,
+            label = "Kanvas",
+            icon = Icons.Rounded.OpenWith,
+            groupTools = setOf(CanvasTool.PAN, CanvasTool.HAND, CanvasTool.ZOOM)
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.FX_FILTER,
+            label = "Filter FX",
+            icon = Icons.Rounded.AutoFixHigh
+        ),
+        PopoverToolEntry(
+            primaryTool = CanvasTool.ACTIONS,
+            label = "Actions",
+            icon = Icons.Rounded.PlayCircle
         )
     )
 )
@@ -225,8 +192,9 @@ fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
 }
 
 /**
- * Consolidated, categorized Tool Popover anchored directly above BottomToolBar.
- * Replaces the old cluttered 20-button flat list with 10 crisp, unambiguous tools.
+ * Redesigned symmetrical 3×3 studio Tools popover anchored above BottomToolBar.
+ * - Clean icon-first square tiles with generous touch targets and clear active indicator
+ * - Pipet removed from the menu and accessible anywhere by long-pressing the Brush on canvas
  */
 @Composable
 fun ToolGridPopover(
@@ -236,42 +204,76 @@ fun ToolGridPopover(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val activeEntry = PopoverToolGridRows.flatten().firstOrNull { isEntrySelected(it, activeTool, activeInspector) }
 
     Column(
         modifier = modifier
-            .width(304.dp)
+            .width(292.dp)
             .testTag("tool_grid_popover"),
         horizontalAlignment = Alignment.Start
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 468.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(StudioSheet.copy(alpha = 0.98f))
-                .border(1.dp, StudioDivider, RoundedCornerShape(16.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .border(1.dp, StudioDivider, RoundedCornerShape(20.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            PopoverSections.forEach { section ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = section.title.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            letterSpacing = 0.8.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = InkMuted,
-                        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
-                    )
+            // Compact header showing current active tool
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Alat Studio",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    ),
+                    color = InkPrimary
+                )
+                if (activeEntry != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentCoralSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(AccentCoral)
+                        )
+                        Text(
+                            text = activeEntry.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = AccentCoral,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 3×3 symmetrical visual tile grid
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PopoverToolGridRows.forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        section.items.forEach { entry ->
-                            PopoverCell(
+                        row.forEach { entry ->
+                            StudioToolTile(
                                 entry = entry,
                                 selected = isEntrySelected(entry, activeTool, activeInspector),
                                 onClick = {
@@ -284,6 +286,33 @@ fun ToolGridPopover(
                         }
                     }
                 }
+            }
+
+            HorizontalDivider(color = StudioDivider.copy(alpha = 0.7f))
+
+            // Subtle gesture hint for long-press eyedropper
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioBackdrop.copy(alpha = 0.65f))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Colorize,
+                    contentDescription = null,
+                    tint = AccentCoral,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Tahan Kuas di kanvas untuk Pipet warna",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -321,62 +350,54 @@ private fun isEntrySelected(
 }
 
 @Composable
-private fun PopoverCell(
+private fun StudioToolTile(
     entry: PopoverToolEntry,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Column(
         modifier = modifier
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (selected) StudioCardElevated else Color.Transparent)
+            .height(74.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) StudioCardElevated else StudioCard.copy(alpha = 0.78f))
             .border(
-                width = 1.dp,
-                color = if (selected) AccentCoral.copy(alpha = 0.8f) else StudioDivider.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(11.dp)
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) AccentCoral else StudioDivider.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(14.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 8.dp)
+            .padding(horizontal = 4.dp, vertical = 8.dp)
             .testTag("popover_tool_${entry.primaryTool.name.lowercase()}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(30.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (selected) AccentCoral.copy(alpha = 0.16f) else StudioDivider.copy(alpha = 0.35f)),
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selected) AccentCoralSoft else StudioBackdrop.copy(alpha = 0.55f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = entry.icon,
                 contentDescription = entry.label,
                 tint = if (selected) AccentCoral else AccentIvory,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 11.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (selected) InkPrimary else AccentIvory,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = entry.subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
-                color = InkMuted,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = entry.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) InkPrimary else InkSecondary,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,11 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Straighten
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,6 +57,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +68,7 @@ import com.example.engine.model.CurveChannel
 import com.example.engine.model.CurvePoint
 import com.example.engine.shader.CompositorEngine
 import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
@@ -77,8 +84,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * ibisPaint-inspired floating single-row header with high-contrast dark-frosted circular
- * icon buttons so every control stays razor-clear even over white or busy comic artwork.
+ * Clean, unified dark-studio top toolbar organized into 3 recessed segmented clusters:
+ * [Undo | Redo]   [Compare · Seleksi · Tangan · Bentuk · Penggaris]   [Dokumen]
+ * Eliminates loose floating shadows and outlines so the canvas remains crisp and distraction-free.
  */
 @Composable
 fun StudioMicroHeader(
@@ -102,186 +110,255 @@ fun StudioMicroHeader(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            .background(StudioBackdrop.copy(alpha = 0.94f))
     ) {
-        // Group 1: Undo & Redo (left pair, matching ibisPaint layout)
-        HeaderCircleButton(
-            enabled = canUndo,
-            active = false,
-            contentDescription = stringResource(R.string.cd_undo),
-            testTag = "undo_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onUndo()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Undo,
-                contentDescription = stringResource(R.string.cd_undo),
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Cluster 1: History (Undo / Redo)
+            Box(
+                modifier = Modifier
+                    .weight(2f)
+                    .height(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSheet,
+                    border = BorderStroke(1.dp, StudioDivider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                ) {}
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderBarButton(
+                        enabled = canUndo,
+                        active = false,
+                        contentDescription = stringResource(R.string.cd_undo),
+                        testTag = "undo_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUndo()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
 
-        HeaderCircleButton(
-            enabled = canRedo,
-            active = false,
-            contentDescription = stringResource(R.string.cd_redo),
-            testTag = "redo_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onRedo()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Redo,
-                contentDescription = stringResource(R.string.cd_redo),
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(StudioDivider)
+                    )
 
-        // Subtle visual breathing gap between history controls and tool controls
-        Spacer(Modifier.width(6.dp))
+                    HeaderBarButton(
+                        enabled = canRedo,
+                        active = false,
+                        contentDescription = stringResource(R.string.cd_redo),
+                        testTag = "redo_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRedo()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
 
-        // Group 2: Quick studio toggles (Compare, Selection, Hand, Shape, Ruler/Zoom, Image/Docs)
-        HeaderCircleButton(
-            enabled = true,
-            active = compareActive,
-            contentDescription = stringResource(R.string.cd_compare_split),
-            testTag = "compare_split_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleCompare()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = stringResource(R.string.cd_compare_split),
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
+            // Cluster 2: Quick Canvas Tools (Compare, Selection, Hand, Shape, Ruler)
+            Box(
+                modifier = Modifier
+                    .weight(5f)
+                    .height(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSheet,
+                    border = BorderStroke(1.dp, StudioDivider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                ) {}
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderBarButton(
+                        enabled = true,
+                        active = compareActive,
+                        contentDescription = stringResource(R.string.cd_compare_split),
+                        testTag = "compare_split_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleCompare()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.Rounded.Compare,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
 
-        HeaderCircleButton(
-            enabled = true,
-            active = selectionActive,
-            contentDescription = "Alat seleksi",
-            testTag = "header_selection_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleSelection()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.Rounded.SelectAll,
-                contentDescription = "Alat seleksi",
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
+                    HeaderBarButton(
+                        enabled = true,
+                        active = selectionActive,
+                        contentDescription = "Alat seleksi",
+                        testTag = "header_selection_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleSelection()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.Rounded.SelectAll,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
 
-        HeaderCircleButton(
-            enabled = true,
-            active = handActive,
-            contentDescription = "Alat tangan (geser kanvas)",
-            testTag = "header_hand_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleHand()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.Rounded.PanTool,
-                contentDescription = "Alat tangan",
-                tint = tint,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+                    HeaderBarButton(
+                        enabled = true,
+                        active = handActive,
+                        contentDescription = "Alat tangan (geser kanvas)",
+                        testTag = "header_hand_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleHand()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.Rounded.PanTool,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
 
-        HeaderCircleButton(
-            enabled = true,
-            active = shapeActive,
-            contentDescription = "Alat bentuk",
-            testTag = "header_shape_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleShape()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            // Crisp ibisPaint-style overlapping square + circle vector glyph
-            Canvas(modifier = Modifier.size(18.dp)) {
-                val stroke = Stroke(width = 1.8.dp.toPx())
-                drawRect(
-                    color = tint,
-                    topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                    size = Size(10.dp.toPx(), 10.dp.toPx()),
-                    style = stroke
-                )
-                drawCircle(
-                    color = tint,
-                    radius = 5.4.dp.toPx(),
-                    center = Offset(11.8.dp.toPx(), 11.8.dp.toPx()),
-                    style = stroke
-                )
+                    HeaderBarButton(
+                        enabled = true,
+                        active = shapeActive,
+                        contentDescription = "Alat bentuk",
+                        testTag = "header_shape_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleShape()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Canvas(modifier = Modifier.size(17.dp)) {
+                            val stroke = Stroke(width = 1.7.dp.toPx())
+                            drawRect(
+                                color = tint,
+                                topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+                                size = Size(9.5.dp.toPx(), 9.5.dp.toPx()),
+                                style = stroke
+                            )
+                            drawCircle(
+                                color = tint,
+                                radius = 5.dp.toPx(),
+                                center = Offset(11.4.dp.toPx(), 11.4.dp.toPx()),
+                                style = stroke
+                            )
+                        }
+                    }
+
+                    HeaderBarButton(
+                        enabled = true,
+                        active = rulerActive,
+                        contentDescription = "Penggaris, grid & zoom",
+                        testTag = "header_ruler_button",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenCanvasSettings()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.Rounded.Straighten,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            // Cluster 3: Documents & Image Menu
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSheet,
+                    border = BorderStroke(1.dp, StudioDivider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                ) {}
+                HeaderBarButton(
+                    enabled = true,
+                    active = false,
+                    contentDescription = "Menu gambar & dokumen",
+                    testTag = "header_overflow_button",
+                    badgeCount = if (openDocCount > 1) openDocCount else 0,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenOverflow()
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) { tint ->
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
-        HeaderCircleButton(
-            enabled = true,
-            active = rulerActive,
-            contentDescription = "Penggaris, grid & zoom",
-            testTag = "header_ruler_button",
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenCanvasSettings()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.Rounded.Straighten,
-                contentDescription = "Penggaris dan zoom",
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
-
-        HeaderCircleButton(
-            enabled = true,
-            active = false,
-            contentDescription = "Menu gambar & dokumen",
-            testTag = "header_overflow_button",
-            badgeCount = if (openDocCount > 1) openDocCount else 0,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenOverflow()
-            },
-            modifier = Modifier.weight(1f)
-        ) { tint ->
-            Icon(
-                imageVector = Icons.Rounded.Image,
-                contentDescription = "Menu dokumen",
-                tint = tint,
-                modifier = Modifier.size(19.dp)
-            )
-        }
+        HorizontalDivider(color = StudioDivider, thickness = 1.dp)
     }
 }
 
 @Composable
-private fun HeaderCircleButton(
+private fun HeaderBarButton(
     enabled: Boolean,
     active: Boolean,
     contentDescription: String,
@@ -291,57 +368,64 @@ private fun HeaderCircleButton(
     badgeCount: Int = 0,
     content: @Composable (tint: Color) -> Unit
 ) {
-    val bgColor = when {
-        active -> StudioCardElevated.copy(alpha = 0.96f)
-        !enabled -> StudioBackdrop.copy(alpha = 0.62f)
-        else -> StudioBackdrop.copy(alpha = 0.84f)
-    }
-    val borderColor = when {
-        active -> AccentCoral
-        !enabled -> InkPrimary.copy(alpha = 0.14f)
-        else -> InkPrimary.copy(alpha = 0.28f)
-    }
-    val iconTint = when {
-        active -> AccentCoral
-        !enabled -> InkPrimary.copy(alpha = 0.34f)
-        else -> InkPrimary
-    }
+    val capsuleColor by animateColorAsState(
+        targetValue = if (active) AccentCoralSoft else Color.Transparent,
+        animationSpec = tween(durationMillis = 160),
+        label = "headerCapsuleBg"
+    )
+    val capsuleBorder by animateColorAsState(
+        targetValue = if (active) AccentCoral.copy(alpha = 0.72f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 160),
+        label = "headerCapsuleBorder"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            active -> AccentCoral
+            !enabled -> InkMuted.copy(alpha = 0.42f)
+            else -> InkPrimary
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "headerIconTint"
+    )
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(48.dp)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription }
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = CircleShape,
-            color = bgColor,
-            border = BorderStroke(if (active) 1.5.dp else 1.dp, borderColor),
-            shadowElevation = if (enabled) 4.dp else 1.dp,
-            modifier = Modifier.size(38.dp)
+            shape = RoundedCornerShape(9.dp),
+            color = capsuleColor,
+            border = if (active) BorderStroke(1.dp, capsuleBorder) else null,
+            modifier = Modifier.size(width = 36.dp, height = 32.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 content(iconTint)
-            }
-        }
-        if (badgeCount > 0) {
-            Surface(
-                shape = CircleShape,
-                color = AccentCoral,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 3.dp, end = 1.dp)
-                    .size(16.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (badgeCount > 9) "9+" else "$badgeCount",
-                        style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
-                        color = StudioBackdrop,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                if (badgeCount > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = AccentCoral,
+                        border = BorderStroke(1.dp, StudioSheet),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 1.dp, end = 1.dp)
+                            .size(14.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (badgeCount > 9) "9+" else "$badgeCount",
+                                style = NumericReadoutStyle.copy(fontSize = 8.sp),
+                                color = StudioBackdrop,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }

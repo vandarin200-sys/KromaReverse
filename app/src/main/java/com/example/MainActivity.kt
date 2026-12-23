@@ -621,6 +621,7 @@ private fun KromaStudioScreen(
                                     onStrokeStart = vm::beginBrushStroke,
                                     onStrokeMove = vm::continueBrushStroke,
                                     onStrokeEnd = vm::endBrushStroke,
+                                    onCancelStrokeForLoupe = vm::cancelBrushStrokeForLoupe,
                                     onPaintRemove = vm::appendRemoveStrokePoint,
                                     onPaintClone = vm::paintCloneStroke,
                                     onTapText = vm::openTextEditorAt,
@@ -631,6 +632,7 @@ private fun KromaStudioScreen(
                                     onCommitShape = vm::drawShapeOnActiveLayer,
                                     onCommitCrop = vm::cropDocument,
                                     onUpdateLoupe = vm::updateLoupe,
+                                    onCommitLoupeColor = vm::commitLoupeColor,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 val textEd = state.activeTextEditor
@@ -827,6 +829,7 @@ private fun KromaStudioScreen(
                                 onStrokeStart = vm::beginBrushStroke,
                                 onStrokeMove = vm::continueBrushStroke,
                                 onStrokeEnd = vm::endBrushStroke,
+                                onCancelStrokeForLoupe = vm::cancelBrushStrokeForLoupe,
                                 onPaintRemove = vm::appendRemoveStrokePoint,
                                 onPaintClone = vm::paintCloneStroke,
                                 onTapText = vm::openTextEditorAt,
@@ -837,6 +840,7 @@ private fun KromaStudioScreen(
                                 onCommitShape = vm::drawShapeOnActiveLayer,
                                 onCommitCrop = vm::cropDocument,
                                 onUpdateLoupe = vm::updateLoupe,
+                                onCommitLoupeColor = vm::commitLoupeColor,
                                 modifier = Modifier.fillMaxSize()
                             )
                             val textEd = state.activeTextEditor

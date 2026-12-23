@@ -1967,6 +1967,29 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
+    /**
+     * Rolls back the initial accidental dab when a user holds the Brush tool still
+     * to trigger the long-press Pipet (Eyedropper), leaving zero dot and clean history.
+     */
+    fun cancelBrushStrokeForLoupe() {
+        val doc = _uiState.value.document
+        val shouldRollback = strokeUndoRecorded && doc != null
+        lastStrokeNorm = null
+        strokeAnchorNorm = null
+        strokeUndoRecorded = false
+        smudgeSampleColor = Color.TRANSPARENT
+        if (shouldRollback && doc != null) {
+            val stack = undoStackFor(doc.id)
+            if (stack.isNotEmpty()) {
+                val prev = stack.removeLast()
+                val labels = historyLabelsFor(doc.id)
+                if (labels.size > 1) labels.removeAt(labels.lastIndex)
+                syncDocInState(prev, markDirty = stack.isNotEmpty())
+                scheduleRender(prev, immediate = true)
+            }
+        }
+    }
+
     private fun ensurePaintableLayer(doc: KromaDocument, selectedId: String?): KromaDocument {
         val existing = doc.layers.firstOrNull { it.id == selectedId && it.kind == LayerKind.RASTER && !it.locked }
         if (existing != null) return doc
@@ -2534,6 +2557,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateLoupe(loupe: LoupeState) {
         _uiState.update { it.copy(loupe = loupe) }
+    }
+
+    fun commitLoupeColor(colorArgb: Int, hex: String) {
+        val cleanColor = Color.rgb(Color.red(colorArgb), Color.green(colorArgb), Color.blue(colorArgb))
+        _uiState.update {
+            it.copy(
+                activeBrushColor = cleanColor,
+                recentBrushColors = (listOf(cleanColor) + it.recentBrushColors.filterNot { c -> c == cleanColor }).take(8),
+                loupe = it.loupe.copy(active = false)
+            )
+        }
+        showHud("Pipet: $hex")
     }
 
     fun toggleShowRetouchMask() {

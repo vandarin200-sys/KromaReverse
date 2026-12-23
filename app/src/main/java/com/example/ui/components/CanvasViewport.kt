@@ -160,6 +160,7 @@ fun CanvasViewport(
     onStrokeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onStrokeMove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onStrokeEnd: () -> Unit = {},
+    onCancelStrokeForLoupe: () -> Unit = {},
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
@@ -170,6 +171,7 @@ fun CanvasViewport(
     onCommitShape: (isEllipse: Boolean, startNorm: Pair<Float, Float>, endNorm: Pair<Float, Float>) -> Unit = { _, _, _ -> },
     onCommitCrop: (leftNorm: Float, topNorm: Float, rightNorm: Float, bottomNorm: Float) -> Unit = { _, _, _, _ -> },
     onUpdateLoupe: (LoupeState) -> Unit,
+    onCommitLoupeColor: (colorArgb: Int, hex: String) -> Unit = { _, _ -> },
     showFloatingUndoRedo: Boolean = false,
     topOverlayInset: androidx.compose.ui.unit.Dp = 58.dp,
     modifier: Modifier = Modifier
@@ -215,6 +217,7 @@ fun CanvasViewport(
     val latestOnStrokeStart by rememberUpdatedState(onStrokeStart)
     val latestOnStrokeMove by rememberUpdatedState(onStrokeMove)
     val latestOnStrokeEnd by rememberUpdatedState(onStrokeEnd)
+    val latestOnCancelStrokeForLoupe by rememberUpdatedState(onCancelStrokeForLoupe)
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnTapText by rememberUpdatedState(onTapText)
@@ -226,6 +229,7 @@ fun CanvasViewport(
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
     val latestOnCommitCrop by rememberUpdatedState(onCommitCrop)
     val latestOnUpdateLoupe by rememberUpdatedState(onUpdateLoupe)
+    val latestOnCommitLoupeColor by rememberUpdatedState(onCommitLoupeColor)
 
     val docW = docWidthOverride ?: renderedBitmap?.width ?: 720
     val docH = docHeightOverride ?: renderedBitmap?.height ?: 960
@@ -358,18 +362,30 @@ fun CanvasViewport(
         return nx to ny
     }
 
-    fun sampleAtScreen(pos: Offset) {
-        val bmp = latestRendered ?: return
-        if (bmp.isRecycled) return
-        val norm = screenToNorm(pos) ?: return
-        if (norm.first !in 0f..1f || norm.second !in 0f..1f) return
+    fun sampleAtScreen(pos: Offset, fallbackColorArgb: Int? = null, fallbackHex: String? = null): LoupeState? {
+        val bmp = latestRendered ?: return null
+        if (bmp.isRecycled) return null
+        val norm = screenToNorm(pos) ?: return null
+        if (norm.first !in 0f..1f || norm.second !in 0f..1f) return null
+        val px = (norm.first * (bmp.width - 1)).roundToInt().coerceIn(0, bmp.width - 1)
+        val py = (norm.second * (bmp.height - 1)).roundToInt().coerceIn(0, bmp.height - 1)
+        val c = fallbackColorArgb ?: bmp.getPixel(px, py)
+        val hex = fallbackHex ?: String.format("#%02X%02X%02X", AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
+        val state = LoupeState(active = true, screenX = pos.x, screenY = pos.y, docX = px, docY = py, sampledColor = c, hex = hex)
+        latestOnUpdateLoupe(state)
+        return state
+    }
+
+    fun peekColorAtScreen(pos: Offset): Pair<Int, String>? {
+        val bmp = latestRendered ?: return null
+        if (bmp.isRecycled) return null
+        val norm = screenToNorm(pos) ?: return null
+        if (norm.first !in 0f..1f || norm.second !in 0f..1f) return null
         val px = (norm.first * (bmp.width - 1)).roundToInt().coerceIn(0, bmp.width - 1)
         val py = (norm.second * (bmp.height - 1)).roundToInt().coerceIn(0, bmp.height - 1)
         val c = bmp.getPixel(px, py)
         val hex = String.format("#%02X%02X%02X", AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
-        latestOnUpdateLoupe(
-            LoupeState(active = true, screenX = pos.x, screenY = pos.y, docX = px, docY = py, sampledColor = c, hex = hex)
-        )
+        return c to hex
     }
 
     Box(
@@ -398,8 +414,13 @@ fun CanvasViewport(
                     var maxPointers = 1
                     var totalMoved = 0f
                     var lastPos = down.position
+                    val downPos = down.position
                     var strokeStarted = false
                     var strokeCancelledForMultitouch = false
+                    var loupeFromLongPress = false
+                    var loupeSampleState: LoupeState? = null
+                    var releasedEarly = false
+                    var pendingEvent: androidx.compose.ui.input.pointer.PointerEvent? = null
                     var unSnappedRotAccum = canvasRotationDeg
                     var rotDeadzoneAccum = 0f
                     var rotationEngaged = false
@@ -408,6 +429,13 @@ fun CanvasViewport(
                     val compareAtDown = latestCompareEnabled
                     val isDraggingSplit = compareAtDown &&
                         abs(down.position.x - size.width * latestCompareFraction) < with(density) { 28.dp.toPx() }
+                    val longPressTimeoutMs = 400L
+                    val longPressSlopPx = max(viewConfiguration.touchSlop * 1.1f, with(density) { 12.dp.toPx() })
+                    val downNorm = screenToNorm(downPos, snap = false)
+                    val downInsideDoc = downNorm != null && downNorm.first in 0f..1f && downNorm.second in 0f..1f
+                    val isStrokeTool = toolAtDown == CanvasTool.BRUSH || toolAtDown == CanvasTool.ERASER || toolAtDown == CanvasTool.SMUDGE
+                    val supportsLongPressLoupe = !isDraggingSplit && downInsideDoc &&
+                        (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
                     if (!isDraggingSplit && toolAtDown == CanvasTool.LASSO) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
@@ -421,14 +449,12 @@ fun CanvasViewport(
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.LOUPE) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        sampleAtScreen(down.position)
-                    } else if (!isDraggingSplit && (toolAtDown == CanvasTool.BRUSH || toolAtDown == CanvasTool.ERASER || toolAtDown == CanvasTool.SMUDGE)) {
+                        loupeSampleState = sampleAtScreen(down.position)
+                    } else if (!isDraggingSplit && isStrokeTool) {
                         activeCursorScreen = down.position
-                        screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) {
-                                strokeStarted = true
-                                latestOnStrokeStart(nx, ny)
-                            }
+                        if (!supportsLongPressLoupe && downInsideDoc && downNorm != null) {
+                            strokeStarted = true
+                            latestOnStrokeStart(downNorm.first, downNorm.second)
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
@@ -440,12 +466,85 @@ fun CanvasViewport(
                         }
                     }
 
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
+                    // Race-free native long-press wait: zero accidental brush dot, zero undo race,
+                    // radial dp slop immune to capacitive micro-jitter.
+                    if (supportsLongPressLoupe) {
+                        var waiting = true
+                        while (waiting) {
+                            val elapsedMs = System.currentTimeMillis() - downTime
+                            val remainingMs = longPressTimeoutMs - elapsedMs
+                            if (remainingMs <= 0L) {
+                                waiting = false
+                                loupeFromLongPress = true
+                                activeCursorScreen = null
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                loupeSampleState = sampleAtScreen(lastPos)
+                                break
+                            }
+                            val ev = withTimeoutOrNull(remainingMs) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                            if (ev == null) {
+                                waiting = false
+                                loupeFromLongPress = true
+                                activeCursorScreen = null
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                loupeSampleState = sampleAtScreen(lastPos)
+                                break
+                            }
+                            val activeCount = ev.changes.count { it.pressed }
+                            if (activeCount > maxPointers) maxPointers = activeCount
+                            when {
+                                activeCount == 0 -> {
+                                    waiting = false
+                                    releasedEarly = true
+                                    if (isStrokeTool && downNorm != null) {
+                                        latestOnStrokeStart(downNorm.first, downNorm.second)
+                                        latestOnStrokeEnd()
+                                    }
+                                }
+                                activeCount >= 2 -> {
+                                    waiting = false
+                                    pendingEvent = ev
+                                }
+                                else -> {
+                                    val ch = ev.changes.first()
+                                    val delta = ch.position - lastPos
+                                    totalMoved += delta.getDistance()
+                                    lastPos = ch.position
+                                    val distFromDown = (ch.position - downPos).getDistance()
+                                    if (distFromDown > longPressSlopPx) {
+                                        waiting = false
+                                        ch.consume()
+                                        if (isStrokeTool && downNorm != null) {
+                                            activeCursorScreen = ch.position
+                                            strokeStarted = true
+                                            latestOnStrokeStart(downNorm.first, downNorm.second)
+                                            screenToNorm(ch.position)?.let { (nx, ny) ->
+                                                latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+                                            }
+                                        } else if (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND) {
+                                            applyZoomAndPan(zoom, panOffset + (ch.position - downPos))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!releasedEarly) do {
+                        val event = pendingEvent ?: awaitPointerEvent(PointerEventPass.Main)
+                        pendingEvent = null
                         val activeCount = event.changes.count { it.pressed }
                         if (activeCount > maxPointers) maxPointers = activeCount
 
                         if (activeCount >= 2) {
+                            if (loupeFromLongPress) {
+                                loupeFromLongPress = false
+                                loupeSampleState = null
+                                latestOnUpdateLoupe(latestLoupe.copy(active = false))
+                                strokeCancelledForMultitouch = true
+                            }
                             if (strokeStarted && !strokeCancelledForMultitouch) {
                                 strokeCancelledForMultitouch = true
                                 activeCursorScreen = null
@@ -510,7 +609,10 @@ fun CanvasViewport(
                             totalMoved += delta.getDistance()
                             lastPos = ch.position
 
-                            if (isDraggingSplit) {
+                            if (loupeFromLongPress) {
+                                ch.consume()
+                                sampleAtScreen(ch.position)?.let { loupeSampleState = it }
+                            } else if (isDraggingSplit) {
                                 ch.consume()
                                 latestOnCompareSplitChange(ch.position.x / size.width.toFloat())
                             } else {
@@ -565,7 +667,7 @@ fun CanvasViewport(
                                     }
                                     CanvasTool.LOUPE -> {
                                         ch.consume()
-                                        sampleAtScreen(ch.position)
+                                        sampleAtScreen(ch.position)?.let { loupeSampleState = it }
                                     }
                                     CanvasTool.LASSO -> {
                                         ch.consume()
@@ -601,7 +703,16 @@ fun CanvasViewport(
                         }
                     } while (event.changes.any { it.pressed })
 
-                    if (strokeStarted && !strokeCancelledForMultitouch) latestOnStrokeEnd()
+                    if (loupeFromLongPress) {
+                        val picked = loupeSampleState
+                        if (picked != null && picked.active) {
+                            latestOnCommitLoupeColor(picked.sampledColor, picked.hex)
+                        } else {
+                            latestOnUpdateLoupe(latestLoupe.copy(active = false))
+                        }
+                    } else if (strokeStarted && !strokeCancelledForMultitouch) {
+                        latestOnStrokeEnd()
+                    }
                     activeCursorScreen = null
                     isRotatingGesture = false
                     rotationSnapped = false
@@ -633,7 +744,7 @@ fun CanvasViewport(
                     lassoNormPoints = emptyList()
 
                     val elapsed = System.currentTimeMillis() - downTime
-                    if (elapsed < 300L && totalMoved < 28f) {
+                    if (!loupeFromLongPress && elapsed < 300L && totalMoved < 28f) {
                         when (maxPointers) {
                             1 -> {
                                 val now = System.currentTimeMillis()
@@ -710,7 +821,12 @@ fun CanvasViewport(
                         }
                     }
                     if (toolAtDown == CanvasTool.LOUPE) {
-                        latestOnUpdateLoupe(latestLoupe.copy(active = false))
+                        val picked = loupeSampleState
+                        if (picked != null && picked.active) {
+                            latestOnCommitLoupeColor(picked.sampledColor, picked.hex)
+                        } else {
+                            latestOnUpdateLoupe(latestLoupe.copy(active = false))
+                        }
                     }
                 }
             }
@@ -1272,8 +1388,11 @@ fun CanvasViewport(
         if (loupe.active && renderedBitmap != null && !renderedBitmap.isRecycled) {
             val loupePx = with(density) { 88.dp.roundToPx() }
             val offsetY = with(density) { 96.dp.roundToPx() }
+            val minTopPx = with(density) { (topOverlayInset + 8.dp).roundToPx() }
             val lx = (loupe.screenX - loupePx / 2f).roundToInt().coerceIn(8, (viewportSize.width - loupePx - 8).coerceAtLeast(8))
-            val ly = (loupe.screenY - offsetY - loupePx / 2f).roundToInt().coerceAtLeast(8)
+            val aboveY = (loupe.screenY - offsetY - loupePx / 2f).roundToInt()
+            val belowY = (loupe.screenY + with(density) { 42.dp.roundToPx() }).roundToInt()
+            val ly = if (aboveY < minTopPx) belowY.coerceAtMost((viewportSize.height - loupePx - 36).coerceAtLeast(8)) else aboveY
 
             Column(
                 modifier = Modifier.offset { IntOffset(lx, ly) },

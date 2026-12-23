@@ -263,36 +263,15 @@ fun LandingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "KromaReverse",
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = 25.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.6).sp
-                                    ),
-                                    color = InkPrimary
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AccentCoralSoft)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "STUDIO",
-                                        style = NumericReadoutStyle.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.8.sp
-                                        ),
-                                        color = AccentCoral
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "KromaReverse",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 25.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.6).sp
+                                ),
+                                color = InkPrimary
+                            )
                             Spacer(Modifier.height(2.dp))
                             val subtitle = if (groups.isEmpty()) {
                                 "${projects.size} project tersimpan"
