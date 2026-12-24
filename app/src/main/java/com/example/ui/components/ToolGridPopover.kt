@@ -17,25 +17,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.BlurOn
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.AutoFixOff
+import androidx.compose.material.icons.rounded.BackHand
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Colorize
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.ControlCamera
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.CropRotate
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gesture
-import androidx.compose.material.icons.rounded.Healing
-import androidx.compose.material.icons.rounded.OpenWith
-import androidx.compose.material.icons.rounded.PanTool
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Polyline
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Square
-import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -87,19 +87,19 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
         PopoverToolEntry(
             primaryTool = CanvasTool.BRUSH,
             label = "Kuas",
-            icon = Icons.Rounded.Brush,
+            icon = Icons.Rounded.Draw,
             groupTools = setOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.REMOVE,
             label = "Retouch",
-            icon = Icons.Rounded.Healing,
+            icon = Icons.Rounded.AutoFixNormal,
             groupTools = setOf(CanvasTool.REMOVE, CanvasTool.CLONE)
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.RECT_SELECT,
             label = "Seleksi",
-            icon = Icons.Rounded.SelectAll,
+            icon = Icons.Rounded.CropFree,
             groupTools = setOf(
                 CanvasTool.RECT_SELECT,
                 CanvasTool.ELLIPSE_SELECT,
@@ -112,36 +112,36 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
         PopoverToolEntry(
             primaryTool = CanvasTool.SHAPE,
             label = "Bentuk",
-            icon = Icons.Rounded.Square,
+            icon = Icons.Rounded.Category,
             groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL)
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.TEXT,
             label = "Teks",
-            icon = Icons.Rounded.TextFields
+            icon = Icons.Rounded.Title
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.CROP,
             label = "Potong",
-            icon = Icons.Rounded.Crop
+            icon = Icons.Rounded.CropRotate
         )
     ),
     listOf(
         PopoverToolEntry(
             primaryTool = CanvasTool.PAN,
             label = "Kanvas",
-            icon = Icons.Rounded.OpenWith,
+            icon = Icons.Rounded.ControlCamera,
             groupTools = setOf(CanvasTool.PAN, CanvasTool.HAND, CanvasTool.ZOOM)
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.FX_FILTER,
             label = "Filter FX",
-            icon = Icons.Rounded.AutoFixHigh
+            icon = Icons.Rounded.Tune
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.ACTIONS,
             label = "Actions",
-            icon = Icons.Rounded.PlayCircle
+            icon = Icons.Rounded.Bolt
         )
     )
 )
@@ -166,29 +166,29 @@ fun isTransformGroupTool(tool: CanvasTool): Boolean =
     tool == CanvasTool.PAN || tool == CanvasTool.HAND || tool == CanvasTool.ZOOM
 
 /**
- * Icon helper shared between ToolGridPopover and BottomToolBar quick-badge.
+ * Unified modern icon helper shared between ToolGridPopover and BottomToolBar quick-badge.
  */
 fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
-    CanvasTool.PAN -> Icons.Rounded.OpenWith
-    CanvasTool.HAND -> Icons.Rounded.PanTool
+    CanvasTool.PAN -> Icons.Rounded.ControlCamera
+    CanvasTool.HAND -> Icons.Rounded.BackHand
     CanvasTool.ZOOM -> Icons.Rounded.ZoomIn
-    CanvasTool.RECT_SELECT -> Icons.Rounded.SelectAll
-    CanvasTool.ELLIPSE_SELECT -> Icons.Rounded.RadioButtonUnchecked
+    CanvasTool.RECT_SELECT -> Icons.Rounded.CropFree
+    CanvasTool.ELLIPSE_SELECT -> Icons.Rounded.Adjust
     CanvasTool.MAGIC_SELECT -> Icons.Rounded.AutoAwesome
     CanvasTool.LASSO -> Icons.Rounded.Gesture
-    CanvasTool.FX_FILTER -> Icons.Rounded.AutoFixHigh
-    CanvasTool.BRUSH -> Icons.Rounded.Brush
-    CanvasTool.ERASER -> Icons.Rounded.CleaningServices
-    CanvasTool.REMOVE -> Icons.Rounded.Healing
-    CanvasTool.CLONE -> Icons.Rounded.ContentCopy
-    CanvasTool.SMUDGE -> Icons.Rounded.BlurOn
+    CanvasTool.FX_FILTER -> Icons.Rounded.Tune
+    CanvasTool.BRUSH -> Icons.Rounded.Draw
+    CanvasTool.ERASER -> Icons.Rounded.AutoFixOff
+    CanvasTool.REMOVE -> Icons.Rounded.AutoFixNormal
+    CanvasTool.CLONE -> Icons.Rounded.ControlPointDuplicate
+    CanvasTool.SMUDGE -> Icons.Rounded.WaterDrop
     CanvasTool.FILL -> Icons.Rounded.FormatColorFill
-    CanvasTool.SHAPE -> Icons.Rounded.Square
+    CanvasTool.SHAPE -> Icons.Rounded.Category
     CanvasTool.VECTOR -> Icons.Rounded.Polyline
-    CanvasTool.TEXT -> Icons.Rounded.TextFields
+    CanvasTool.TEXT -> Icons.Rounded.Title
     CanvasTool.LOUPE -> Icons.Rounded.Colorize
-    CanvasTool.CROP -> Icons.Rounded.Crop
-    CanvasTool.ACTIONS -> Icons.Rounded.PlayCircle
+    CanvasTool.CROP -> Icons.Rounded.CropRotate
+    CanvasTool.ACTIONS -> Icons.Rounded.Bolt
 }
 
 /**

@@ -25,10 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.BackHand
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
-import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -241,7 +242,7 @@ fun StudioMicroHeader(
                         modifier = Modifier.weight(1f)
                     ) { tint ->
                         Icon(
-                            imageVector = Icons.Rounded.SelectAll,
+                            imageVector = Icons.Rounded.CropFree,
                             contentDescription = null,
                             tint = tint,
                             modifier = Modifier.size(18.dp)
@@ -260,7 +261,7 @@ fun StudioMicroHeader(
                         modifier = Modifier.weight(1f)
                     ) { tint ->
                         Icon(
-                            imageVector = Icons.Rounded.PanTool,
+                            imageVector = Icons.Rounded.BackHand,
                             contentDescription = null,
                             tint = tint,
                             modifier = Modifier.size(17.dp)
@@ -278,21 +279,12 @@ fun StudioMicroHeader(
                         },
                         modifier = Modifier.weight(1f)
                     ) { tint ->
-                        Canvas(modifier = Modifier.size(17.dp)) {
-                            val stroke = Stroke(width = 1.7.dp.toPx())
-                            drawRect(
-                                color = tint,
-                                topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                                size = Size(9.5.dp.toPx(), 9.5.dp.toPx()),
-                                style = stroke
-                            )
-                            drawCircle(
-                                color = tint,
-                                radius = 5.dp.toPx(),
-                                center = Offset(11.4.dp.toPx(), 11.4.dp.toPx()),
-                                style = stroke
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Category,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
 
                     HeaderBarButton(

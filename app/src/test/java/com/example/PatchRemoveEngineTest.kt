@@ -192,4 +192,275 @@ class PatchRemoveEngineTest {
         bmp.recycle()
         res.recycle()
     }
+
+    @Test
+    fun removeWatermarkOverShadowAndFlatArm_staysSmoothWithoutStipplingOrJaggedBorder() {
+        val w = 180
+        val h = 130
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+        // Mimic the user's exact comic scene:
+        // - Top-left/mid: dark charcoal shadow under logs
+        // - Right: smooth flat cel-shaded brown arm
+        // - Bottom: razor-straight pure white comic gutter (#FFFFFF)
+        // - Left edge: slight grey-blue background strip
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = when {
+                    y > 82 -> Color.rgb(255, 255, 255) // pure white gutter
+                    y in 80..82 -> Color.rgb(18, 18, 18) // sharp straight panel border
+                    x < 22 -> Color.rgb(66, 74, 80) // blue-grey bg
+                    x < 96 -> {
+                        val woodGrain = if (y < 52) (((x / 3 + y / 2) % 3) - 1) * 14 else 0
+                        Color.rgb(
+                            (22 + maxOf(0, woodGrain)).coerceIn(0, 255),
+                            (24 + maxOf(0, woodGrain / 2)).coerceIn(0, 255),
+                            (26 + maxOf(0, woodGrain / 3)).coerceIn(0, 255)
+                        )
+                    }
+                    else -> Color.rgb(98, 78, 68) // flat cel-shaded brown arm
+                }
+                bmp.setPixel(x, y, c)
+            }
+        }
+
+        // Paint black watermark banner crossing blue-grey, dark shadow, flat brown arm, and white gutter
+        for (y in 62..96) {
+            for (x in 0..136) {
+                val isText = y in 72..84 && ((x / 5) % 2 == 0)
+                bmp.setPixel(x, y, if (isText) Color.WHITE else Color.rgb(12, 12, 12))
+            }
+        }
+
+        val stroke = (0..136 step 4).map { x -> x.toFloat() / (w - 1) to 79f / (h - 1) }
+        val startMs = System.currentTimeMillis()
+        val res = PatchRemoveEngine.removeMaskedRegionWithReport(
+            source = bmp,
+            maskPointsNorm = stroke,
+            brushRadiusNorm = 18f / h.toFloat(),
+            featherPx = 6
+        ).bitmap
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Expected fast execution, took ${elapsedMs}ms", elapsedMs < 8_000L)
+
+        // 1. White gutter below border must be 100% pure crisp white with zero black overhangs/staircases
+        var pureWhite = 0
+        var whiteTotal = 0
+        for (y in 85..96) {
+            for (x in 0..132) {
+                whiteTotal++
+                val p = res.getPixel(x, y)
+                if (Color.red(p) >= 248 && Color.green(p) >= 248 && Color.blue(p) >= 248) pureWhite++
+            }
+        }
+        val whiteRatio = pureWhite.toFloat() / whiteTotal
+        assertTrue(
+            "White gutter had jagged dark overhangs or smear! Only ${(whiteRatio * 100).toInt()}% pure white",
+            whiteRatio >= 0.98f
+        )
+
+        // 2. Flat brown arm interior must stay smooth warm brown with ZERO dark stippled checkerboard noise
+        var stippleJumps = 0
+        var brownChecks = 0
+        var brownMatch = 0
+        for (y in 64..77) {
+            for (x in 104..130) {
+                val p = res.getPixel(x, y)
+                val pr = Color.red(p); val pg = Color.green(p); val pb = Color.blue(p)
+                brownChecks++
+                if (pr in 72..120 && pg in 54..98 && pb in 44..88) brownMatch++
+                val pR = res.getPixel(x + 1, y)
+                val jump = kotlin.math.abs(pr - Color.red(pR)) +
+                    kotlin.math.abs(pg - Color.green(pR)) +
+                    kotlin.math.abs(pb - Color.blue(pR))
+                if (jump > 45) stippleJumps++
+            }
+        }
+        val brownRatio = brownMatch.toFloat() / brownChecks
+        assertTrue(
+            "Flat brown arm lost its tone! Only ${(brownRatio * 100).toInt()}% matched",
+            brownRatio >= 0.85f
+        )
+        assertTrue(
+            "Detected checkerboard stipple noise in flat brown arm ($stippleJumps sharp jumps)!",
+            stippleJumps <= 6
+        )
+
+        // 3. Dark shadow area on left must remain dark (no white gutter leaking upward!)
+        var shadowWhiteLeak = 0
+        for (y in 64..77) {
+            for (x in 28..86) {
+                val p = res.getPixel(x, y)
+                val lum = 0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p)
+                if (lum > 180f) shadowWhiteLeak++
+            }
+        }
+        assertTrue(
+            "White gutter leaked upward into dark shadow ($shadowWhiteLeak bright pixels)!",
+            shadowWhiteLeak == 0
+        )
+
+        bmp.recycle()
+        res.recycle()
+    }
+
+    @Test
+    fun removeBlobOverBrokenComicLine_reconstructsContinuousInkLineWithoutAi() {
+        val w = 140
+        val h = 110
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+        // Warm beige comic panel with a clean 2px dark diagonal ink line running top-left to bottom-right
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val distToLine = kotlin.math.abs((y - 20f) - (x - 20f) * 0.65f)
+                val c = if (distToLine <= 1.25f) Color.rgb(18, 18, 22) else Color.rgb(225, 206, 182)
+                bmp.setPixel(x, y, c)
+            }
+        }
+
+        // Cover the middle of the ink line with a solid red/dark watermark sticker
+        val cx = 70
+        val cy = 53
+        for (y in cy - 12..cy + 12) {
+            for (x in cx - 14..cx + 14) {
+                bmp.setPixel(x, y, Color.rgb(180, 42, 42))
+            }
+        }
+
+        val maskStroke = listOf(
+            (cx - 8).toFloat() / (w - 1) to (cy - 4).toFloat() / (h - 1),
+            cx.toFloat() / (w - 1) to cy.toFloat() / (h - 1),
+            (cx + 8).toFloat() / (w - 1) to (cy + 4).toFloat() / (h - 1)
+        )
+        val out = PatchRemoveEngine.removeMaskedRegionWithReport(
+            source = bmp,
+            maskPointsNorm = maskStroke,
+            brushRadiusNorm = 21f / h.toFloat(),
+            featherPx = 6
+        )
+        val res = out.bitmap
+
+        // Verify the sticker red is completely gone
+        var remainingRed = 0
+        for (y in cy - 12..cy + 12) {
+            for (x in cx - 14..cx + 14) {
+                val p = res.getPixel(x, y)
+                if (Color.red(p) > 150 && Color.green(p) < 80 && Color.blue(p) < 80) remainingRed++
+            }
+        }
+        assertTrue("Sticker red remained after removal: $remainingRed px", remainingRed == 0)
+
+        // Verify our offline contour imagination reconnected the dark ink line right through the center
+        var lineHits = 0
+        val sampleXs = (cx - 10)..(cx + 10)
+        for (x in sampleXs) {
+            val expectedY = (20f + (x - 20f) * 0.65f).toInt()
+            var foundDark = false
+            for (dy in -3..3) {
+                val p = res.getPixel(x, (expectedY + dy).coerceIn(0, h - 1))
+                val lum = 0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p)
+                if (lum < 85f) {
+                    foundDark = true
+                    break
+                }
+            }
+            if (foundDark) lineHits++
+        }
+        val ratio = lineHits.toFloat() / sampleXs.count()
+        assertTrue(
+            "Expected offline contour engine to bridge broken ink line! Only ${(ratio * 100).toInt()}% connected (tag=${out.analysis.summaryLabel})",
+            ratio >= 0.70f
+        )
+
+        bmp.recycle()
+        res.recycle()
+    }
+
+    @Test
+    fun removeWideWatermarkBanner_staysCleanAcrossMultipleRegionsAndBorder() {
+        val w = 320
+        val h = 160
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+        // Wide comic scene spanning 3 distinct regions (blue-grey, dark brown wood, warm skin/arm) + straight white gutter
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = when {
+                    y > 106 -> Color.rgb(255, 255, 255)
+                    y in 103..106 -> Color.rgb(16, 16, 16)
+                    x < 85 -> Color.rgb(70, 82, 92)
+                    x in 85..87 || x in 205..207 -> Color.rgb(18, 18, 18) // vertical ink dividers!
+                    x < 205 -> Color.rgb(88, 60, 44)
+                    else -> Color.rgb(142, 112, 94)
+                }
+                bmp.setPixel(x, y, c)
+            }
+        }
+
+        // Wide horizontal watermark spanning 220px across all 3 regions and the panel border
+        for (y in 80..124) {
+            for (x in 44..264) {
+                val isText = y in 94..108 && ((x / 6) % 2 == 0)
+                bmp.setPixel(x, y, if (isText) Color.WHITE else Color.rgb(14, 14, 14))
+            }
+        }
+
+        val stroke = (50..258 step 6).map { x -> x.toFloat() / (w - 1) to 102f / (h - 1) }
+        val startMs = System.currentTimeMillis()
+        val out = PatchRemoveEngine.removeMaskedRegionWithReport(
+            source = bmp,
+            maskPointsNorm = stroke,
+            brushRadiusNorm = 24f / h.toFloat(),
+            featherPx = 6
+        )
+        val elapsedMs = System.currentTimeMillis() - startMs
+        val res = out.bitmap
+
+        assertTrue("Wide removal took too long: ${elapsedMs}ms", elapsedMs < 8_000L)
+
+        // 1. White gutter across full 220px span stays pure crisp white
+        var whiteOk = 0
+        var whiteTot = 0
+        for (y in 110..122) {
+            for (x in 52..256) {
+                whiteTot++
+                val p = res.getPixel(x, y)
+                if (Color.red(p) >= 248 && Color.green(p) >= 248 && Color.blue(p) >= 248) whiteOk++
+            }
+        }
+        assertTrue(
+            "Wide gutter smeared! Only ${(whiteOk * 100f / whiteTot).toInt()}% pure white",
+            whiteOk.toFloat() / whiteTot >= 0.98f
+        )
+
+        // 2. Each of the 3 compartments keeps its own clean tone without bleeding together
+        var leftOk = 0; var leftTot = 0
+        var midOk = 0; var midTot = 0
+        var rightOk = 0; var rightTot = 0
+        for (y in 84..98) {
+            for (x in 56..78) {
+                leftTot++
+                val p = res.getPixel(x, y)
+                if (Color.blue(p) >= Color.red(p) && Color.red(p) in 45..100) leftOk++
+            }
+            for (x in 100..190) {
+                midTot++
+                val p = res.getPixel(x, y)
+                if (Color.red(p) in 62..118 && Color.green(p) in 38..88 && Color.blue(p) in 22..72) midOk++
+            }
+            for (x in 218..252) {
+                rightTot++
+                val p = res.getPixel(x, y)
+                if (Color.red(p) in 112..172 && Color.green(p) in 84..138 && Color.blue(p) in 66..120) rightOk++
+            }
+        }
+        assertTrue("Left region bled! ${leftOk}/${leftTot}", leftOk.toFloat() / leftTot >= 0.80f)
+        assertTrue("Middle region bled! ${midOk}/${midTot}", midOk.toFloat() / midTot >= 0.80f)
+        assertTrue("Right region bled! ${rightOk}/${rightTot}", rightOk.toFloat() / rightTot >= 0.80f)
+
+        bmp.recycle()
+        res.recycle()
+    }
 }
