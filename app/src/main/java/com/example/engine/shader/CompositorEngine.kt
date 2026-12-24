@@ -41,9 +41,15 @@ object CompositorEngine {
         lutCatalog: Map<String, Lut3D>,
         maxDim: Int = 720,
         showFallbackWireframe: Boolean = true,
-        excludedLayerIds: Set<String> = emptySet()
+        excludedLayerIds: Set<String> = emptySet(),
+        maxPixels: Long = 6_000_000L
     ): Bitmap {
-        val scale = SelectionEngine.computeSmartPreviewScale(doc.width, doc.height, maxDim = maxDim)
+        val scale = SelectionEngine.computeSmartPreviewScale(
+            doc.width,
+            doc.height,
+            maxDim = maxDim,
+            maxPixels = maxPixels
+        )
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 

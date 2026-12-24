@@ -128,8 +128,8 @@ import com.example.ui.components.VectorPathOverlay
 import com.example.ui.components.DrawingRulerOverlay
 import com.example.ui.components.RulerPopover
 import com.example.ui.components.rememberCoachMarkState
-import com.example.ui.components.DocumentTabStrip
 import com.example.ui.components.DrawerGripHandle
+import com.example.ui.components.GroupGallerySheet
 import com.example.ui.components.HistorySheet
 import com.example.ui.components.ImagePlacementOverlay
 import com.example.ui.components.LandingScreen
@@ -206,11 +206,25 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Photo Picker for opening a photo as a new project/tab (offers optional quick presets)
+    // Zero-permission Photo Picker supporting single or multiple images:
+    // 1 image -> preset import dialog, 2+ images -> auto-create a new group containing all images
     val homePhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) pendingImportPhotoUri = uri
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        when {
+            uris.size == 1 -> pendingImportPhotoUri = uris.first()
+            uris.size > 1 -> vm.importMultiplePhotosAsNewGroup(context, uris)
+        }
+    }
+
+    // Zero-permission Photo Picker for adding multiple images directly into the active group
+    val groupAddPhotosPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        val gid = state.activeGroupId
+        if (uris.isNotEmpty() && gid != null) {
+            vm.importMultiplePhotosIntoGroup(context, uris, gid)
+        }
     }
 
     // Zero-permission Photo Picker for adding a photo layer inside the Editor
@@ -397,6 +411,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 BackHandler {
                     when {
                         state.activeTextEditor != null -> vm.cancelTextEditor()
+                        state.groupGalleryOpen -> vm.toggleGroupGallery(false)
                         state.rulerPopoverOpen -> vm.toggleRulerPopover(false)
                         state.brushPickerOpen -> vm.dismissBrushPicker()
                         state.colorPickerOpen -> vm.dismissColorPicker()
@@ -456,6 +471,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         pendingTimelapseDelayCs = delayCs
                         val base = state.document?.name?.substringBeforeLast('.')?.replace(' ', '_') ?: "kroma_timelapse"
                         timelapseGifExporter.launch("${base}_timelapse.gif")
+                    },
+                    onAddImagesToActiveGroup = {
+                        groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                     onBackToHome = vm::returnToHome
                 )
@@ -598,6 +616,7 @@ private fun KromaStudioScreen(
     onImportPattern: () -> Unit,
     onPickReferencePhoto: () -> Unit,
     onExportTimelapseGif: (Int) -> Unit,
+    onAddImagesToActiveGroup: () -> Unit,
     onBackToHome: () -> Unit
 ) {
     val context = LocalContext.current
@@ -618,6 +637,14 @@ private fun KromaStudioScreen(
         state.activeTool == CanvasTool.LASSO_FILL ||
         (state.activeTool == CanvasTool.VECTOR && state.vectorPath.fillEnabled && state.vectorPath.closed) ||
         (state.activeTool == CanvasTool.SHAPE && state.shapeFilled && state.shapeDrawMode != ShapeDrawMode.LINE)
+    val activeGroupProjects = remember(state.recentProjects, state.activeGroupId) {
+        val gid = state.activeGroupId
+        if (gid == null) emptyList() else state.recentProjects.filter { it.groupId == gid }
+    }
+    val activeGroup = remember(state.projectGroups, state.activeGroupId) {
+        val gid = state.activeGroupId
+        if (gid == null) null else state.projectGroups.firstOrNull { it.id == gid }
+    }
     val toolbarRenderState = ToolbarRenderState(
         canUndo = state.canUndo,
         canRedo = state.canRedo,
@@ -627,6 +654,9 @@ private fun KromaStudioScreen(
         shapeActive = isShapeOrFillGroupTool(state.activeTool),
         rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
         openDocCount = state.openDocuments.size,
+        activeGroupId = state.activeGroupId,
+        groupProjectCount = activeGroupProjects.size,
+        groupGalleryOpen = state.groupGalleryOpen,
         activeTool = state.activeTool,
         toolPopoverOpen = state.toolPopoverOpen,
         brushPickerOpen = state.brushPickerOpen,
@@ -661,6 +691,7 @@ private fun KromaStudioScreen(
             vm.selectTool(next)
         },
         onOpenRuler = { vm.toggleRulerPopover() },
+        onOpenGroupGallery = { vm.toggleGroupGallery(true) },
         onOpenOverflow = { overflowSheetOpen = true },
         onToggleToolPopover = {
             showSizeStrip = false
@@ -721,22 +752,8 @@ private fun KromaStudioScreen(
                     .windowInsetsPadding(WindowInsets.statusBars)
             )
 
-            // Photoshop-style Document Tab Strip only when 2+ documents are open (keeps single-doc view pure ibisPaint)
-            if (state.openDocuments.size > 1) {
-                DocumentTabStrip(
-                    openDocuments = state.openDocuments,
-                    activeDocId = state.activeDocId,
-                    dirtyFlags = state.dirtyFlags,
-                    residencyTiers = state.residencyTiers,
-                    cacheStatuses = state.cacheStatuses,
-                    onSelectDocument = vm::switchToDocument,
-                    onCloseDocument = vm::closeDocument,
-                    onDuplicateDocument = vm::duplicateDocument,
-                    onExportDocument = onExportDoc
-                )
-            }
-
             // Workspace + Floating 2-column ToolGridPopover above the single BottomToolBar
+            // (Open-projects strip removed from above toolbar and moved into the Top Toolbar's Photo/Group Gallery tool)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (isExpandedWidth) {
@@ -917,7 +934,7 @@ private fun KromaStudioScreen(
                                         onClose = { vm.toggleNavigatorMiniMap(false) },
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(top = 54.dp, end = 10.dp)
+                                            .padding(top = 62.dp, end = 10.dp)
                                     )
                                 }
                                 if (state.showReferenceWindow && state.activeTextEditor == null) {
@@ -928,7 +945,7 @@ private fun KromaStudioScreen(
                                         onClose = { vm.toggleReferenceWindow(false) },
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
-                                            .padding(top = 54.dp, start = 10.dp)
+                                            .padding(top = 62.dp, start = 10.dp)
                                     )
                                 }
                                 if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
@@ -1201,7 +1218,7 @@ private fun KromaStudioScreen(
                                     onClose = { vm.toggleNavigatorMiniMap(false) },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 54.dp, end = 10.dp)
+                                        .padding(top = 62.dp, end = 10.dp)
                                 )
                             }
                             if (state.showReferenceWindow && state.activeTextEditor == null) {
@@ -1212,7 +1229,7 @@ private fun KromaStudioScreen(
                                     onClose = { vm.toggleReferenceWindow(false) },
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
-                                        .padding(top = 54.dp, start = 10.dp)
+                                        .padding(top = 62.dp, start = 10.dp)
                                 )
                             }
                             if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
@@ -1335,7 +1352,7 @@ private fun KromaStudioScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 56.dp, end = 8.dp)
+                                .padding(top = 62.dp, end = 10.dp)
                                 .clickable(
                                     indication = null,
                                     interactionSource = remember { MutableInteractionSource() },
@@ -1380,6 +1397,7 @@ private fun KromaStudioScreen(
                             activeInspector = state.activeInspector,
                             onSelectTool = vm::selectTool,
                             toolVisibility = state.toolVisibility,
+                            groupPrimaryTools = state.groupPrimaryTools,
                             onOpenSettings = {
                                 vm.dismissToolPopover()
                                 vm.toggleAppSettingsSheet(true)
@@ -1643,6 +1661,19 @@ private fun KromaStudioScreen(
                     .widthIn(max = 560.dp)
             )
         }
+    }
+
+    if (state.groupGalleryOpen && activeGroup != null) {
+        GroupGallerySheet(
+            group = activeGroup,
+            projects = activeGroupProjects,
+            activeDocId = state.activeDocId,
+            dirtyFlags = state.dirtyFlags,
+            onSelectProject = { rec -> vm.openProject(rec, enteredGroupId = activeGroup.id) },
+            onAddImagesToGroup = onAddImagesToActiveGroup,
+            onAddBlankToGroup = { vm.createBlankProject(960, 1280, "Untitled", groupId = activeGroup.id) },
+            onDismiss = { vm.toggleGroupGallery(false) }
+        )
     }
 
     if (overflowSheetOpen) {

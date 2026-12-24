@@ -373,7 +373,7 @@ fun TextCanvasOverlay(
 
         val cx = rect.left + state.centerNormX * rect.width
         val cy = rect.top + state.centerNormY * rect.height
-        var measuredHForBadge = 0f
+        // Transform bounding box & handles (ibisPaint-style crisp controls)
         val stemLen = 38.dp.toPx()
 
         withTransform({
@@ -425,7 +425,7 @@ fun TextCanvasOverlay(
         // Scaled extents in the rotated local frame (keeps handle circles crisp & un-stretched!)
         val scaledW = measuredW * abs(state.scaleX)
         val scaledH = measuredH * abs(state.scaleY)
-        measuredHForBadge = scaledH
+        // Compute box corners & handles
         val halfW = scaledW * 0.5f
         val halfH = scaledH * 0.5f
         val widthGap = 24.dp.toPx()
@@ -526,69 +526,6 @@ fun TextCanvasOverlay(
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
         }
         }
-
-        // Live upright rotation angle or scale readout pill (ibisPaint-style "-20.0°" / "125%" HUD)
-        val isResizingCorner = activeHandle == TextTransformHandle.CORNER_TL ||
-            activeHandle == TextTransformHandle.CORNER_TR ||
-            activeHandle == TextTransformHandle.CORNER_BR ||
-            activeHandle == TextTransformHandle.CORNER_BL
-        if (activeHandle == TextTransformHandle.ROTATE || isResizingCorner) {
-            val rad = Math.toRadians(state.rotationDeg.toDouble())
-            val rotHandleDist = measuredHForBadge * 0.5f + stemLen + 26.dp.toPx()
-            val localBadgeX = cx + kotlin.math.sin(rad).toFloat() * rotHandleDist
-            val localBadgeY = cy - kotlin.math.cos(rad).toFloat() * rotHandleDist
-            val (rotBadgeX, rotBadgeY) = if (abs(canvasRot) > 0.02f) {
-                SelectionEngine.rotatePoint(localBadgeX, localBadgeY, rect.center.x, rect.center.y, canvasRot)
-            } else {
-                localBadgeX to localBadgeY
-            }
-            val badgeX = rotBadgeX.coerceIn(48.dp.toPx(), (size.width - 48.dp.toPx()).coerceAtLeast(48.dp.toPx()))
-            val badgeY = rotBadgeY.coerceIn(32.dp.toPx(), (size.height - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
-            val badgeText = if (activeHandle == TextTransformHandle.ROTATE) {
-                String.format(java.util.Locale.US, "%.1f°", state.rotationDeg)
-            } else {
-                val pctX = (abs(state.scaleX) * 100f).roundToInt()
-                val pctY = (abs(state.scaleY) * 100f).roundToInt()
-                if (pctX == pctY) "${pctX}%" else "${pctX}×${pctY}%"
-            }
-            drawIntoCanvas { canvas ->
-                val nc = canvas.nativeCanvas
-                val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.WHITE
-                    textSize = 12.5.sp.toPx()
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
-                }
-                val textW = textPaint.measureText(badgeText)
-                val padH = 10.dp.toPx()
-                val pillW = textW + padH * 2f
-                val pillH = 26.dp.toPx()
-                val pillRect = android.graphics.RectF(
-                    badgeX - pillW * 0.5f,
-                    badgeY - pillH * 0.5f,
-                    badgeX + pillW * 0.5f,
-                    badgeY + pillH * 0.5f
-                )
-                val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.argb(238, 22, 24, 28)
-                    style = android.graphics.Paint.Style.FILL
-                }
-                val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (snapAngle && activeHandle == TextTransformHandle.ROTATE) {
-                        android.graphics.Color.rgb(255, 114, 94)
-                    } else {
-                        android.graphics.Color.argb(190, 232, 230, 225)
-                    }
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 1.3.dp.toPx()
-                }
-                nc.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, bgPaint)
-                nc.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, borderPaint)
-                val fm = textPaint.fontMetrics
-                val baseline = badgeY - (fm.ascent + fm.descent) * 0.5f
-                nc.drawText(badgeText, badgeX, baseline, textPaint)
-            }
-        }
     }
 }
 
@@ -651,19 +588,15 @@ fun TextEditorPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = buildString {
-                        append(String.format(java.util.Locale.US, "%.1f° · %d%%×%d%%", state.rotationDeg, (state.scaleX * 100).roundToInt(), (state.scaleY * 100).roundToInt()))
-                        if (state.warpStyle != TextWarpStyle.NONE) {
-                            append(" · ")
-                            append(state.warpStyle.label)
-                        }
-                    },
-                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                    color = if (state.warpStyle != TextWarpStyle.NONE) AccentCoral else InkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (state.warpStyle != TextWarpStyle.NONE) {
+                    Text(
+                        text = state.warpStyle.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = AccentCoral,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             IconButton(
                 onClick = {

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
@@ -94,6 +95,9 @@ data class ToolbarRenderState(
     val shapeActive: Boolean = false,
     val rulerActive: Boolean = false,
     val openDocCount: Int = 1,
+    val activeGroupId: String? = null,
+    val groupProjectCount: Int = 0,
+    val groupGalleryOpen: Boolean = false,
     val activeTool: CanvasTool = CanvasTool.PAN,
     val toolPopoverOpen: Boolean = false,
     val brushPickerOpen: Boolean = false,
@@ -120,6 +124,7 @@ data class ToolbarCallbacks(
     val onToggleHand: () -> Unit = {},
     val onToggleShape: () -> Unit = {},
     val onOpenRuler: () -> Unit = {},
+    val onOpenGroupGallery: () -> Unit = {},
     val onOpenOverflow: () -> Unit = {},
     val onToggleToolPopover: () -> Unit = {},
     val onTapActiveTool: () -> Unit = {},
@@ -135,14 +140,13 @@ data class ToolbarCallbacks(
 fun iconForToolbarEntry(entry: ToolbarEntry): ImageVector = when (entry) {
     is ToolbarEntry.Tool -> iconForCanvasTool(entry.tool)
     is ToolbarEntry.Slot -> when (entry.slot) {
-        ToolbarSlot.UNDO -> Icons.AutoMirrored.Rounded.Undo
-        ToolbarSlot.REDO -> Icons.AutoMirrored.Rounded.Redo
         ToolbarSlot.COMPARE -> Icons.Rounded.Compare
         ToolbarSlot.SELECTION -> Icons.Rounded.CropFree
         ToolbarSlot.HAND -> Icons.Rounded.BackHand
         ToolbarSlot.SHAPE -> Icons.Rounded.Category
         ToolbarSlot.RULER -> Icons.Rounded.Straighten
-        ToolbarSlot.DOCUMENTS -> Icons.Rounded.PhotoLibrary
+        ToolbarSlot.GROUP_GALLERY -> Icons.Rounded.PhotoLibrary
+        ToolbarSlot.DOCUMENTS -> Icons.Rounded.MoreHoriz
         ToolbarSlot.TOOL_GRID -> Icons.Rounded.GridView
         ToolbarSlot.ACTIVE_TOOL -> Icons.Rounded.Category
         ToolbarSlot.SIZE_RING -> Icons.Rounded.Straighten
@@ -154,16 +158,19 @@ fun iconForToolbarEntry(entry: ToolbarEntry): ImageVector = when (entry) {
 
 /**
  * Returns only the entries that should currently be rendered based on visibility rules.
+ * `ToolbarSlot.GROUP_GALLERY` only shows on the live canvas toolbar when [hasActiveGroup] is true.
  */
 fun visibleToolbarEntries(
     entries: List<ToolbarEntry>,
-    visibility: ToolVisibilityConfig
+    visibility: ToolVisibilityConfig,
+    hasActiveGroup: Boolean = true
 ): List<ToolbarEntry> = entries.filter { entry ->
     when (entry) {
         is ToolbarEntry.Slot -> when (entry.slot) {
             ToolbarSlot.SELECTION -> visibility.isAnyVisible(SelectionGroupTools)
             ToolbarSlot.HAND -> visibility.isAnyVisible(TransformGroupTools)
             ToolbarSlot.SHAPE -> visibility.isAnyVisible(ShapeOrFillGroupTools)
+            ToolbarSlot.GROUP_GALLERY -> hasActiveGroup
             else -> true
         }
         is ToolbarEntry.Tool -> visibility.isVisible(entry.tool)
@@ -183,10 +190,11 @@ fun DynamicToolbarRow(
     isTopBar: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val visibleEntries = visibleToolbarEntries(entries, state.toolVisibility)
+    val hasActiveGroup = state.activeGroupId != null && state.groupProjectCount > 0
+    val visibleEntries = visibleToolbarEntries(entries, state.toolVisibility, hasActiveGroup = hasActiveGroup)
     if (visibleEntries.isEmpty()) return
 
-    val useScroll = visibleEntries.size > 7
+    val useScroll = !isTopBar && visibleEntries.size > 7
     val rowModifier = if (useScroll) {
         modifier
             .fillMaxWidth()
@@ -233,7 +241,8 @@ fun EdgeFloatingToolsColumn(
     isLeftEdge: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val visibleEntries = visibleToolbarEntries(entries, state.toolVisibility)
+    val hasActiveGroup = state.activeGroupId != null && state.groupProjectCount > 0
+    val visibleEntries = visibleToolbarEntries(entries, state.toolVisibility, hasActiveGroup = hasActiveGroup)
     if (visibleEntries.isEmpty()) return
 
     Column(
@@ -297,50 +306,6 @@ private fun ToolbarEntryCell(
         }
 
         is ToolbarEntry.Slot -> when (entry.slot) {
-            ToolbarSlot.UNDO -> ToolbarIconButton(
-                enabled = state.canUndo,
-                active = false,
-                isTopBar = isTopBar,
-                isEdgeFloating = isEdgeFloating,
-                isLeftEdge = isLeftEdge,
-                contentDescription = stringResource(R.string.cd_undo),
-                testTag = "undo_button",
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    callbacks.onUndo()
-                },
-                modifier = modifier
-            ) { tint ->
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            ToolbarSlot.REDO -> ToolbarIconButton(
-                enabled = state.canRedo,
-                active = false,
-                isTopBar = isTopBar,
-                isEdgeFloating = isEdgeFloating,
-                isLeftEdge = isLeftEdge,
-                contentDescription = stringResource(R.string.cd_redo),
-                testTag = "redo_button",
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    callbacks.onRedo()
-                },
-                modifier = modifier
-            ) { tint ->
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Redo,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
             ToolbarSlot.COMPARE -> ToolbarIconButton(
                 enabled = true,
                 active = state.compareActive,
@@ -451,18 +416,18 @@ private fun ToolbarEntryCell(
                 )
             }
 
-            ToolbarSlot.DOCUMENTS -> ToolbarIconButton(
+            ToolbarSlot.GROUP_GALLERY -> ToolbarIconButton(
                 enabled = true,
-                active = false,
+                active = state.groupGalleryOpen,
                 isTopBar = isTopBar,
                 isEdgeFloating = isEdgeFloating,
                 isLeftEdge = isLeftEdge,
-                badgeCount = if (state.openDocCount > 1) state.openDocCount else 0,
-                contentDescription = "Menu gambar & dokumen",
-                testTag = "header_overflow_button",
+                badgeCount = if (state.groupProjectCount > 1) state.groupProjectCount else 0,
+                contentDescription = "Galeri gambar grup",
+                testTag = "header_group_gallery_button",
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    callbacks.onOpenOverflow()
+                    callbacks.onOpenGroupGallery()
                 },
                 modifier = modifier
             ) { tint ->
@@ -471,6 +436,28 @@ private fun ToolbarEntryCell(
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(18.dp)
+                )
+            }
+
+            ToolbarSlot.DOCUMENTS -> ToolbarIconButton(
+                enabled = true,
+                active = false,
+                isTopBar = isTopBar,
+                isEdgeFloating = isEdgeFloating,
+                isLeftEdge = isLeftEdge,
+                contentDescription = "Menu dokumen & ekspor",
+                testTag = "header_overflow_button",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    callbacks.onOpenOverflow()
+                },
+                modifier = modifier
+            ) { tint ->
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -767,22 +754,32 @@ private fun ToolbarIconButton(
         val innerShape = when {
             isEdgeFloating && isLeftEdge -> RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
             isEdgeFloating && !isLeftEdge -> RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+            isTopBar -> RoundedCornerShape(11.dp)
             else -> RoundedCornerShape(8.dp)
         }
         val innerBg = when {
             isEdgeFloating && active -> StudioCardElevated.copy(alpha = 0.88f)
             isEdgeFloating -> Color.Black.copy(alpha = 0.28f)
-            active && isTopBar -> StudioCardElevated
+            active && isTopBar -> AccentCoral.copy(alpha = 0.18f)
+            else -> Color.Transparent
+        }
+        val innerBorderColor = when {
+            active && isTopBar -> AccentCoral.copy(alpha = 0.65f)
             else -> Color.Transparent
         }
         Box(
             modifier = Modifier
                 .size(
-                    width = if (isEdgeFloating) 32.dp else if (isTopBar) 32.dp else 36.dp,
-                    height = if (isEdgeFloating) 36.dp else if (isTopBar) 32.dp else 36.dp
+                    width = if (isEdgeFloating) 32.dp else if (isTopBar) 36.dp else 36.dp,
+                    height = if (isEdgeFloating) 36.dp else if (isTopBar) 34.dp else 36.dp
                 )
                 .clip(innerShape)
-                .background(innerBg),
+                .background(innerBg)
+                .border(
+                    width = if (active && isTopBar) 1.dp else 0.dp,
+                    color = innerBorderColor,
+                    shape = innerShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             content(tint)

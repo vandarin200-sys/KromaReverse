@@ -20,15 +20,14 @@ enum class ToolbarSlot(
     val defaultBar: ToolbarBar,
     val subtitle: String
 ) {
-    // Default Top Toolbar items
-    UNDO("Undo", ToolbarBar.TOP, "Batalkan langkah"),
-    REDO("Redo", ToolbarBar.TOP, "Ulangi langkah"),
+    // Default Top Toolbar items (Undo/Redo handled by 2-finger / 3-finger tap gestures)
     COMPARE("Bandingkan", ToolbarBar.TOP, "Sebelum / sesudah"),
     SELECTION("Seleksi", ToolbarBar.TOP, "Grup alat seleksi"),
     HAND("Tangan", ToolbarBar.TOP, "Geser / zoom kanvas"),
     SHAPE("Bentuk", ToolbarBar.TOP, "Bentuk, isi & vektor"),
     RULER("Penggaris", ToolbarBar.TOP, "Penggaris & grid"),
-    DOCUMENTS("Dokumen", ToolbarBar.TOP, "Tab & menu dokumen"),
+    GROUP_GALLERY("Galeri Grup", ToolbarBar.TOP, "Daftar gambar dalam grup aktif"),
+    DOCUMENTS("Dokumen", ToolbarBar.TOP, "Menu dokumen & ekspor"),
 
     // Default Bottom Toolbar items
     TOOL_GRID("Daftar Alat", ToolbarBar.BOTTOM, "Grid semua alat"),
@@ -41,7 +40,7 @@ enum class ToolbarSlot(
 
 /**
  * Unified entry placed inside Top, Bottom, Left Edge, or Right Edge:
- * - [Slot]: one of the 14 built-in toolbar controls (always present exactly once across all 4 sides)
+ * - [Slot]: one of the built-in toolbar controls (always present exactly once across all 4 sides)
  * - [Tool]: any individual [CanvasTool] pinned directly as a quick button
  */
 sealed class ToolbarEntry {

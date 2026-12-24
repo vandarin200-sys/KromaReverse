@@ -184,26 +184,53 @@ fun CanvasViewport(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    val antTransition = rememberInfiniteTransition(label = "marchingAnts")
-    val antPhase by antTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 16f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
-        label = "antPhase"
-    )
-
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var canvasRotationDeg by remember { mutableFloatStateOf(0f) }
-    var isRotatingGesture by remember { mutableStateOf(false) }
     var rotationSnapped by remember { mutableStateOf(false) }
+    var isInteracting by remember { mutableStateOf(false) }
     var lassoNormPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var dragRectStartNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var dragRectEndNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var activeCursorScreen by remember { mutableStateOf<Offset?>(null) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+
+    // Only run the marching-ants animation when an actual selection or drag marquee exists
+    val needsAnts = selectionState != null || lassoNormPoints.size >= 2 || dragRectStartNorm != null
+    val antPhase = if (needsAnts) {
+        val antTransition = rememberInfiniteTransition(label = "marchingAnts")
+        val phase by antTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 16f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+            label = "antPhase"
+        )
+        phase
+    } else 0f
+
+    // Cache ImageBitmap wrappers so Canvas redraws never allocate wrappers every frame
+    val highResImageBitmap = remember(highResTileSource) {
+        highResTileSource?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+    val renderedImageBitmap = remember(renderedBitmap) {
+        renderedBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+    val beforeImageBitmap = remember(beforeBitmap) {
+        beforeBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+    val diffImageBitmap = remember(diffMetrics?.diffBitmap) {
+        diffMetrics?.diffBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+    val clipRectPath = remember { Path() }
+    val maskPath = remember { Path() }
+    val rulerTextPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(200, 224, 226, 230)
+            textSize = with(density) { 9.sp.toPx() }
+        }
+    }
 
     val latestRendered by rememberUpdatedState(renderedBitmap)
     val latestActiveTool by rememberUpdatedState(activeTool)
@@ -434,6 +461,9 @@ fun CanvasViewport(
                     var unSnappedRotAccum = canvasRotationDeg
                     var rotDeadzoneAccum = 0f
                     var rotationEngaged = false
+                    var multiTouchTransformEngaged = false
+                    var maxPointerDriftPx = 0f
+                    val pointerDownPositions = mutableMapOf(down.id.value to down.position)
 
                     val toolAtDown = latestActiveTool
                     val compareAtDown = latestCompareEnabled
@@ -514,6 +544,13 @@ fun CanvasViewport(
                                 loupeSampleState = sampleAtScreen(lastPos)
                                 break
                             }
+                            ev.changes.forEach { ch ->
+                                if (ch.pressed) {
+                                    val start = pointerDownPositions.getOrPut(ch.id.value) { ch.position }
+                                    val drift = (ch.position - start).getDistance()
+                                    if (drift > maxPointerDriftPx) maxPointerDriftPx = drift
+                                }
+                            }
                             val activeCount = ev.changes.count { it.pressed }
                             if (activeCount > maxPointers) maxPointers = activeCount
                             when {
@@ -557,6 +594,13 @@ fun CanvasViewport(
                     if (!releasedEarly) do {
                         val event = pendingEvent ?: awaitPointerEvent(PointerEventPass.Main)
                         pendingEvent = null
+                        event.changes.forEach { ch ->
+                            if (ch.pressed) {
+                                val start = pointerDownPositions.getOrPut(ch.id.value) { ch.position }
+                                val drift = (ch.position - start).getDistance()
+                                if (drift > maxPointerDriftPx) maxPointerDriftPx = drift
+                            }
+                        }
                         val activeCount = event.changes.count { it.pressed }
                         if (activeCount > maxPointers) maxPointers = activeCount
 
@@ -565,13 +609,13 @@ fun CanvasViewport(
                                 loupeFromLongPress = false
                                 loupeSampleState = null
                                 latestOnUpdateLoupe(latestLoupe.copy(active = false))
-                                strokeCancelledForMultitouch = true
                             }
                             if (strokeStarted && !strokeCancelledForMultitouch) {
-                                strokeCancelledForMultitouch = true
                                 activeCursorScreen = null
                                 latestOnStrokeEnd()
                             }
+                            // Always cancel single-finger stroke & delta tracking once multitouch begins
+                            strokeCancelledForMultitouch = true
                             dragRectStartNorm = null
                             dragRectEndNorm = null
                             val z = event.calculateZoom()
@@ -579,57 +623,65 @@ fun CanvasViewport(
                             val r = event.calculateRotation()
                             val centroid = event.calculateCentroid()
 
-                            if (!rotationEngaged && abs(r) > 0.01f) {
+                            if (!multiTouchTransformEngaged) {
+                                if (maxPointerDriftPx > 12f || abs(z - 1f) > 0.03f || abs(rotDeadzoneAccum + r) > 2.2f) {
+                                    multiTouchTransformEngaged = true
+                                }
+                            }
+
+                            if (multiTouchTransformEngaged) {
+                                if (!rotationEngaged && abs(r) > 0.01f) {
+                                    rotDeadzoneAccum += r
+                                    // Small 2.2° threshold keeps pure straight pinches steady while making twists effortless
+                                    if (abs(rotDeadzoneAccum) >= 2.2f || abs(canvasRotationDeg) > 0.5f) {
+                                        rotationEngaged = true
+                                    }
+                                }
+                                if (!isInteracting) isInteracting = true
+                                val effectiveRotDelta = if (rotationEngaged) r else 0f
+
+                                if (abs(z - 1f) > 0.002f || p.getDistance() > 0.35f || abs(effectiveRotDelta) > 0.02f) {
+                                    val nextZoom = (zoom * z).coerceIn(0.15f, 32f)
+                                    unSnappedRotAccum = SelectionEngine.normalizeAngleDeg(unSnappedRotAccum + effectiveRotDelta)
+                                    val (snappedRot, didSnap) = if (rotationEngaged) {
+                                        SelectionEngine.snapCanvasRotation(unSnappedRotAccum, thresholdDeg = 3.0f)
+                                    } else {
+                                        canvasRotationDeg to false
+                                    }
+                                    if (didSnap && !rotationSnapped) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    rotationSnapped = didSnap
+                                    val appliedRotDelta = if (rotationEngaged) {
+                                        SelectionEngine.normalizeAngleDeg(snappedRot - canvasRotationDeg)
+                                    } else 0f
+
+                                    val cRelX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
+                                    val cRelY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
+                                    val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
+                                        currentPanX = panOffset.x,
+                                        currentPanY = panOffset.y,
+                                        currentZoom = zoom,
+                                        nextZoom = nextZoom,
+                                        rotationDeltaDeg = appliedRotDelta,
+                                        centroidOffsetFromCenterX = cRelX,
+                                        centroidOffsetFromCenterY = cRelY,
+                                        panDeltaX = p.x,
+                                        panDeltaY = p.y
+                                    )
+                                    applyZoomAndPan(nextZoom, Offset(nx, ny), snappedRot)
+                                    totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(effectiveRotDelta) * 4f
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (abs(r) > 0.01f) {
                                 rotDeadzoneAccum += r
-                                // Small 2.2° threshold keeps pure straight pinches steady while making twists effortless
-                                if (abs(rotDeadzoneAccum) >= 2.2f || abs(canvasRotationDeg) > 0.5f) {
-                                    rotationEngaged = true
-                                    isRotatingGesture = true
-                                }
-                            }
-                            val effectiveRotDelta = when {
-                                rotationEngaged -> r
-                                else -> 0f
-                            }
-
-                            if (abs(z - 1f) > 0.002f || p.getDistance() > 0.35f || abs(effectiveRotDelta) > 0.02f) {
-                                val nextZoom = (zoom * z).coerceIn(0.15f, 32f)
-                                unSnappedRotAccum = SelectionEngine.normalizeAngleDeg(unSnappedRotAccum + effectiveRotDelta)
-                                val (snappedRot, didSnap) = if (rotationEngaged) {
-                                    SelectionEngine.snapCanvasRotation(unSnappedRotAccum, thresholdDeg = 3.0f)
-                                } else {
-                                    canvasRotationDeg to false
-                                }
-                                if (didSnap && !rotationSnapped) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                rotationSnapped = didSnap
-                                val appliedRotDelta = if (rotationEngaged) {
-                                    SelectionEngine.normalizeAngleDeg(snappedRot - canvasRotationDeg)
-                                } else 0f
-
-                                val cRelX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
-                                val cRelY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
-                                val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
-                                    currentPanX = panOffset.x,
-                                    currentPanY = panOffset.y,
-                                    currentZoom = zoom,
-                                    nextZoom = nextZoom,
-                                    rotationDeltaDeg = appliedRotDelta,
-                                    centroidOffsetFromCenterX = cRelX,
-                                    centroidOffsetFromCenterY = cRelY,
-                                    panDeltaX = p.x,
-                                    panDeltaY = p.y
-                                )
-                                applyZoomAndPan(nextZoom, Offset(nx, ny), snappedRot)
-                                totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(effectiveRotDelta) * 4f
-                                event.changes.forEach { it.consume() }
                             }
                         } else if (activeCount == 1 && !strokeCancelledForMultitouch) {
                             val ch = event.changes.first()
                             val delta = ch.position - lastPos
                             totalMoved += delta.getDistance()
                             lastPos = ch.position
+                            if (!isInteracting && totalMoved > 3f) isInteracting = true
 
                             if (loupeFromLongPress) {
                                 ch.consume()
@@ -751,8 +803,8 @@ fun CanvasViewport(
                         latestOnEndToneRetouch()
                     }
                     activeCursorScreen = null
-                    isRotatingGesture = false
                     rotationSnapped = false
+                    isInteracting = false
 
                     // Commit selection / shape / crop drag
                     if (maxPointers == 1 && totalMoved > 10f) {
@@ -786,7 +838,20 @@ fun CanvasViewport(
                     lassoNormPoints = emptyList()
 
                     val elapsed = System.currentTimeMillis() - downTime
-                    if (!loupeFromLongPress && elapsed < 300L && totalMoved < 28f) {
+                    if (maxPointers >= 2) {
+                        if (!loupeFromLongPress && !multiTouchTransformEngaged && elapsed < 420L && maxPointerDriftPx < 44f) {
+                            when (maxPointers) {
+                                2 -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnTwoFingerUndo()
+                                }
+                                3 -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnThreeFingerRedo()
+                                }
+                            }
+                        }
+                    } else if (!loupeFromLongPress && elapsed < 300L && totalMoved < 28f) {
                         when (maxPointers) {
                             1 -> {
                                 val now = System.currentTimeMillis()
@@ -852,14 +917,6 @@ fun CanvasViewport(
                                     lastTapPos = down.position
                                 }
                             }
-                            2 -> {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnTwoFingerUndo()
-                            }
-                            3 -> {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnThreeFingerRedo()
-                            }
                         }
                     }
                     if (toolAtDown == CanvasTool.LOUPE) {
@@ -877,67 +934,77 @@ fun CanvasViewport(
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (docRect.width <= 1f || docRect.height <= 1f) return@Canvas
-            val clipRectPath = Path().apply {
-                addRect(docRect)
+            clipRectPath.reset()
+            clipRectPath.addRect(docRect)
+
+            // Visible viewport bounds inside un-rotated doc coordinate space (prevents drawing offscreen tiles on tall strips)
+            val hasRot = abs(canvasRotationDeg) > 0.02f
+            val visLeft: Float
+            val visTop: Float
+            val visRight: Float
+            val visBottom: Float
+            if (hasRot) {
+                val (c1x, c1y) = SelectionEngine.rotatePoint(0f, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                val (c2x, c2y) = SelectionEngine.rotatePoint(size.width, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                val (c3x, c3y) = SelectionEngine.rotatePoint(size.width, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                val (c4x, c4y) = SelectionEngine.rotatePoint(0f, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
+                visLeft = max(docRect.left, minOf(c1x, c2x, c3x, c4x))
+                visTop = max(docRect.top, minOf(c1y, c2y, c3y, c4y))
+                visRight = minOf(docRect.right, maxOf(c1x, c2x, c3x, c4x))
+                visBottom = minOf(docRect.bottom, maxOf(c1y, c2y, c3y, c4y))
+            } else {
+                visLeft = max(docRect.left, 0f)
+                visTop = max(docRect.top, 0f)
+                visRight = minOf(docRect.right, size.width)
+                visBottom = minOf(docRect.bottom, size.height)
             }
 
             withTransform({
-                if (abs(canvasRotationDeg) > 0.02f) {
+                if (hasRot) {
                     rotate(degrees = canvasRotationDeg, pivot = docRect.center)
                 }
             }) {
 
-            val filterQuality = FilterQuality.High
+            val filterQuality = if (isInteracting) FilterQuality.Low else FilterQuality.Medium
 
             clipPath(clipRectPath) {
-                when (canvasBackdropMode) {
-                    CanvasBackdropMode.WHITE -> drawRect(Color(0xFFF3F3F1), topLeft = docRect.topLeft, size = docRect.size)
-                    CanvasBackdropMode.LIGHT_CHECK -> {
-                        val cell = 12.dp.toPx()
-                        drawRect(Color(0xFFDADCE0), topLeft = docRect.topLeft, size = docRect.size)
-                        var y = docRect.top; var row = 0
-                        while (y < docRect.bottom) {
-                            var x = docRect.left; var col = row % 2
-                            while (x < docRect.right) {
-                                if (col % 2 == 0) drawRect(Color(0xFFB5B8C0), Offset(x, y), Size(cell, cell))
-                                x += cell; col++
+                if (visRight > visLeft && visBottom > visTop) {
+                    val visOffset = Offset(visLeft, visTop)
+                    val visSize = Size(visRight - visLeft, visBottom - visTop)
+                    when (canvasBackdropMode) {
+                        CanvasBackdropMode.WHITE -> drawRect(Color(0xFFF3F3F1), topLeft = visOffset, size = visSize)
+                        CanvasBackdropMode.LIGHT_CHECK, CanvasBackdropMode.DARK_CHECK -> {
+                            val baseColor = if (canvasBackdropMode == CanvasBackdropMode.LIGHT_CHECK) Color(0xFFDADCE0) else Color(0xFF1A1D23)
+                            val altColor = if (canvasBackdropMode == CanvasBackdropMode.LIGHT_CHECK) Color(0xFFB5B8C0) else Color(0xFF232730)
+                            val cell = (12.dp.toPx()).coerceAtLeast(16f)
+                            drawRect(baseColor, topLeft = visOffset, size = visSize)
+                            val startCol = kotlin.math.floor((visLeft - docRect.left) / cell).toInt().coerceAtLeast(0)
+                            val endCol = kotlin.math.ceil((visRight - docRect.left) / cell).toInt()
+                            val startRow = kotlin.math.floor((visTop - docRect.top) / cell).toInt().coerceAtLeast(0)
+                            val endRow = kotlin.math.ceil((visBottom - docRect.top) / cell).toInt()
+                            for (row in startRow..endRow) {
+                                val y = docRect.top + row * cell
+                                for (col in startCol..endCol) {
+                                    if ((row + col) and 1 == 0) {
+                                        val x = docRect.left + col * cell
+                                        drawRect(altColor, Offset(x, y), Size(cell, cell))
+                                    }
+                                }
                             }
-                            y += cell; row++
                         }
+                        CanvasBackdropMode.TRANSPARENT -> drawRect(Color(0xFF121418), topLeft = visOffset, size = visSize)
                     }
-                    CanvasBackdropMode.DARK_CHECK -> {
-                        val cell = 12.dp.toPx()
-                        drawRect(Color(0xFF1A1D23), topLeft = docRect.topLeft, size = docRect.size)
-                        var y = docRect.top; var row = 0
-                        while (y < docRect.bottom) {
-                            var x = docRect.left; var col = row % 2
-                            while (x < docRect.right) {
-                                if (col % 2 == 0) drawRect(Color(0xFF232730), Offset(x, y), Size(cell, cell))
-                                x += cell; col++
-                            }
-                            y += cell; row++
-                        }
-                    }
-                    CanvasBackdropMode.TRANSPARENT -> drawRect(Color(0xFF121418), topLeft = docRect.topLeft, size = docRect.size)
                 }
 
-                val canUseHighResTile = highResTileSource != null &&
+                val canUseHighResTile = highResImageBitmap != null &&
+                    highResTileSource != null &&
                     !highResTileSource.isRecycled &&
                     !compareSplitEnabled &&
                     !diffHeatmapEnabled
 
-                if (canUseHighResTile && highResTileSource != null) {
+                if (canUseHighResTile && highResTileSource != null && highResImageBitmap != null) {
                     // Viewport-cropped tile draw straight from the full-res source bitmap so
-                    // tall comic/webtoon strips stay razor-sharp at 300%-800% zoom without extra RAM.
-                    // Inverse-rotate all 4 viewport corners so rotated tall strips never clip at edges
-                    val (c1x, c1y) = SelectionEngine.rotatePoint(0f, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val (c2x, c2y) = SelectionEngine.rotatePoint(size.width, 0f, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val (c3x, c3y) = SelectionEngine.rotatePoint(size.width, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val (c4x, c4y) = SelectionEngine.rotatePoint(0f, size.height, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val visLeft = max(docRect.left, minOf(c1x, c2x, c3x, c4x))
-                    val visTop = max(docRect.top, minOf(c1y, c2y, c3y, c4y))
-                    val visRight = minOf(docRect.right, maxOf(c1x, c2x, c3x, c4x))
-                    val visBottom = minOf(docRect.bottom, maxOf(c1y, c2y, c3y, c4y))
+                    // tall comic/webtoon strips stay sharp and smooth without extra RAM.
                     if (visRight > visLeft && visBottom > visTop) {
                         val srcW = highResTileSource.width.toFloat()
                         val srcH = highResTileSource.height.toFloat()
@@ -954,17 +1021,17 @@ fun CanvasViewport(
                         val dstW = (visRight - visLeft).roundToInt().coerceAtLeast(1)
                         val dstH = (visBottom - visTop).roundToInt().coerceAtLeast(1)
                         drawImage(
-                            image = highResTileSource.asImageBitmap(),
+                            image = highResImageBitmap,
                             srcOffset = IntOffset(sx, sy),
                             srcSize = IntSize(sw, sh),
                             dstOffset = IntOffset(dstX, dstY),
                             dstSize = IntSize(dstW, dstH),
-                            filterQuality = FilterQuality.High
+                            filterQuality = filterQuality
                         )
                     }
-                } else if (renderedBitmap != null && !renderedBitmap.isRecycled) {
+                } else if (renderedImageBitmap != null && renderedBitmap != null && !renderedBitmap.isRecycled) {
                     drawImage(
-                        image = renderedBitmap.asImageBitmap(),
+                        image = renderedImageBitmap,
                         srcOffset = IntOffset.Zero,
                         srcSize = IntSize(renderedBitmap.width, renderedBitmap.height),
                         dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
@@ -973,11 +1040,11 @@ fun CanvasViewport(
                     )
                 }
 
-                if (compareSplitEnabled && beforeBitmap != null && !beforeBitmap.isRecycled) {
+                if (compareSplitEnabled && beforeImageBitmap != null && beforeBitmap != null && !beforeBitmap.isRecycled) {
                     val splitX = size.width * compareSplitFraction
                     clipRect(0f, 0f, splitX, size.height) {
                         drawImage(
-                            image = beforeBitmap.asImageBitmap(),
+                            image = beforeImageBitmap,
                             srcOffset = IntOffset.Zero,
                             srcSize = IntSize(beforeBitmap.width, beforeBitmap.height),
                             dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
@@ -987,9 +1054,9 @@ fun CanvasViewport(
                     }
                 }
 
-                if (diffHeatmapEnabled && diffMetrics != null && !diffMetrics.diffBitmap.isRecycled) {
+                if (diffHeatmapEnabled && diffImageBitmap != null && diffMetrics != null && !diffMetrics.diffBitmap.isRecycled) {
                     drawImage(
-                        image = diffMetrics.diffBitmap.asImageBitmap(),
+                        image = diffImageBitmap,
                         srcOffset = IntOffset.Zero,
                         srcSize = IntSize(diffMetrics.diffBitmap.width, diffMetrics.diffBitmap.height),
                         dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
@@ -999,20 +1066,26 @@ fun CanvasViewport(
                     )
                 }
 
-                // Grid overlay
-                if (appearance.showGrid && appearance.gridSizePx >= 8) {
+                // Grid overlay (clipped to visible region so tall images stay fast)
+                if (appearance.showGrid && appearance.gridSizePx >= 8 && visRight > visLeft && visBottom > visTop) {
                     val stepX = (appearance.gridSizePx / docW.toFloat().coerceAtLeast(1f)) * docRect.width
                     val stepY = (appearance.gridSizePx / docH.toFloat().coerceAtLeast(1f)) * docRect.height
                     if (stepX >= 8f && stepY >= 8f) {
-                        var gx = docRect.left + stepX
-                        while (gx < docRect.right) {
-                            drawLine(Color.White.copy(alpha = 0.16f), Offset(gx, docRect.top), Offset(gx, docRect.bottom), 0.75f)
-                            gx += stepX
+                        val firstCol = kotlin.math.floor((visLeft - docRect.left) / stepX).toInt().coerceAtLeast(1)
+                        val lastCol = kotlin.math.ceil((visRight - docRect.left) / stepX).toInt()
+                        for (c in firstCol..lastCol) {
+                            val gx = docRect.left + c * stepX
+                            if (gx > docRect.left && gx < docRect.right) {
+                                drawLine(Color.White.copy(alpha = 0.16f), Offset(gx, visTop), Offset(gx, visBottom), 0.75f)
+                            }
                         }
-                        var gy = docRect.top + stepY
-                        while (gy < docRect.bottom) {
-                            drawLine(Color.White.copy(alpha = 0.16f), Offset(docRect.left, gy), Offset(docRect.right, gy), 0.75f)
-                            gy += stepY
+                        val firstRow = kotlin.math.floor((visTop - docRect.top) / stepY).toInt().coerceAtLeast(1)
+                        val lastRow = kotlin.math.ceil((visBottom - docRect.top) / stepY).toInt()
+                        for (r in firstRow..lastRow) {
+                            val gy = docRect.top + r * stepY
+                            if (gy > docRect.top && gy < docRect.bottom) {
+                                drawLine(Color.White.copy(alpha = 0.16f), Offset(visLeft, gy), Offset(visRight, gy), 0.75f)
+                            }
                         }
                     }
                 }
@@ -1049,7 +1122,7 @@ fun CanvasViewport(
                 if (showRetouchMaskOverlay && removeMaskPoints.isNotEmpty()) {
                     val rPx = (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceAtLeast(6f)
                     val maxLink = max(0.06f, removeBrushRadiusNorm * 2.4f)
-                    val maskPath = Path()
+                    maskPath.reset()
                     var prevPt: Pair<Float, Float>? = null
                     removeMaskPoints.forEach { pt ->
                         val px = docRect.left + pt.first * docRect.width
@@ -1269,25 +1342,25 @@ fun CanvasViewport(
                     zoom >= 2f -> 50
                     else -> 100
                 }
-                val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.argb(200, 224, 226, 230)
-                    textSize = 9.sp.toPx()
-                }
-                var dx = 0
-                while (dx <= docW) {
+                val minDocX = (((rulerThick - docRect.left) / docRect.width.coerceAtLeast(1f)) * docW).toInt().coerceIn(0, docW)
+                val maxDocX = (((size.width - docRect.left) / docRect.width.coerceAtLeast(1f)) * docW).toInt().coerceIn(0, docW)
+                var dx = (minDocX / stepDoc) * stepDoc
+                while (dx <= maxDocX) {
                     val sx = docRect.left + (dx / docW.toFloat()) * docRect.width
                     if (sx in rulerThick..size.width) {
                         drawLine(InkMuted, Offset(sx, rulerBottom - 6f), Offset(sx, rulerBottom), 1f)
-                        drawContext.canvas.nativeCanvas.drawText("$dx", sx + 2f, rulerBottom - 7f, textPaint)
+                        drawContext.canvas.nativeCanvas.drawText("$dx", sx + 2f, rulerBottom - 7f, rulerTextPaint)
                     }
                     dx += stepDoc
                 }
-                var dy = 0
-                while (dy <= docH) {
+                val minDocY = (((rulerBottom - docRect.top) / docRect.height.coerceAtLeast(1f)) * docH).toInt().coerceIn(0, docH)
+                val maxDocY = (((size.height - docRect.top) / docRect.height.coerceAtLeast(1f)) * docH).toInt().coerceIn(0, docH)
+                var dy = (minDocY / stepDoc) * stepDoc
+                while (dy <= maxDocY) {
                     val sy = docRect.top + (dy / docH.toFloat()) * docRect.height
                     if (sy in rulerBottom..size.height) {
                         drawLine(InkMuted, Offset(rulerThick - 6f, sy), Offset(rulerThick, sy), 1f)
-                        drawContext.canvas.nativeCanvas.drawText("$dy", 2f, sy + 9f, textPaint)
+                        drawContext.canvas.nativeCanvas.drawText("$dy", 2f, sy + 9f, rulerTextPaint)
                     }
                     dy += stepDoc
                 }
@@ -1413,45 +1486,6 @@ fun CanvasViewport(
             }
         }
 
-        // Top-right real-time Rotation Reset pill (only visible when canvas is rotated)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = topOverlayInset + if (appearance.showRuler) 22.dp else 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimatedVisibility(
-                visible = abs(canvasRotationDeg) >= 0.4f || isRotatingGesture,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(StudioBackdrop.copy(alpha = 0.88f))
-                        .border(
-                            width = 1.dp,
-                            color = if (rotationSnapped) AccentCoral else InkPrimary.copy(alpha = 0.30f),
-                            shape = RoundedCornerShape(50)
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            applyZoomAndPan(zoom, panOffset, 0f)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                        .testTag("canvas_rotation_reset_pill")
-                ) {
-                    Text(
-                        text = String.format(java.util.Locale.US, "%.1f° ×", canvasRotationDeg),
-                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                        color = if (rotationSnapped) AccentCoral else AccentIvory,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
 
         // Floating Precision Loupe
         if (loupe.active && renderedBitmap != null && !renderedBitmap.isRecycled) {

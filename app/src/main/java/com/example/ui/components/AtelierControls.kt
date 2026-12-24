@@ -29,7 +29,7 @@ import androidx.compose.material.icons.rounded.BackHand
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -117,38 +117,39 @@ fun StudioMicroHeader(
     val haptic = LocalHapticFeedback.current
 
     if (toolbarState != null && toolbarCallbacks != null) {
-        val visibleTop = visibleToolbarEntries(toolbarState.toolVisibility.topBarOrder, toolbarState.toolVisibility)
+        val hasActiveGroup = toolbarState.activeGroupId != null && toolbarState.groupProjectCount > 0
+        val visibleTop = visibleToolbarEntries(
+            entries = toolbarState.toolVisibility.topBarOrder,
+            visibility = toolbarState.toolVisibility,
+            hasActiveGroup = hasActiveGroup
+        )
         if (visibleTop.isNotEmpty()) {
-            Column(
+            Box(
                 modifier = modifier
                     .fillMaxWidth()
-                    .background(StudioBackdrop.copy(alpha = 0.94f))
-                    .testTag("top_toolbar_dynamic")
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("top_toolbar_dynamic"),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = StudioSheet.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, InkPrimary.copy(alpha = 0.12f)),
+                    shadowElevation = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
+                        .height(48.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = StudioSheet,
-                        border = BorderStroke(1.dp, StudioDivider),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                    ) {}
                     DynamicToolbarRow(
                         entries = toolbarState.toolVisibility.topBarOrder,
                         state = toolbarState,
                         callbacks = toolbarCallbacks,
                         isTopBar = true,
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp)
                     )
                 }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
         }
         return
@@ -167,72 +168,6 @@ fun StudioMicroHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Cluster 1: History (Undo / Redo)
-            Box(
-                modifier = Modifier
-                    .weight(2f)
-                    .height(48.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = StudioSheet,
-                    border = BorderStroke(1.dp, StudioDivider),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                ) {}
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HeaderBarButton(
-                        enabled = canUndo,
-                        active = false,
-                        contentDescription = stringResource(R.string.cd_undo),
-                        testTag = "undo_button",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onUndo()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(StudioDivider)
-                    )
-
-                    HeaderBarButton(
-                        enabled = canRedo,
-                        active = false,
-                        contentDescription = stringResource(R.string.cd_redo),
-                        testTag = "redo_button",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRedo()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Redo,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-
             // Cluster 2: Quick Canvas Tools (Compare, Selection, Hand, Shape, Ruler)
             Box(
                 modifier = Modifier
@@ -385,10 +320,10 @@ fun StudioMicroHeader(
                     modifier = Modifier.fillMaxSize()
                 ) { tint ->
                     Icon(
-                        imageVector = Icons.Rounded.PhotoLibrary,
+                        imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

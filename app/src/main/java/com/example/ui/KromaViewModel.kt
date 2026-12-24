@@ -157,6 +157,8 @@ data class KromaUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
     val recentProjects: List<ProjectRecord> = emptyList(),
     val projectGroups: List<ProjectGroup> = emptyList(),
+    val activeGroupId: String? = null,
+    val groupGalleryOpen: Boolean = false,
     val openDocuments: List<KromaDocument> = emptyList(),
     val activeDocId: String? = null,
     val dirtyFlags: Map<String, Boolean> = emptyMap(),
@@ -168,6 +170,7 @@ data class KromaUiState(
     val histogram: FloatArray = FloatArray(48),
     val selectedLayerId: String? = null,
     val activeTool: CanvasTool = CanvasTool.PAN,
+    val groupPrimaryTools: Map<CanvasTool, CanvasTool> = emptyMap(),
     val activeTab: DrawerTab = DrawerTab.LAYERS,
     val drawerExpanded: Boolean = true,
     val drawerTall: Boolean = false,
@@ -314,7 +317,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = 2
     private var renderJob: Job? = null
+    private var liveRenderInFlight: Boolean = false
+    private var pendingLiveDoc: KromaDocument? = null
     private var lastLiveRenderMs: Long = 0L
+    private var timelapseJob: Job? = null
     private var hudJob: Job? = null
     private var lastStrokeNorm: Pair<Float, Float>? = null
     private var strokeAnchorNorm: Pair<Float, Float>? = null
@@ -525,6 +531,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 forceFadeEnabled = appPrefs.getBoolean(PREF_STAB_FADE_ENABLED, false),
                 forceFadeLength = appPrefs.getFloat(PREF_STAB_FADE_LEN, 0.35f).coerceIn(0.05f, 1f)
             )
+            val savedGroupPrimaryRaw = appPrefs.getString(PREF_GROUP_PRIMARY_TOOLS, null)
+            val savedGroupPrimary = savedGroupPrimaryRaw.orEmpty()
+                .split(",")
+                .mapNotNull { pair ->
+                    val parts = pair.split(":")
+                    if (parts.size != 2) return@mapNotNull null
+                    val anchor = runCatching { CanvasTool.valueOf(parts[0]) }.getOrNull()
+                    val selected = runCatching { CanvasTool.valueOf(parts[1]) }.getOrNull()
+                    if (anchor != null && selected != null) anchor to selected else null
+                }
+                .toMap()
             _uiState.update {
                 it.copy(
                     recentProjects = projects,
@@ -534,6 +551,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     canvasAppearance = savedAppearance,
                     drawingRuler = savedRuler,
                     toolVisibility = savedToolVisibility,
+                    groupPrimaryTools = savedGroupPrimary,
                     brushStabilizer = savedStabilizer,
                     lastUsedFontOption = savedOption,
                     lastUsedCustomFontId = matchedCustom?.id,
@@ -586,12 +604,42 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class Tuple6<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
 
-    fun openProject(record: ProjectRecord) {
+    fun toggleGroupGallery(open: Boolean? = null) {
+        _uiState.update { s ->
+            val canOpen = s.activeGroupId != null && s.recentProjects.any { it.groupId == s.activeGroupId }
+            val next = if (!canOpen) false else (open ?: !s.groupGalleryOpen)
+            s.copy(groupGalleryOpen = next)
+        }
+    }
+
+    fun openProject(record: ProjectRecord, enteredGroupId: String? = null) {
         viewModelScope.launch {
+            val prevState = _uiState.value
+            val prevDoc = prevState.document
+            val prevDirty = prevDoc != null && prevState.dirtyFlags[prevDoc.id] == true
+            val prevPreview = prevState.renderedPreview
+            if (prevDoc != null && prevDoc.id != record.id && prevDirty) {
+                sessionDocCache[prevDoc.id] = prevDoc
+                val savedProjects = withContext(Dispatchers.IO) {
+                    ProjectRepository.saveSnapshot(getApplication(), prevDoc, prevPreview)
+                }
+                _uiState.update {
+                    it.copy(
+                        recentProjects = savedProjects,
+                        dirtyFlags = it.dirtyFlags + (prevDoc.id to false)
+                    )
+                }
+            }
             val existing = _uiState.value.openDocuments.firstOrNull { it.id == record.id }
             val doc = existing ?: sessionDocCache[record.id] ?: withContext(Dispatchers.IO) {
                 ProjectRepository.loadSavedDocument(getApplication(), record)
             } ?: return@launch
+            _uiState.update {
+                it.copy(
+                    activeGroupId = enteredGroupId,
+                    groupGalleryOpen = false
+                )
+            }
             activateDocument(doc, markDirty = if (existing != null) null else false, resetHistory = existing == null)
         }
     }
@@ -706,6 +754,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             ),
             referenceComposite = blankBmp.copy(Bitmap.Config.ARGB_8888, false)
         )
+        _uiState.update {
+            it.copy(
+                activeGroupId = groupId?.takeIf { g -> g.isNotBlank() },
+                groupGalleryOpen = false
+            )
+        }
         activateDocument(doc, markDirty = true, resetHistory = true)
         if (!groupId.isNullOrBlank()) {
             viewModelScope.launch {
@@ -739,6 +793,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     currentScreen = AppScreen.HOME,
+                    activeGroupId = null,
+                    groupGalleryOpen = false,
                     recentProjects = latestProjects,
                     dirtyFlags = it.dirtyFlags + cleared,
                     loupe = it.loupe.copy(active = false),
@@ -809,7 +865,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val (groups, projects) = withContext(Dispatchers.IO) {
                 ProjectRepository.deleteGroup(getApplication(), groupId)
             }
-            _uiState.update { it.copy(projectGroups = groups, recentProjects = projects) }
+            _uiState.update {
+                it.copy(
+                    projectGroups = groups,
+                    recentProjects = projects,
+                    activeGroupId = if (it.activeGroupId == groupId) null else it.activeGroupId,
+                    groupGalleryOpen = if (it.activeGroupId == groupId) false else it.groupGalleryOpen
+                )
+            }
             showHud("Grup dihapus")
         }
     }
@@ -959,63 +1022,81 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleRenderLive(doc: KromaDocument) {
-        val now = System.currentTimeMillis()
-        if (renderJob?.isActive == true && (now - lastLiveRenderMs) < 90L) {
+        if (liveRenderInFlight && renderJob?.isActive == true) {
+            pendingLiveDoc = doc
             return
         }
-        lastLiveRenderMs = now
-        scheduleRender(doc, immediate = true)
+        pendingLiveDoc = null
+        lastLiveRenderMs = System.currentTimeMillis()
+        scheduleRender(doc, immediate = true, isLivePreview = true)
     }
 
     private fun scheduleRender(
         doc: KromaDocument,
         immediate: Boolean = false,
-        excludedOverride: Set<String>? = null
+        excludedOverride: Set<String>? = null,
+        isLivePreview: Boolean = false
     ) {
         renderJob?.cancel()
+        liveRenderInFlight = isLivePreview
+        if (!isLivePreview) pendingLiveDoc = null
         renderJob = viewModelScope.launch {
-            if (!immediate) delay(36L)
-            _uiState.update { it.copy(isRendering = true) }
-            val lutMap = _uiState.value.luts.associateBy { it.id }
-            val wireframe = _uiState.value.showFallbackWireframe
-            val curState = _uiState.value
-            val excludedIds = excludedOverride ?: setOfNotNull(
-                curState.activeTextEditor?.editingLayerId,
-                curState.transformingTextLayerId
-            )
-            val result = withContext(Dispatchers.Default) {
-                val t0 = System.nanoTime()
-                val bmp = CompositorEngine.composite(
-                    doc = doc,
-                    lutCatalog = lutMap,
-                    maxDim = 960,
-                    showFallbackWireframe = wireframe,
-                    excludedLayerIds = excludedIds
+            try {
+                if (!immediate) delay(36L)
+                if (!isLivePreview) {
+                    _uiState.update { it.copy(isRendering = true) }
+                }
+                val lutMap = _uiState.value.luts.associateBy { it.id }
+                val wireframe = _uiState.value.showFallbackWireframe
+                val curState = _uiState.value
+                val excludedIds = excludedOverride ?: setOfNotNull(
+                    curState.activeTextEditor?.editingLayerId,
+                    curState.transformingTextLayerId
                 )
-                val hist = CompositorEngine.computeHistogram(bmp)
-                val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                val diff = if (_uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
-                    DiffValidator.compare(bmp, doc.referenceComposite, doc.sourceFormat)
-                } else null
-                Triple(bmp, hist, Pair(dur, diff))
-            }
-            if (excludedIds.isEmpty()) {
-                warmProxyCache[doc.id] = result.first
-                captureTimelapseFrameIfDue(doc.id, result.first)
-            }
-            val latestFrames = if (_uiState.value.activeDocId == doc.id) {
-                timelapseByDoc[doc.id]?.filter { !it.isRecycled }.orEmpty()
-            } else null
-            _uiState.update {
-                it.copy(
-                    renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
-                    histogram = if (it.activeDocId == doc.id) result.second else it.histogram,
-                    lastRenderMs = result.third.first,
-                    diffMetrics = result.third.second ?: it.diffMetrics,
-                    cacheStatuses = it.cacheStatuses + (doc.id to DocCacheStatus.READY),
-                    timelapseFrames = latestFrames ?: it.timelapseFrames,
-                    isRendering = false
-                )
+                val targetMaxDim = if (isLivePreview) 640 else 960
+                val targetMaxPixels = if (isLivePreview) 550_000L else 1_600_000L
+                val result = withContext(Dispatchers.Default) {
+                    val t0 = System.nanoTime()
+                    val bmp = CompositorEngine.composite(
+                        doc = doc,
+                        lutCatalog = lutMap,
+                        maxDim = targetMaxDim,
+                        showFallbackWireframe = wireframe,
+                        excludedLayerIds = excludedIds,
+                        maxPixels = targetMaxPixels
+                    )
+                    val hist = if (isLivePreview) null else CompositorEngine.computeHistogram(bmp)
+                    val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    val diff = if (!isLivePreview && _uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
+                        DiffValidator.compare(bmp, doc.referenceComposite, doc.sourceFormat)
+                    } else null
+                    Triple(bmp, hist, Pair(dur, diff))
+                }
+                if (excludedIds.isEmpty()) {
+                    warmProxyCache[doc.id] = result.first
+                    if (!isLivePreview) {
+                        captureTimelapseFrameIfDue(doc.id, result.first)
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
+                        histogram = if (it.activeDocId == doc.id) (result.second ?: it.histogram) else it.histogram,
+                        lastRenderMs = result.third.first,
+                        diffMetrics = result.third.second ?: it.diffMetrics,
+                        cacheStatuses = it.cacheStatuses + (doc.id to DocCacheStatus.READY),
+                        isRendering = false
+                    )
+                }
+            } finally {
+                if (isLivePreview) {
+                    liveRenderInFlight = false
+                    val queued = pendingLiveDoc
+                    if (queued != null && queued.id == _uiState.value.activeDocId) {
+                        pendingLiveDoc = null
+                        scheduleRenderLive(queued)
+                    }
+                }
             }
         }
     }
@@ -1146,6 +1227,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedTool = when (tool) {
             CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
             else -> tool
+        }
+        val groupAnchor = com.example.ui.components.groupAnchorFor(tool)
+        if (groupAnchor != null) {
+            val nextMap = _uiState.value.groupPrimaryTools + (groupAnchor to tool)
+            _uiState.update { it.copy(groupPrimaryTools = nextMap) }
+            val encoded = nextMap.entries.joinToString(",") { "${it.key.name}:${it.value.name}" }
+            getApplication<Application>()
+                .getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_GROUP_PRIMARY_TOOLS, encoded)
+                .apply()
         }
         when (resolvedTool) {
             CanvasTool.FX_FILTER -> {
@@ -2510,7 +2602,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         lutCatalog = lutMap,
                         maxDim = 680,
                         showFallbackWireframe = wireframe,
-                        excludedLayerIds = emptySet()
+                        excludedLayerIds = emptySet(),
+                        maxPixels = 1_600_000L
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
@@ -2628,7 +2721,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         lutCatalog = lutMap,
                         maxDim = 960,
                         showFallbackWireframe = wireframe,
-                        excludedLayerIds = emptySet()
+                        excludedLayerIds = emptySet(),
+                        maxPixels = 1_600_000L
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
@@ -3079,6 +3173,130 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+    }
+
+    /**
+     * Imports multiple images at once from the zero-permission Android Photo Picker,
+     * automatically creates a brand-new [ProjectGroup], saves all images into it,
+     * and opens the first image inside that group so the top-bar Group Gallery tool works immediately.
+     */
+    fun importMultiplePhotosAsNewGroup(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            importPhotoAsNewProject(context, uris.first(), ImageImportPreset.ORIGINAL)
+            return
+        }
+        viewModelScope.launch {
+            showHud("Mengimpor ${uris.size} gambar ke grup baru...")
+            val existingCount = _uiState.value.projectGroups.size
+            val groupPalette = intArrayOf(
+                0xFFE86E50.toInt(),
+                0xFFE3A84B.toInt(),
+                0xFF5CB88A.toInt(),
+                0xFF4BA3E3.toInt(),
+                0xFF7B93B2.toInt(),
+                0xFF9E7BFF.toInt(),
+                0xFFE06C9F.toInt()
+            )
+            val color = groupPalette[existingCount % groupPalette.size]
+            val groupName = "Grup ${existingCount + 1}"
+
+            val (groups, createdGroup) = withContext(Dispatchers.IO) {
+                ProjectRepository.createGroup(context, groupName, color)
+            }
+            _uiState.update { it.copy(projectGroups = groups) }
+
+            val importResult = importUrisIntoGroupInternal(context, uris, createdGroup.id)
+            val firstDoc = importResult.first
+            val latestProjects = importResult.second
+            val importedCount = importResult.third
+
+            if (firstDoc == null || importedCount == 0) {
+                val (cleanGroups, cleanProjects) = withContext(Dispatchers.IO) {
+                    ProjectRepository.deleteGroup(context, createdGroup.id)
+                }
+                _uiState.update { it.copy(projectGroups = cleanGroups, recentProjects = cleanProjects) }
+                showHud("Gagal mengimpor gambar")
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    recentProjects = latestProjects,
+                    activeGroupId = createdGroup.id,
+                    groupGalleryOpen = false
+                )
+            }
+            activateDocument(firstDoc, markDirty = false, resetHistory = true)
+            showHud("Grup \"${createdGroup.name}\" dibuat ($importedCount gambar)")
+        }
+    }
+
+    /** Appends one or more picked images directly into an existing [ProjectGroup]. */
+    fun importMultiplePhotosIntoGroup(context: Context, uris: List<Uri>, targetGroupId: String) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            showHud("Menambahkan ${uris.size} gambar ke grup...")
+            val (_, latestProjects, importedCount) = importUrisIntoGroupInternal(context, uris, targetGroupId)
+            if (importedCount == 0) {
+                showHud("Gagal menambahkan gambar")
+                return@launch
+            }
+            _uiState.update { it.copy(recentProjects = latestProjects) }
+            showHud("$importedCount gambar ditambahkan ke grup")
+        }
+    }
+
+    private suspend fun importUrisIntoGroupInternal(
+        context: Context,
+        uris: List<Uri>,
+        groupId: String
+    ): Triple<KromaDocument?, List<ProjectRecord>, Int> = withContext(Dispatchers.IO) {
+        var firstDoc: KromaDocument? = null
+        var latestProjects = _uiState.value.recentProjects
+        var count = 0
+        uris.forEachIndexed { idx, uri ->
+            val processed = runCatching {
+                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                } ?: return@runCatching null
+                val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
+                if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
+                bounded
+            }.getOrNull() ?: return@forEachIndexed
+
+            val rawName = queryDisplayName(context, uri) ?: "gambar_${(idx + 1).toString().padStart(2, '0')}.jpg"
+            val docId = java.util.UUID.randomUUID().toString()
+            val refBmp = processed.copy(Bitmap.Config.ARGB_8888, false)
+            val doc = KromaDocument(
+                id = docId,
+                name = rawName.take(32).ifBlank { "gambar_${(idx + 1).toString().padStart(2, '0')}.jpg" },
+                width = processed.width,
+                height = processed.height,
+                sourceFormat = "Photo",
+                layers = listOf(
+                    LayerNode(
+                        name = "Foto Utama",
+                        kind = LayerKind.RASTER,
+                        bitmap = processed,
+                        blendMode = BlendMode.NORMAL,
+                        opacity = 1f
+                    )
+                ),
+                referenceComposite = refBmp
+            )
+            ProjectRepository.saveSnapshot(context, doc, refBmp)
+            latestProjects = ProjectRepository.assignProjectToGroup(context, docId, groupId)
+            count++
+            if (firstDoc == null) {
+                firstDoc = doc
+            } else {
+                // Free memory right away for non-active imported docs; reload on demand from disk
+                if (!processed.isRecycled) processed.recycle()
+                if (!refBmp.isRecycled) refBmp.recycle()
+            }
+        }
+        Triple(firstDoc, latestProjects, count)
     }
 
     /** Routes any real Photoshop file imported via Android Storage Access Framework (zero storage permissions). */
@@ -5427,22 +5645,34 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun captureTimelapseFrameIfDue(docId: String, preview: Bitmap) {
         if (preview.isRecycled || preview.width <= 0 || preview.height <= 0) return
+        if (timelapseJob?.isActive == true) return
         val now = System.currentTimeMillis()
         val lastMs = lastTimelapseCaptureMs[docId] ?: 0L
-        val frames = timelapseByDoc.getOrPut(docId) { mutableListOf() }
-        if (frames.isNotEmpty() && (now - lastMs) < 650L) return
+        val existing = timelapseByDoc[docId]
+        if (!existing.isNullOrEmpty() && (now - lastMs) < 1500L) return
         lastTimelapseCaptureMs[docId] = now
-        val maxDim = 320
-        val longest = maxOf(preview.width, preview.height).coerceAtLeast(1)
-        val scale = (maxDim.toFloat() / longest).coerceAtMost(1f)
-        val w = (preview.width * scale).toInt().coerceAtLeast(1)
-        val h = (preview.height * scale).toInt().coerceAtLeast(1)
-        val thumb = runCatching {
-            Bitmap.createScaledBitmap(preview, w, h, true)
-        }.getOrNull() ?: return
-        frames.add(thumb)
-        while (frames.size > 36) {
-            frames.removeAt(0)
+        val srcW = preview.width
+        val srcH = preview.height
+        timelapseJob = viewModelScope.launch {
+            val thumb = withContext(Dispatchers.Default) {
+                if (preview.isRecycled) return@withContext null
+                val maxDim = 320
+                val longest = maxOf(srcW, srcH).coerceAtLeast(1)
+                val scale = (maxDim.toFloat() / longest).coerceAtMost(1f)
+                val w = (srcW * scale).toInt().coerceAtLeast(1)
+                val h = (srcH * scale).toInt().coerceAtLeast(1)
+                runCatching {
+                    Bitmap.createScaledBitmap(preview, w, h, true)
+                }.getOrNull()
+            } ?: return@launch
+            val frames = timelapseByDoc.getOrPut(docId) { mutableListOf() }
+            frames.add(thumb)
+            while (frames.size > 36) {
+                frames.removeAt(0)
+            }
+            if (_uiState.value.activeDocId == docId) {
+                _uiState.update { it.copy(timelapseFrames = frames.filter { bmp -> !bmp.isRecycled }) }
+            }
         }
     }
 
@@ -5532,6 +5762,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREF_BOTTOM_BAR_ORDER = "toolbar_bottom_order"
         private const val PREF_LEFT_BAR_ORDER = "toolbar_left_order"
         private const val PREF_RIGHT_BAR_ORDER = "toolbar_right_order"
+        private const val PREF_GROUP_PRIMARY_TOOLS = "group_primary_tools"
         private const val PREF_STAB_STRENGTH = "brush_stab_strength"
         private const val PREF_STAB_LAZY = "brush_stab_lazy"
         private const val PREF_STAB_FADE_ENABLED = "brush_stab_fade_enabled"

@@ -301,428 +301,7 @@ fun BottomToolBar(
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
 
-            // Paint Suite: Kuas | Hapus | Noda | Mask (+ Hide/Reveal & Brush Picker)
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && isPaintGroupTool(activeTool) -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (toolVisibility.isVisible(CanvasTool.BRUSH)) {
-                        StudioPillButton(
-                            text = "Kuas",
-                            selected = activeTool == CanvasTool.BRUSH && !brushMaskMode,
-                            onClick = {
-                                if (brushMaskMode) onToggleBrushMaskMode()
-                                onSelectTool(CanvasTool.BRUSH)
-                            },
-                            tag = "submode_brush"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.ERASER)) {
-                        StudioPillButton(
-                            text = "Hapus",
-                            selected = activeTool == CanvasTool.ERASER,
-                            onClick = { onSelectTool(CanvasTool.ERASER) },
-                            tag = "submode_eraser"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.SMUDGE)) {
-                        StudioPillButton(
-                            text = "Noda",
-                            selected = activeTool == CanvasTool.SMUDGE,
-                            onClick = { onSelectTool(CanvasTool.SMUDGE) },
-                            tag = "submode_smudge"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.BRUSH) || (activeTool == CanvasTool.BRUSH && brushMaskMode)) {
-                        StudioPillButton(
-                            text = "Mask",
-                            selected = activeTool == CanvasTool.BRUSH && brushMaskMode,
-                            onClick = {
-                                if (activeTool != CanvasTool.BRUSH) onSelectTool(CanvasTool.BRUSH)
-                                if (!brushMaskMode) onToggleBrushMaskMode()
-                            },
-                            tag = "submode_mask"
-                        )
-                    }
-                    if (activeTool == CanvasTool.BRUSH && brushMaskMode) {
-                        StudioPillButton(
-                            text = if (maskRevealMode) "Tampil" else "Tutup",
-                            selected = maskRevealMode,
-                            onClick = onToggleMaskMode,
-                            tag = "subbar_mask_mode"
-                        )
-                    }
-                    val shortBrush = if (activeBrushName.length > 10) activeBrushName.take(9) + "…" else activeBrushName
-                    StudioPillButton(
-                        text = "$shortBrush ▾",
-                        selected = brushPickerOpen,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            setShowSizeStrip(false)
-                            onToggleBrushPicker()
-                        },
-                        tag = "subbar_brush_picker_btn"
-                    )
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Retouch Suite: Hapus Objek | Clone
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && isRetouchGroupTool(activeTool) -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (activeLayerName.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenLayers()
-                                }
-                                .testTag("retouch_active_layer_pill"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(StudioCardElevated)
-                                    .border(1.dp, StudioDivider, RoundedCornerShape(50))
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Layers,
-                                    contentDescription = "Layer aktif",
-                                    tint = AccentIvory,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = activeLayerName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(width = 64.dp)
-                                )
-                            }
-                        }
-                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.REMOVE)) {
-                        StudioPillButton(
-                            text = "Hapus Objek",
-                            selected = activeTool == CanvasTool.REMOVE,
-                            onClick = { onSelectTool(CanvasTool.REMOVE) },
-                            tag = "submode_remove"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.CLONE)) {
-                        StudioPillButton(
-                            text = "Clone",
-                            selected = activeTool == CanvasTool.CLONE,
-                            onClick = { onSelectTool(CanvasTool.CLONE) },
-                            tag = "submode_clone"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.DODGE)) {
-                        StudioPillButton(
-                            text = "Dodge",
-                            selected = activeTool == CanvasTool.DODGE,
-                            onClick = { onSelectTool(CanvasTool.DODGE) },
-                            tag = "submode_dodge"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.BURN)) {
-                        StudioPillButton(
-                            text = "Burn",
-                            selected = activeTool == CanvasTool.BURN,
-                            onClick = { onSelectTool(CanvasTool.BURN) },
-                            tag = "submode_burn"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.SPONGE)) {
-                        StudioPillButton(
-                            text = "Sponge",
-                            selected = activeTool == CanvasTool.SPONGE,
-                            onClick = { onSelectTool(CanvasTool.SPONGE) },
-                            tag = "submode_sponge"
-                        )
-                    }
-                    if (toolVisibility.isAnyVisible(RetouchGroupTools)) {
-                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    }
-                    when (activeTool) {
-                        CanvasTool.REMOVE -> {
-                            if (removePointCount > 0) {
-                                StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
-                                StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
-                                StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
-                            } else {
-                                Text(
-                                    text = "Oles area yang ingin dihapus",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkMuted
-                                )
-                            }
-                        }
-                        CanvasTool.CLONE -> {
-                            StudioPillButton(
-                                text = if (cloneSettingSource) "Ketuk sumber…" else "Ambil Sumber",
-                                selected = cloneSettingSource,
-                                onClick = onPickCloneSource,
-                                tag = "clone_set_source"
-                            )
-                            StudioPillButton(
-                                text = if (cloneSourceLocked) "Tetap" else "Ikut Gerak",
-                                selected = cloneSourceLocked,
-                                onClick = onToggleCloneLock,
-                                tag = "clone_lock_toggle"
-                            )
-                        }
-                        CanvasTool.DODGE, CanvasTool.BURN -> {
-                            ToneRange.entries.forEach { range ->
-                                StudioPillButton(
-                                    text = range.label,
-                                    selected = toneRange == range,
-                                    onClick = { onSelectToneRange(range) },
-                                    tag = "tone_range_${range.name.lowercase()}"
-                                )
-                            }
-                        }
-                        CanvasTool.SPONGE -> {
-                            SpongeMode.entries.forEach { mode ->
-                                StudioPillButton(
-                                    text = mode.label,
-                                    selected = spongeMode == mode,
-                                    onClick = { onSelectSpongeMode(mode) },
-                                    tag = "sponge_mode_${mode.name.lowercase()}"
-                                )
-                            }
-                        }
-                        else -> Unit
-                    }
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Selection Suite: Kotak | Elips | Laso | Tongkat (+ action controls)
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && (
-                isSelectionGroupTool(activeTool) ||
-                    (selectionState != null && !isPaintGroupTool(activeTool) && !isShapeOrFillGroupTool(activeTool) && activeTool != CanvasTool.TEXT)
-                ) -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (toolVisibility.isVisible(CanvasTool.RECT_SELECT)) {
-                        StudioPillButton("Kotak", activeTool == CanvasTool.RECT_SELECT, { onSelectTool(CanvasTool.RECT_SELECT) }, "submode_sel_rect")
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.ELLIPSE_SELECT)) {
-                        StudioPillButton("Elips", activeTool == CanvasTool.ELLIPSE_SELECT, { onSelectTool(CanvasTool.ELLIPSE_SELECT) }, "submode_sel_ellipse")
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.LASSO)) {
-                        StudioPillButton("Laso", activeTool == CanvasTool.LASSO, { onSelectTool(CanvasTool.LASSO) }, "submode_sel_lasso")
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.MAGIC_SELECT)) {
-                        StudioPillButton("Tongkat", activeTool == CanvasTool.MAGIC_SELECT, { onSelectTool(CanvasTool.MAGIC_SELECT) }, "submode_sel_magic")
-                    }
-                    if (toolVisibility.isAnyVisible(SelectionGroupTools)) {
-                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    }
-                    if (selectionState != null) {
-                        StudioPillButton("Balik", selectionState.inverted, onInvertSelection, "sel_invert_btn")
-                        StudioPillButton("Hapus Isi", false, onClearSelectionContent, "sel_clear_btn")
-                        StudioPillButton("Batal", true, onDeselect, "sel_deselect_btn", destructive = true)
-                    } else {
-                        if (activeTool == CanvasTool.MAGIC_SELECT) {
-                            Text(
-                                text = "Tol $selectionTolerance",
-                                style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                                color = InkSecondary
-                            )
-                            StudioPillButton("−8", false, { onAdjustTolerance(-8) }, "tol_dec")
-                            StudioPillButton("+8", false, { onAdjustTolerance(8) }, "tol_inc")
-                        }
-                        StudioPillButton("Semua", false, onSelectAll, "sel_all_btn")
-                    }
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Shape & Fill Suite: Kotak | Elips | Garis | Ember Cat (+ Fill/Outline or Tolerance/+Solid)
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && isShapeOrFillGroupTool(activeTool) -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (toolVisibility.isVisible(CanvasTool.SHAPE)) {
-                        StudioPillButton(
-                            text = "Kotak",
-                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.RECT,
-                            onClick = {
-                                onSelectShapeMode(ShapeDrawMode.RECT)
-                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                            },
-                            tag = "submode_shape_rect"
-                        )
-                        StudioPillButton(
-                            text = "Elips",
-                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.ELLIPSE,
-                            onClick = {
-                                onSelectShapeMode(ShapeDrawMode.ELLIPSE)
-                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                            },
-                            tag = "submode_shape_ellipse"
-                        )
-                        StudioPillButton(
-                            text = "Garis",
-                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.LINE,
-                            onClick = {
-                                onSelectShapeMode(ShapeDrawMode.LINE)
-                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                            },
-                            tag = "submode_shape_line"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.FILL)) {
-                        StudioPillButton(
-                            text = "Isi",
-                            selected = activeTool == CanvasTool.FILL,
-                            onClick = { onSelectTool(CanvasTool.FILL) },
-                            tag = "submode_fill_bucket"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.LASSO_FILL)) {
-                        StudioPillButton(
-                            text = "Lasso Isi",
-                            selected = activeTool == CanvasTool.LASSO_FILL,
-                            onClick = { onSelectTool(CanvasTool.LASSO_FILL) },
-                            tag = "submode_lasso_fill"
-                        )
-                    }
-                    if (toolVisibility.isVisible(CanvasTool.VECTOR)) {
-                        StudioPillButton(
-                            text = "Pen",
-                            selected = activeTool == CanvasTool.VECTOR,
-                            onClick = { onSelectTool(CanvasTool.VECTOR) },
-                            tag = "submode_vector_pen"
-                        )
-                    }
-                    if (toolVisibility.isActionVisible(StudioQuickAction.COMIC_PANELS)) {
-                        StudioPillButton(
-                            text = "Panel",
-                            selected = false,
-                            onClick = onOpenComicPanels,
-                            tag = "submode_comic_panels"
-                        )
-                    }
-                    if (toolVisibility.isActionVisible(StudioQuickAction.SPEECH_BUBBLES)) {
-                        StudioPillButton(
-                            text = "Balon",
-                            selected = false,
-                            onClick = onOpenSpeechBubbles,
-                            tag = "submode_speech_bubbles"
-                        )
-                    }
-                    if (toolVisibility.isAnyVisible(ShapeOrFillGroupTools) ||
-                        toolVisibility.isActionVisible(StudioQuickAction.COMIC_PANELS) ||
-                        toolVisibility.isActionVisible(StudioQuickAction.SPEECH_BUBBLES)
-                    ) {
-                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    }
-                    if (activeTool == CanvasTool.VECTOR) {
-                        if (vectorNodeCount == 0) {
-                            Text(
-                                text = "Ketuk kanvas untuk titik Bezier",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkMuted
-                            )
-                        } else {
-                            if (vectorNodeCount >= 3) {
-                                StudioPillButton(
-                                    text = if (vectorClosed) "Terbuka" else "Tutup",
-                                    selected = vectorClosed,
-                                    onClick = onToggleVectorClosed,
-                                    tag = "vector_close_toggle"
-                                )
-                            }
-                            if (vectorClosed && vectorNodeCount >= 3) {
-                                StudioPillButton(
-                                    text = if (vectorFillEnabled) "Isi" else "Garis",
-                                    selected = vectorFillEnabled,
-                                    onClick = onToggleVectorFill,
-                                    tag = "vector_fill_toggle"
-                                )
-                            }
-                            StudioPillButton("Undo", false, onUndoVectorNode, "vector_undo_node")
-                            StudioPillButton("Bersih", false, onClearVectorPath, "vector_clear_btn", destructive = true)
-                            if (vectorNodeCount >= 2) {
-                                StudioPillButton("Terapkan", true, onApplyVectorPath, "vector_apply_btn")
-                            }
-                        }
-                    } else if (activeTool == CanvasTool.FILL) {
-                        Text(
-                            text = "Tol $selectionTolerance",
-                            style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                            color = InkSecondary
-                        )
-                        StudioPillButton("−8", false, { onAdjustTolerance(-8) }, "fill_tol_dec")
-                        StudioPillButton("+8", false, { onAdjustTolerance(8) }, "fill_tol_inc")
-                        StudioPillButton("+ Solid", false, onAddSolidColorLayer, "fill_solid_layer_btn")
-                    } else if (activeTool == CanvasTool.LASSO_FILL) {
-                        Text(
-                            text = "Tarik bebas untuk mengisi area",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkMuted
-                        )
-                    } else if (shapeDrawMode != ShapeDrawMode.LINE) {
-                        StudioPillButton(
-                            text = if (shapeFilled) "Padat" else "Garis Tepi",
-                            selected = shapeFilled,
-                            onClick = onToggleShapeFilled,
-                            tag = "shape_fill_toggle"
-                        )
-                    } else {
-                        Text(
-                            text = "Tebal ${brushSizePx.roundToInt()} px",
-                            style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                            color = InkSecondary,
-                            modifier = Modifier.clickable { setShowSizeStrip(true) }
-                        )
-                    }
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Active 4-corner Free Distort / Perspective / Skew bar (takes priority)
+            // Active 4-corner Free Distort / Perspective / Skew confirm bar (takes priority)
             quadTransformActive -> {
                 Row(
                     modifier = Modifier
@@ -750,8 +329,9 @@ fun BottomToolBar(
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
 
-            // Transform / Navigation Suite (absorbs Hand & Zoom)
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && isTransformGroupTool(activeTool) -> {
+            // Active Remove-object stroke commit actions (shown only after strokes are painted)
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
+                activeTool == CanvasTool.REMOVE && removePointCount > 0 -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -762,24 +342,52 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioPillButton("4-Sudut", false, onStartQuadTransform, "nav_quad_transform_btn")
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    StudioPillButton("Pas", false, { onZoomAction(ZoomAction.FIT_SCREEN) }, "nav_fit_btn")
-                    StudioPillButton("100%", false, { onZoomAction(ZoomAction.ACTUAL_100) }, "nav_100_btn")
-                    StudioPillButton("−", false, { onZoomAction(ZoomAction.ZOOM_OUT) }, "nav_zoom_out")
-                    StudioPillButton("+", false, { onZoomAction(ZoomAction.ZOOM_IN) }, "nav_zoom_in")
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    Text(
-                        text = "1 jari geser · 2 jari putar & zoom",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkMuted,
-                        maxLines = 1
-                    )
+                    StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
+                    StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
+                    StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
 
-            // Independent 4-Edge Crop / Canvas Resize Tool
+            // Active Vector Bezier path commit actions (shown only after nodes are placed)
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
+                activeTool == CanvasTool.VECTOR && vectorNodeCount > 0 -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(StudioSheet)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (vectorNodeCount >= 3) {
+                        StudioPillButton(
+                            text = if (vectorClosed) "Terbuka" else "Tutup",
+                            selected = vectorClosed,
+                            onClick = onToggleVectorClosed,
+                            tag = "vector_close_toggle"
+                        )
+                    }
+                    if (vectorClosed && vectorNodeCount >= 3) {
+                        StudioPillButton(
+                            text = if (vectorFillEnabled) "Isi" else "Garis",
+                            selected = vectorFillEnabled,
+                            onClick = onToggleVectorFill,
+                            tag = "vector_fill_toggle"
+                        )
+                    }
+                    StudioPillButton("Undo", false, onUndoVectorNode, "vector_undo_node")
+                    StudioPillButton("Bersih", false, onClearVectorPath, "vector_clear_btn", destructive = true)
+                    if (vectorNodeCount >= 2) {
+                        StudioPillButton("Terapkan", true, onApplyVectorPath, "vector_apply_btn")
+                    }
+                }
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+            }
+
+            // Independent 4-Edge Crop confirm bar
             !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.CROP -> {
                 Row(
                     modifier = Modifier
@@ -806,61 +414,6 @@ fun BottomToolBar(
                     }
                     StudioPillButton("Batal", false, onCancelCrop, "crop_cancel_btn", destructive = true)
                     StudioPillButton("Terapkan", true, onApplyCrop, "crop_apply_btn")
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Text Tool
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.TEXT -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Ketuk kanvas untuk teks baru atau pilih teks",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StudioPillButton("+ Teks", true, onQuickAddText, "quick_add_text_btn")
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
-            // Pipet / Eyedropper
-            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.LOUPE -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .background(StudioSheet)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color(brushColor))
-                            .border(1.dp, AccentIvory, CircleShape)
-                    )
-                    Text(
-                        text = String.format(Locale.US, "#%06X", 0xFFFFFF and brushColor),
-                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                        color = InkPrimary
-                    )
-                    Text(
-                        text = "· Tahan & geser di kanvas untuk ambil warna",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkMuted,
-                        maxLines = 1
-                    )
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }

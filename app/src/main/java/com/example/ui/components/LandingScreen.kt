@@ -117,7 +117,7 @@ private const val FILTER_UNGROUPED = "__UNGROUPED__"
 fun LandingScreen(
     projects: List<ProjectRecord>,
     groups: List<ProjectGroup>,
-    onOpenProject: (ProjectRecord) -> Unit,
+    onOpenProject: (ProjectRecord, String?) -> Unit,
     onCreateBlank: (width: Int, height: Int, label: String, groupId: String?) -> Unit,
     onImportImage: () -> Unit,
     onImportFile: () -> Unit,
@@ -437,7 +437,7 @@ fun LandingScreen(
                     ) {
                         CompactActionTile(
                             title = "Import Gambar",
-                            subtitle = "Galeri HP",
+                            subtitle = "Satu / banyak",
                             icon = Icons.Rounded.AddPhotoAlternate,
                             iconTint = AccentCoral,
                             iconBg = AccentCoralSoft,
@@ -672,7 +672,7 @@ fun LandingScreen(
                                     project = project,
                                     compact = columnCount >= 3,
                                     groupBadgeColor = null,
-                                    onOpen = { onOpenProject(project) },
+                                    onOpen = { onOpenProject(project, group.id) },
                                     onOpenOptions = { projectPendingOptions = project }
                                 )
                             }
@@ -702,7 +702,7 @@ fun LandingScreen(
                                 project = project,
                                 compact = columnCount >= 3,
                                 groupBadgeColor = null,
-                                onOpen = { onOpenProject(project) },
+                                onOpen = { onOpenProject(project, null) },
                                 onOpenOptions = { projectPendingOptions = project }
                             )
                         }
@@ -729,11 +729,12 @@ fun LandingScreen(
                 } else {
                     items(visibleFlatProjects, key = { it.id }) { project ->
                         val gColor = project.groupId?.let { gid -> groupById[gid]?.colorArgb?.let(::Color) }
+                        val enteredGroupId = validFilter.takeIf { it != FILTER_ALL && it != FILTER_UNGROUPED }
                         ProjectGalleryCard(
                             project = project,
                             compact = columnCount >= 3,
                             groupBadgeColor = if (validFilter == FILTER_ALL) gColor else null,
-                            onOpen = { onOpenProject(project) },
+                            onOpen = { onOpenProject(project, enteredGroupId) },
                             onOpenOptions = { projectPendingOptions = project }
                         )
                     }

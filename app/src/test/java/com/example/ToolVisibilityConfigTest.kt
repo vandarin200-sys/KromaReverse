@@ -118,16 +118,16 @@ class ToolVisibilityConfigTest {
         val topCount0 = cfg.topBarOrder.size
         val bottomCount0 = cfg.bottomBarOrder.size
 
-        // Move UNDO right by 1 inside TOP
-        val undoEntry = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.UNDO)
-        cfg = cfg.moveEntry(undoEntry, +1)
-        assertEquals(undoEntry, cfg.topBarOrder[1])
+        // Move COMPARE right by 1 inside TOP
+        val compareEntry = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.COMPARE)
+        cfg = cfg.moveEntry(compareEntry, +1)
+        assertEquals(compareEntry, cfg.topBarOrder[1])
 
-        // Move UNDO from TOP -> BOTTOM
-        cfg = cfg.moveEntryToBar(undoEntry, com.example.engine.model.ToolbarBar.BOTTOM)
+        // Move COMPARE from TOP -> BOTTOM
+        cfg = cfg.moveEntryToBar(compareEntry, com.example.engine.model.ToolbarBar.BOTTOM)
         assertEquals(topCount0 - 1, cfg.topBarOrder.size)
         assertEquals(bottomCount0 + 1, cfg.bottomBarOrder.size)
-        assertEquals(com.example.engine.model.ToolbarBar.BOTTOM, cfg.barContaining(undoEntry))
+        assertEquals(com.example.engine.model.ToolbarBar.BOTTOM, cfg.barContaining(compareEntry))
 
         // Move LAYERS from BOTTOM -> TOP
         val layersEntry = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.LAYERS)
@@ -165,8 +165,8 @@ class ToolVisibilityConfigTest {
     fun sanitize_neverLosesOrDuplicatesBuiltInSlots() {
         val partial = ToolVisibilityConfig(
             topBarOrder = listOf(
-                com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.UNDO),
-                com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.UNDO)
+                com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.COMPARE),
+                com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.COMPARE)
             ),
             bottomBarOrder = emptyList()
         )
@@ -184,19 +184,19 @@ class ToolVisibilityConfigTest {
         assertTrue(cfg.leftBarOrder.isEmpty())
         assertTrue(cfg.rightBarOrder.isEmpty())
 
-        val undo = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.UNDO)
+        val compare = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.COMPARE)
         val color = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.COLOR)
         val brush = com.example.engine.model.ToolbarEntry.Tool(CanvasTool.BRUSH)
         val dodge = com.example.engine.model.ToolbarEntry.Tool(CanvasTool.DODGE)
 
-        cfg = cfg.moveEntryToBar(undo, com.example.engine.model.ToolbarBar.LEFT)
+        cfg = cfg.moveEntryToBar(compare, com.example.engine.model.ToolbarBar.LEFT)
             .moveEntryToBar(brush, com.example.engine.model.ToolbarBar.LEFT)
             .moveEntryToBar(color, com.example.engine.model.ToolbarBar.RIGHT)
             .moveEntryToBar(dodge, com.example.engine.model.ToolbarBar.RIGHT)
 
         assertEquals(2, cfg.leftBarOrder.size)
         assertEquals(2, cfg.rightBarOrder.size)
-        assertEquals(com.example.engine.model.ToolbarBar.LEFT, cfg.barContaining(undo))
+        assertEquals(com.example.engine.model.ToolbarBar.LEFT, cfg.barContaining(compare))
         assertEquals(com.example.engine.model.ToolbarBar.LEFT, cfg.barContainingTool(CanvasTool.BRUSH))
         assertEquals(com.example.engine.model.ToolbarBar.RIGHT, cfg.barContaining(color))
         assertEquals(com.example.engine.model.ToolbarBar.RIGHT, cfg.barContainingTool(CanvasTool.DODGE))
@@ -221,5 +221,25 @@ class ToolVisibilityConfigTest {
         assertTrue(reset.leftBarOrder.isEmpty())
         assertTrue(reset.rightBarOrder.isEmpty())
         assertTrue(reset.isBarOrderDefault)
+    }
+
+    @Test
+    fun groupGallerySlot_defaultsToTop_and_movesAcrossBarsCleanly() {
+        val galleryEntry = com.example.engine.model.ToolbarEntry.Slot(com.example.engine.model.ToolbarSlot.GROUP_GALLERY)
+        val initial = ToolVisibilityConfig.DEFAULT
+        assertEquals(com.example.engine.model.ToolbarBar.TOP, initial.barContaining(galleryEntry))
+
+        val moved = initial.moveEntryToBar(galleryEntry, com.example.engine.model.ToolbarBar.RIGHT)
+        assertEquals(com.example.engine.model.ToolbarBar.RIGHT, moved.barContaining(galleryEntry))
+
+        val decoded = ToolVisibilityConfig.decodeFromPrefs(
+            hiddenToolNames = moved.encodeHiddenTools(),
+            hiddenActionNames = moved.encodeHiddenActions(),
+            topOrderRaw = moved.encodeTopBarOrder(),
+            bottomOrderRaw = moved.encodeBottomBarOrder(),
+            leftOrderRaw = moved.encodeLeftBarOrder(),
+            rightOrderRaw = moved.encodeRightBarOrder()
+        )
+        assertEquals(com.example.engine.model.ToolbarBar.RIGHT, decoded.barContaining(galleryEntry))
     }
 }
