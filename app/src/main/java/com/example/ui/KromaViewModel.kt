@@ -12,6 +12,8 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.engine.brush.BrushEngine
+import com.example.engine.brush.BrushStabilizer
+import com.example.engine.brush.BrushStabilizerConfig
 import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.FontRepository
@@ -22,7 +24,27 @@ import com.example.engine.data.ProjectRepository
 import com.example.engine.data.SamplePlate
 import com.example.engine.data.StudioPresets
 import com.example.engine.export.ExportFormat
+import com.example.engine.export.GifEncoder
 import com.example.engine.export.PsdExporter
+import com.example.engine.filter.StudioFilterCategory
+import com.example.engine.filter.StudioFilterEngine
+import com.example.engine.filter.StudioFilterKind
+import com.example.engine.filter.StudioFilterParams
+import com.example.engine.filter.StudioFilterUiState
+import com.example.engine.comic.BubbleTailDir
+import com.example.engine.comic.ComicAndVectorEngine
+import com.example.engine.comic.ComicPanelPreset
+import com.example.engine.comic.ComicSheetTab
+import com.example.engine.comic.SpeechBubbleStyle
+import com.example.engine.comic.VectorPathState
+import com.example.engine.retouch.PerspectiveTransformEngine
+import com.example.engine.retouch.QuadCornersNorm
+import com.example.engine.retouch.QuadTransformMode
+import com.example.engine.retouch.QuadTransformState
+import com.example.engine.retouch.SpongeMode
+import com.example.engine.retouch.ToneRange
+import com.example.engine.retouch.ToneRetouchEngine
+import com.example.engine.retouch.ToneRetouchMode
 import com.example.engine.model.ActionOp
 import com.example.engine.model.ActionPlaybackReport
 import com.example.engine.model.ActionSet
@@ -63,10 +85,14 @@ import com.example.engine.model.PatternStyleKind
 import com.example.engine.model.PixelDiffMetrics
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.StudioQuickAction
 import com.example.engine.model.StylePatternItem
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
 import com.example.engine.model.TextTransformMatrix
+import com.example.engine.model.ToolVisibilityConfig
+import com.example.engine.model.ToolbarBar
+import com.example.engine.model.ToolbarEntry
 import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
 import com.example.engine.retouch.FloodFillEngine
@@ -175,6 +201,8 @@ data class KromaUiState(
     val cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
     val cloneSourceLocked: Boolean = false,
     val cloneSettingSource: Boolean = false,
+    val toneRange: ToneRange = ToneRange.MIDTONES,
+    val spongeMode: SpongeMode = SpongeMode.SATURATE,
     val selectionTolerance: Int = 32,
     val shapeDrawMode: ShapeDrawMode = ShapeDrawMode.RECT,
     val shapeFilled: Boolean = true,
@@ -251,7 +279,26 @@ data class KromaUiState(
     val stylePatterns: List<StylePatternItem> = ActionStyleLibraryRepository.defaultPatterns(),
     val styleSearchQuery: String = "",
     val styleFilterTab: LibraryFilterTab = LibraryFilterTab.ALL,
-    val styleSortMode: LibrarySortMode = LibrarySortMode.NEWEST
+    val styleSortMode: LibrarySortMode = LibrarySortMode.NEWEST,
+    // Offline Studio Filters live preview state
+    val studioFilter: StudioFilterUiState = StudioFilterUiState(),
+    // Interactive 4-corner Free Distort / Perspective / Skew transform state
+    val quadTransform: QuadTransformState = QuadTransformState(),
+    val quadTransformPreviewBitmap: Bitmap? = null,
+    // Phase 5: Comic panel divider, speech bubbles & interactive Bezier vector path
+    val showComicSheet: Boolean = false,
+    val comicSheetTab: ComicSheetTab = ComicSheetTab.PANELS,
+    val vectorPath: VectorPathState = VectorPathState(),
+    // Customizable Tools Visibility (persisted locally via SharedPreferences)
+    val toolVisibility: ToolVisibilityConfig = ToolVisibilityConfig.DEFAULT,
+    // Phase 6: Brush Stabilizer (smoothing, lazy string, force fade)
+    val brushStabilizer: BrushStabilizerConfig = BrushStabilizerConfig(),
+    // Phase 7: Workflow overlays (Navigator Mini-Map, Reference Window, Timelapse)
+    val showNavigatorMiniMap: Boolean = false,
+    val showReferenceWindow: Boolean = false,
+    val referenceBitmap: Bitmap? = null,
+    val showTimelapseSheet: Boolean = false,
+    val timelapseFrames: List<Bitmap> = emptyList()
 )
 
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
@@ -273,6 +320,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var strokeAnchorNorm: Pair<Float, Float>? = null
     private var strokeUndoRecorded = false
     private var smudgeSampleColor: Int = Color.TRANSPARENT
+    private val brushStabilizerEngine = BrushStabilizer()
+    private val timelapseByDoc = mutableMapOf<String, MutableList<Bitmap>>()
+    private val lastTimelapseCaptureMs = mutableMapOf<String, Long>()
     private var isCommittingText = false
     private var textEditInitialDoc: KromaDocument? = null
     private var isCommittingTextTransform = false
@@ -285,6 +335,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var cloneSourceSnapshot: Bitmap? = null
     private var cloneWorkingBitmap: Bitmap? = null
     private var cloneTargetLayerIdx: Int = -1
+    private var toneStrokeStarted = false
+    private var toneWorkingBitmap: Bitmap? = null
+    private var toneTargetLayerIdx: Int = -1
+    private var filterPreviewJob: Job? = null
+    private var filterPreviewOriginalBitmap: Bitmap? = null
+    private var filterPreviewLayerId: String? = null
+    private var filterPreviewDocId: String? = null
+    private var filterPreviewRenderedBitmap: Bitmap? = null
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -399,7 +457,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 diffMetrics = null,
                 removeMaskPoints = emptyList(),
                 drawerExpanded = true,
-                activeTab = DrawerTab.LAYERS
+                activeTab = DrawerTab.LAYERS,
+                timelapseFrames = timelapseByDoc[doc.id]?.filter { !it.isRecycled }.orEmpty()
             )
         }
         scheduleRender(doc, immediate = true)
@@ -452,6 +511,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 symmetryColor = appPrefs.getInt(PREF_SYMMETRY_COLOR, 0xFF1E88E5.toInt()),
                 spacingPx = appPrefs.getFloat(PREF_RULER_SPACING_PX, 96f).coerceIn(36f, 220f)
             )
+            val savedToolVisibility = ToolVisibilityConfig.decodeFromPrefs(
+                hiddenToolNames = appPrefs.getStringSet(PREF_HIDDEN_TOOLS, null),
+                hiddenActionNames = appPrefs.getStringSet(PREF_HIDDEN_ACTIONS, null),
+                topOrderRaw = appPrefs.getString(PREF_TOP_BAR_ORDER, null),
+                bottomOrderRaw = appPrefs.getString(PREF_BOTTOM_BAR_ORDER, null),
+                leftOrderRaw = appPrefs.getString(PREF_LEFT_BAR_ORDER, null),
+                rightOrderRaw = appPrefs.getString(PREF_RIGHT_BAR_ORDER, null)
+            )
+            val savedStabilizer = BrushStabilizerConfig(
+                strength = appPrefs.getFloat(PREF_STAB_STRENGTH, 0f).coerceIn(0f, 1f),
+                lazyStringNorm = appPrefs.getFloat(PREF_STAB_LAZY, 0f).coerceIn(0f, 1f),
+                forceFadeEnabled = appPrefs.getBoolean(PREF_STAB_FADE_ENABLED, false),
+                forceFadeLength = appPrefs.getFloat(PREF_STAB_FADE_LEN, 0.35f).coerceIn(0.05f, 1f)
+            )
             _uiState.update {
                 it.copy(
                     recentProjects = projects,
@@ -460,6 +533,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     canvasBackdropMode = savedBackdrop,
                     canvasAppearance = savedAppearance,
                     drawingRuler = savedRuler,
+                    toolVisibility = savedToolVisibility,
+                    brushStabilizer = savedStabilizer,
                     lastUsedFontOption = savedOption,
                     lastUsedCustomFontId = matchedCustom?.id,
                     lastUsedCustomFontName = matchedCustom?.name,
@@ -926,7 +1001,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (excludedIds.isEmpty()) {
                 warmProxyCache[doc.id] = result.first
+                captureTimelapseFrameIfDue(doc.id, result.first)
             }
+            val latestFrames = if (_uiState.value.activeDocId == doc.id) {
+                timelapseByDoc[doc.id]?.filter { !it.isRecycled }.orEmpty()
+            } else null
             _uiState.update {
                 it.copy(
                     renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
@@ -934,6 +1013,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     lastRenderMs = result.third.first,
                     diffMetrics = result.third.second ?: it.diffMetrics,
                     cacheStatuses = it.cacheStatuses + (doc.id to DocCacheStatus.READY),
+                    timelapseFrames = latestFrames ?: it.timelapseFrames,
                     isRendering = false
                 )
             }
@@ -942,12 +1022,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun inspectorForTab(tab: DrawerTab): ActiveInspector = when (tab) {
         DrawerTab.ADJUST -> ActiveInspector.ADJUST
+        DrawerTab.FILTERS -> ActiveInspector.FILTER
         DrawerTab.STYLES -> ActiveInspector.STYLE
         DrawerTab.ACTIONS -> ActiveInspector.ACTION
         DrawerTab.LAYERS, DrawerTab.ASSETS -> ActiveInspector.NONE
     }
 
     fun selectTab(tab: DrawerTab) {
+        val leavingFilter = (_uiState.value.activeTab == DrawerTab.FILTERS) &&
+            (tab != DrawerTab.FILTERS || _uiState.value.drawerExpanded)
+        if (leavingFilter) cancelStudioFilterIfActive(showFeedback = false)
         _uiState.update { state ->
             if (state.activeTab == tab && state.drawerExpanded) {
                 state.copy(
@@ -1039,6 +1123,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleDrawerExpanded() {
+        if (_uiState.value.drawerExpanded) {
+            cancelStudioFilterIfActive(showFeedback = false)
+        }
         _uiState.update { state ->
             val next = !state.drawerExpanded
             state.copy(
@@ -1055,8 +1142,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTool(tool: CanvasTool) {
+        cancelStudioFilterIfActive(showFeedback = false)
         val resolvedTool = when (tool) {
-            CanvasTool.VECTOR -> CanvasTool.SHAPE
             CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
             else -> tool
         }
@@ -1106,6 +1193,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CanvasTool.MAGIC_SELECT -> showHud("Ketuk area warna yang ingin diseleksi")
                     CanvasTool.REMOVE -> showHud("Oles area yang ingin dihapus, lalu Terapkan")
                     CanvasTool.CLONE -> showHud("Ketuk Ambil Sumber untuk menentukan titik kloning")
+                    CanvasTool.DODGE -> showHud("Dodge siap · oles untuk mencerahkan (${_uiState.value.toneRange.label})")
+                    CanvasTool.BURN -> showHud("Burn siap · oles untuk menggelapkan (${_uiState.value.toneRange.label})")
+                    CanvasTool.SPONGE -> showHud("Sponge siap · mode ${_uiState.value.spongeMode.label}")
+                    CanvasTool.LASSO_FILL -> showHud("Tarik bebas untuk mengisi area warna")
+                    CanvasTool.VECTOR -> showHud("Pen Bezier · ketuk kanvas untuk titik, tarik untuk kurva")
                     CanvasTool.CROP -> showHud("Tarik pegangan atas/bawah/kiri/kanan secara terpisah")
                     else -> Unit
                 }
@@ -1164,6 +1256,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectLayer(id: String) {
+        if (filterPreviewLayerId != null && filterPreviewLayerId != id) {
+            cancelStudioFilterIfActive(showFeedback = false)
+        }
         val state = _uiState.value
         val hadTransform = state.transformingTextLayerId != null && state.transformingTextLayerId != id
         if (hadTransform) textTransformInitialDoc = null
@@ -1928,6 +2023,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
+        brushStabilizerEngine.reset(sx, sy)
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
             pushHistory(doc)
             strokeUndoRecorded = true
@@ -1959,12 +2055,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val anchor = strokeAnchorNorm ?: prev
         val rawX = normX.coerceIn(0f, 1f)
         val rawY = normY.coerceIn(0f, 1f)
+        val stab = state.brushStabilizer
+        val (inX, inY) = if (!state.drawingRuler.isPerspective &&
+            state.drawingRuler.type == DrawingRulerType.OFF &&
+            (stab.isSmoothingActive || stab.forceFadeEnabled)
+        ) {
+            brushStabilizerEngine.advance(rawX, rawY, stab) ?: return
+        } else {
+            rawX to rawY
+        }
         val (cx, cy) = RulerGeometry.snapStrokePoint(
             ruler = state.drawingRuler,
             startNormX = anchor.first,
             startNormY = anchor.second,
-            curNormX = rawX,
-            curNormY = rawY,
+            curNormX = inX,
+            curNormY = inY,
             docW = doc.width,
             docH = doc.height
         )
@@ -1983,6 +2088,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
+        brushStabilizerEngine.clear()
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
@@ -1997,6 +2103,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
+        brushStabilizerEngine.clear()
         if (shouldRollback && doc != null) {
             val stack = undoStackFor(doc.id)
             if (stack.isNotEmpty()) {
@@ -2059,8 +2166,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             ?: BrushTipPreset("fallback", "Dip Pen", 6f, 0.94f, 0.03f, 1f)
         val hardness = state.brushHardness.coerceIn(0.05f, 1f)
         val scatter = state.brushScatter.coerceIn(0f, 1f)
-        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f)).coerceIn(1.5f, 260f)
-        val opacity = state.activeBrushOpacity.coerceIn(0.04f, 1f)
+        val fadeFactor = if (state.brushStabilizer.forceFadeEnabled) {
+            BrushStabilizer.startFadeFactor(brushStabilizerEngine.currentTraveledNorm, state.brushStabilizer)
+        } else 1f
+        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f) * fadeFactor).coerceIn(1.2f, 260f)
+        val opacity = (state.activeBrushOpacity * (0.35f + 0.65f * fadeFactor)).coerceIn(0.04f, 1f)
         val x0 = x0Norm * workBmp.width
         val y0 = y0Norm * workBmp.height
         val x1 = x1Norm * workBmp.width
@@ -2808,6 +2918,106 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
+    fun setToneRange(range: ToneRange) {
+        _uiState.update { it.copy(toneRange = range) }
+        showHud("Rentang: ${range.label}")
+    }
+
+    fun setSpongeMode(mode: SpongeMode) {
+        _uiState.update { it.copy(spongeMode = mode) }
+        showHud("Sponge: ${mode.label}")
+    }
+
+    fun paintToneRetouchStroke(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val mode = when (state.activeTool) {
+            CanvasTool.DODGE -> ToneRetouchMode.DODGE
+            CanvasTool.BURN -> ToneRetouchMode.BURN
+            CanvasTool.SPONGE -> ToneRetouchMode.SPONGE
+            else -> return
+        }
+        val nx = normX.coerceIn(0f, 1f)
+        val ny = normY.coerceIn(0f, 1f)
+        val targetIdx = if (toneStrokeStarted && toneTargetLayerIdx in doc.layers.indices) {
+            toneTargetLayerIdx
+        } else {
+            resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
+        }
+        val targetLayer = doc.layers[targetIdx]
+        val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
+
+        if (!toneStrokeStarted) {
+            val label = when (mode) {
+                ToneRetouchMode.DODGE -> "Dodge (${state.toneRange.label})"
+                ToneRetouchMode.BURN -> "Burn (${state.toneRange.label})"
+                ToneRetouchMode.SPONGE -> "Sponge (${state.spongeMode.label})"
+            }
+            pushHistory(doc, label)
+            toneStrokeStarted = true
+            toneTargetLayerIdx = targetIdx
+            toneWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        val workBmp = toneWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
+            toneWorkingBitmap = it
+        }
+        val radiusNorm = ((state.activeBrushSizePx / 320f) * 0.5f).coerceIn(0.015f, 0.28f)
+        val updated = ToneRetouchEngine.applyToneDab(
+            target = workBmp,
+            normX = nx,
+            normY = ny,
+            radiusNorm = radiusNorm,
+            mode = mode,
+            range = state.toneRange,
+            spongeMode = state.spongeMode,
+            hardness = state.brushHardness.coerceIn(0.08f, 0.90f),
+            strength = state.activeBrushOpacity.coerceIn(0.05f, 1f),
+            selection = state.selectionState,
+            docWidth = doc.width,
+            docHeight = doc.height
+        )
+        toneWorkingBitmap = updated
+        val nextLayers = doc.layers.toMutableList()
+        nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
+        val nextDoc = doc.copy(layers = nextLayers)
+        syncDocInState(nextDoc, markDirty = true)
+        scheduleRenderLive(nextDoc)
+    }
+
+    fun endToneRetouchStroke() {
+        if (!toneStrokeStarted) return
+        toneStrokeStarted = false
+        toneWorkingBitmap = null
+        toneTargetLayerIdx = -1
+        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    fun lassoFillPolygon(polygonNorm: List<Pair<Float, Float>>) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        if (polygonNorm.size < 3) return
+        val targetIdx = resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
+        val targetLayer = doc.layers[targetIdx]
+        val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
+
+        pushHistory(doc, "Lasso Isi")
+        val updated = ToneRetouchEngine.fillLassoPolygon(
+            source = existingBmp,
+            polygonNorm = polygonNorm,
+            color = state.activeBrushColor,
+            opacity = state.activeBrushOpacity,
+            alphaLock = targetLayer.alphaLock,
+            selection = state.selectionState
+        )
+        val nextLayers = doc.layers.toMutableList()
+        nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
+        val nextDoc = doc.copy(layers = nextLayers)
+        syncDocInState(nextDoc, markDirty = true)
+        scheduleRender(nextDoc, immediate = true)
+        showHud("Area diisi · ${targetLayer.name}")
+    }
+
     fun adjustSelectionTolerance(delta: Int) {
         _uiState.update { it.copy(selectionTolerance = (it.selectionTolerance + delta).coerceIn(4, 128)) }
     }
@@ -3204,6 +3414,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         when (format) {
                             ExportFormat.PNG -> PsdExporter.writePng(full, out)
                             ExportFormat.JPG -> PsdExporter.writeJpg(full, out)
+                            ExportFormat.WEBP -> PsdExporter.writeWebp(full, out)
+                            ExportFormat.PDF -> PsdExporter.writePdf(full, out)
+                            ExportFormat.GIF -> PsdExporter.writeGif(full, out)
                             ExportFormat.PSD -> {
                                 PsdExporter.writeLayeredPsdV1(doc, full, out)
                                 true
@@ -3390,6 +3603,106 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showAppSettingsSheet = open ?: !it.showAppSettingsSheet) }
     }
 
+    // -------------------------------------------------------------------------
+    // Customizable Tools Visibility (Settings / Preferences, instant + persisted)
+    // -------------------------------------------------------------------------
+
+    private fun persistToolVisibility(config: ToolVisibilityConfig) {
+        getApplication<Application>().getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(PREF_HIDDEN_TOOLS, config.encodeHiddenTools())
+            .putStringSet(PREF_HIDDEN_ACTIONS, config.encodeHiddenActions())
+            .putString(PREF_TOP_BAR_ORDER, config.encodeTopBarOrder())
+            .putString(PREF_BOTTOM_BAR_ORDER, config.encodeBottomBarOrder())
+            .putString(PREF_LEFT_BAR_ORDER, config.encodeLeftBarOrder())
+            .putString(PREF_RIGHT_BAR_ORDER, config.encodeRightBarOrder())
+            .apply()
+    }
+
+    fun moveToolbarEntry(entry: ToolbarEntry, delta: Int) {
+        val next = _uiState.value.toolVisibility.moveEntry(entry, delta)
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+    }
+
+    fun moveToolbarEntryToBar(entry: ToolbarEntry, targetBar: ToolbarBar) {
+        val next = _uiState.value.toolVisibility.moveEntryToBar(entry, targetBar)
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("${entry.label} dipindah ke ${targetBar.label}")
+    }
+
+    fun unpinToolbarTool(tool: CanvasTool) {
+        val next = _uiState.value.toolVisibility.unpinTool(tool)
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("${tool.label} dilepas dari toolbar")
+    }
+
+    fun resetToolbarOrder() {
+        val next = _uiState.value.toolVisibility.resetBarOrder()
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("Posisi toolbar atas & bawah dikembalikan ke awal")
+    }
+
+    fun setToolVisible(tool: CanvasTool, visible: Boolean) {
+        val next = _uiState.value.toolVisibility.setToolVisible(tool, visible)
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud(if (visible) "${tool.label} ditampilkan" else "${tool.label} disembunyikan")
+    }
+
+    fun setQuickActionVisible(action: StudioQuickAction, visible: Boolean) {
+        val next = _uiState.value.toolVisibility.setActionVisible(action, visible)
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud(if (visible) "${action.label} ditampilkan" else "${action.label} disembunyikan")
+    }
+
+    fun showAllTools() {
+        val next = _uiState.value.toolVisibility.showAll()
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("Semua alat ditampilkan")
+    }
+
+    fun hideAllTools() {
+        val next = _uiState.value.toolVisibility.hideAll()
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("Semua alat disembunyikan")
+    }
+
+    fun resetToolVisibilityToDefault() {
+        val next = _uiState.value.toolVisibility.resetToDefault()
+        _uiState.update { it.copy(toolVisibility = next) }
+        persistToolVisibility(next)
+        showHud("Visibilitas & posisi alat dikembalikan ke default")
+    }
+
+    fun resetStudioLayout() {
+        val nextVisibility = ToolVisibilityConfig.DEFAULT
+        persistToolVisibility(nextVisibility)
+        _uiState.update { s ->
+            s.copy(
+                toolVisibility = nextVisibility,
+                activeTool = CanvasTool.PAN,
+                activeTab = DrawerTab.LAYERS,
+                activeInspector = ActiveInspector.NONE,
+                drawerExpanded = true,
+                drawerTall = false,
+                toolPopoverOpen = false,
+                colorPickerOpen = false,
+                brushPickerOpen = false,
+                rulerPopoverOpen = false,
+                compareSplitEnabled = false,
+                zoomCommand = ZoomCommandEvent(action = ZoomAction.FIT_SCREEN, customPercent = 100f)
+            )
+        }
+        showHud("Tata letak awal dipulihkan")
+    }
+
     fun toggleRulerPopover(open: Boolean? = null) {
         _uiState.update { s ->
             val next = open ?: !s.rulerPopoverOpen
@@ -3506,6 +3819,131 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTransformDialog(open: Boolean? = null) {
         _uiState.update { it.copy(showTransformDialog = open ?: !it.showTransformDialog) }
+    }
+
+    // --- 4-Corner Free Distort / Perspective / Skew Transform (Phase 4) ---
+    fun startQuadTransform() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
+            ?: run {
+                showHud("Pilih layer raster untuk Transform 4-Sudut")
+                return
+            }
+        val bmp = layer.bitmap?.takeIf { !it.isRecycled } ?: run {
+            showHud("Layer terpilih belum memiliki gambar raster")
+            return
+        }
+        val lutMap = state.luts.associateBy { it.id }
+
+        viewModelScope.launch {
+            val bgWithoutLayer = withContext(Dispatchers.Default) {
+                CompositorEngine.composite(
+                    doc = doc,
+                    lutCatalog = lutMap,
+                    maxDim = maxOf(doc.width, doc.height).coerceAtMost(960),
+                    showFallbackWireframe = false,
+                    excludedLayerIds = setOf(layer.id)
+                )
+            }
+            _uiState.update { s ->
+                s.copy(
+                    drawerExpanded = false,
+                    activeInspector = ActiveInspector.NONE,
+                    toolPopoverOpen = false,
+                    showTransformDialog = false,
+                    renderedPreview = bgWithoutLayer,
+                    quadTransform = QuadTransformState(
+                        active = true,
+                        targetLayerId = layer.id,
+                        targetLayerName = layer.name,
+                        mode = QuadTransformMode.DISTORT,
+                        corners = QuadCornersNorm.full()
+                    ),
+                    quadTransformPreviewBitmap = bmp
+                )
+            }
+            showHud("Tarik 4 sudut untuk mengatur ${layer.name}")
+        }
+    }
+
+    fun selectQuadTransformMode(mode: QuadTransformMode) {
+        _uiState.update { s ->
+            s.copy(quadTransform = s.quadTransform.copy(mode = mode))
+        }
+        showHud("Mode: ${mode.label}")
+    }
+
+    fun updateQuadTransformCorners(corners: QuadCornersNorm) {
+        _uiState.update { s ->
+            if (!s.quadTransform.active) s
+            else s.copy(quadTransform = s.quadTransform.copy(corners = corners))
+        }
+    }
+
+    fun resetQuadTransform() {
+        _uiState.update { s ->
+            s.copy(quadTransform = s.quadTransform.copy(corners = QuadCornersNorm.full()))
+        }
+    }
+
+    fun cancelQuadTransform() {
+        val doc = _uiState.value.document
+        _uiState.update { s ->
+            s.copy(
+                quadTransform = QuadTransformState(),
+                quadTransformPreviewBitmap = null
+            )
+        }
+        if (doc != null) scheduleRender(doc, immediate = true)
+        showHud("Transform 4-Sudut dibatalkan")
+    }
+
+    fun applyQuadTransform() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val qt = state.quadTransform
+        if (!qt.active) return
+        val targetId = qt.targetLayerId ?: return
+        val targetIdx = doc.layers.indexOfFirst { it.id == targetId }
+        if (targetIdx < 0) {
+            cancelQuadTransform()
+            return
+        }
+        val targetLayer = doc.layers[targetIdx]
+        val srcBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: run {
+            cancelQuadTransform()
+            return
+        }
+
+        if (qt.corners.isIdentity()) {
+            cancelQuadTransform()
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRendering = true) }
+            pushHistory(doc, "Transform ${qt.mode.label}")
+            val warped = withContext(Dispatchers.Default) {
+                PerspectiveTransformEngine.warpBitmap(
+                    source = srcBmp,
+                    dstCorners = qt.corners,
+                    outputWidth = srcBmp.width,
+                    outputHeight = srcBmp.height
+                )
+            }
+            val nextLayers = doc.layers.toMutableList()
+            nextLayers[targetIdx] = targetLayer.copy(bitmap = warped)
+            val nextDoc = doc.copy(layers = nextLayers)
+            syncDocInState(nextDoc, markDirty = true) { s ->
+                s.copy(
+                    quadTransform = QuadTransformState(),
+                    quadTransformPreviewBitmap = null
+                )
+            }
+            scheduleRender(nextDoc, immediate = true)
+            showHud("Transform ${qt.mode.label} diterapkan · ${targetLayer.name}")
+        }
     }
 
     // --- Color FG/BG & Brush Dynamics ---
@@ -4476,6 +4914,590 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Offline Studio Filters (Phase 1): live preview, compare, cancel, apply
+    // -------------------------------------------------------------------------
+
+    fun selectFilterCategory(category: StudioFilterCategory) {
+        _uiState.update { s ->
+            s.copy(studioFilter = s.studioFilter.copy(selectedCategory = category))
+        }
+    }
+
+    fun selectStudioFilter(kind: StudioFilterKind) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
+        val layerBmp = layer?.bitmap?.takeIf { !it.isRecycled }
+        if (layer == null || layerBmp == null) {
+            showHud("Pilih layer raster terlebih dahulu")
+            return
+        }
+
+        // Capture untouched original bitmap once per preview session
+        if (filterPreviewLayerId != layer.id || filterPreviewDocId != doc.id || filterPreviewOriginalBitmap == null) {
+            filterPreviewOriginalBitmap = layerBmp
+            filterPreviewLayerId = layer.id
+            filterPreviewDocId = doc.id
+            filterPreviewRenderedBitmap = null
+        }
+
+        val defaults = kind.defaultParams()
+        _uiState.update { s ->
+            s.copy(
+                studioFilter = s.studioFilter.copy(
+                    selectedCategory = kind.category,
+                    selectedFilter = kind,
+                    params = defaults,
+                    comparingOriginal = false,
+                    targetLayerName = layer.name,
+                    respectsSelection = s.selectionState != null
+                )
+            )
+        }
+        scheduleStudioFilterPreview(kind, defaults, debounceMs = 0L)
+    }
+
+    fun updateStudioFilterParams(params: StudioFilterParams, finished: Boolean) {
+        val kind = _uiState.value.studioFilter.selectedFilter ?: return
+        _uiState.update { s ->
+            s.copy(
+                studioFilter = s.studioFilter.copy(
+                    params = params,
+                    comparingOriginal = false
+                )
+            )
+        }
+        scheduleStudioFilterPreview(kind, params, debounceMs = if (finished) 0L else 48L)
+    }
+
+    fun resetStudioFilterParams() {
+        val kind = _uiState.value.studioFilter.selectedFilter ?: return
+        val defaults = kind.defaultParams()
+        _uiState.update { s ->
+            s.copy(
+                studioFilter = s.studioFilter.copy(
+                    params = defaults,
+                    comparingOriginal = false
+                )
+            )
+        }
+        scheduleStudioFilterPreview(kind, defaults, debounceMs = 0L)
+    }
+
+    fun toggleStudioFilterCompare() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val orig = filterPreviewOriginalBitmap ?: return
+        val targetId = filterPreviewLayerId ?: return
+        val showOriginal = !state.studioFilter.comparingOriginal
+        val bmpToDisplay = if (showOriginal) orig else (filterPreviewRenderedBitmap ?: orig)
+
+        val idx = doc.layers.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            val nextLayers = doc.layers.toMutableList()
+            nextLayers[idx] = nextLayers[idx].copy(bitmap = bmpToDisplay)
+            val nextDoc = doc.copy(layers = nextLayers)
+            syncDocInState(nextDoc, markDirty = false) { s ->
+                s.copy(studioFilter = s.studioFilter.copy(comparingOriginal = showOriginal))
+            }
+            scheduleRender(nextDoc, immediate = true)
+        }
+    }
+
+    private fun scheduleStudioFilterPreview(
+        kind: StudioFilterKind,
+        params: StudioFilterParams,
+        debounceMs: Long
+    ) {
+        val orig = filterPreviewOriginalBitmap?.takeIf { !it.isRecycled } ?: return
+        val targetId = filterPreviewLayerId ?: return
+        val targetDocId = filterPreviewDocId ?: return
+        val selectionSnapshot = _uiState.value.selectionState
+
+        filterPreviewJob?.cancel()
+        filterPreviewRenderedBitmap = null
+        filterPreviewJob = viewModelScope.launch {
+            if (debounceMs > 0L) kotlinx.coroutines.delay(debounceMs)
+            _uiState.update { s ->
+                s.copy(studioFilter = s.studioFilter.copy(isProcessing = true))
+            }
+            val rendered = withContext(Dispatchers.Default) {
+                val docW = _uiState.value.document?.width ?: orig.width
+                val docH = _uiState.value.document?.height ?: orig.height
+                StudioFilterEngine.applyFilter(
+                    source = orig,
+                    kind = kind,
+                    params = params,
+                    selection = selectionSnapshot,
+                    docWidth = docW,
+                    docHeight = docH
+                )
+            }
+            // Verify user hasn't cancelled or switched docs/layers mid-render
+            val curDoc = _uiState.value.document
+            if (curDoc == null || curDoc.id != targetDocId || filterPreviewLayerId != targetId) {
+                return@launch
+            }
+            val idx = curDoc.layers.indexOfFirst { it.id == targetId }
+            if (idx < 0) return@launch
+            filterPreviewRenderedBitmap = rendered
+            val nextLayers = curDoc.layers.toMutableList()
+            nextLayers[idx] = nextLayers[idx].copy(bitmap = rendered)
+            val previewDoc = curDoc.copy(layers = nextLayers)
+            syncDocInState(previewDoc, markDirty = false) { s ->
+                s.copy(studioFilter = s.studioFilter.copy(isProcessing = false, comparingOriginal = false))
+            }
+            scheduleRender(previewDoc, immediate = true)
+        }
+    }
+
+    fun cancelStudioFilter() {
+        cancelStudioFilterIfActive(showFeedback = true)
+    }
+
+    private fun cancelStudioFilterIfActive(showFeedback: Boolean) {
+        filterPreviewJob?.cancel()
+        filterPreviewJob = null
+        val orig = filterPreviewOriginalBitmap
+        val targetId = filterPreviewLayerId
+        val targetDocId = filterPreviewDocId
+        val hadFilter = _uiState.value.studioFilter.selectedFilter != null || orig != null
+
+        filterPreviewOriginalBitmap = null
+        filterPreviewRenderedBitmap = null
+        filterPreviewLayerId = null
+        filterPreviewDocId = null
+
+        if (!hadFilter) return
+
+        val curDoc = _uiState.value.document
+        if (curDoc != null && orig != null && targetId != null && curDoc.id == targetDocId) {
+            val idx = curDoc.layers.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                val nextLayers = curDoc.layers.toMutableList()
+                nextLayers[idx] = nextLayers[idx].copy(bitmap = orig)
+                val restoredDoc = curDoc.copy(layers = nextLayers)
+                syncDocInState(restoredDoc, markDirty = false) { s ->
+                    s.copy(studioFilter = s.studioFilter.copy(selectedFilter = null, comparingOriginal = false, isProcessing = false))
+                }
+                scheduleRender(restoredDoc, immediate = true)
+                if (showFeedback) showHud("Preview filter dibatalkan")
+                return
+            }
+        }
+        _uiState.update { s ->
+            s.copy(studioFilter = s.studioFilter.copy(selectedFilter = null, comparingOriginal = false, isProcessing = false))
+        }
+    }
+
+    fun applyStudioFilter() {
+        val state = _uiState.value
+        val kind = state.studioFilter.selectedFilter ?: return
+        val params = state.studioFilter.params
+        val curDoc = state.document ?: return
+        val targetId = filterPreviewLayerId ?: state.selectedLayerId ?: return
+        val orig = filterPreviewOriginalBitmap?.takeIf { !it.isRecycled }
+            ?: curDoc.layers.firstOrNull { it.id == targetId }?.bitmap?.takeIf { !it.isRecycled }
+            ?: return
+        val targetIdx = curDoc.layers.indexOfFirst { it.id == targetId }
+        if (targetIdx < 0) return
+        val targetLayerName = curDoc.layers[targetIdx].name
+        val selectionSnapshot = state.selectionState
+
+        filterPreviewJob?.cancel()
+        filterPreviewJob = null
+
+        viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(isRendering = true, studioFilter = s.studioFilter.copy(isProcessing = true))
+            }
+            // Push untouched original document onto Undo stack so Undo restores cleanly
+            val origLayers = curDoc.layers.toMutableList()
+            origLayers[targetIdx] = origLayers[targetIdx].copy(bitmap = orig)
+            val originalDoc = curDoc.copy(layers = origLayers)
+            pushHistory(originalDoc, "Filter: ${kind.label}")
+
+            val finalBmp = filterPreviewRenderedBitmap?.takeIf { !it.isRecycled }
+                ?: withContext(Dispatchers.Default) {
+                    StudioFilterEngine.applyFilter(
+                        source = orig,
+                        kind = kind,
+                        params = params,
+                        selection = selectionSnapshot,
+                        docWidth = curDoc.width,
+                        docHeight = curDoc.height
+                    )
+                }
+
+            val nextLayers = curDoc.layers.toMutableList()
+            nextLayers[targetIdx] = nextLayers[targetIdx].copy(bitmap = finalBmp)
+            val committedDoc = curDoc.copy(layers = nextLayers)
+
+            filterPreviewOriginalBitmap = null
+            filterPreviewRenderedBitmap = null
+            filterPreviewLayerId = null
+            filterPreviewDocId = null
+
+            syncDocInState(committedDoc, markDirty = true) { s ->
+                s.copy(
+                    studioFilter = s.studioFilter.copy(
+                        selectedFilter = null,
+                        comparingOriginal = false,
+                        isProcessing = false
+                    )
+                )
+            }
+            scheduleRender(committedDoc, immediate = true)
+            showHud("Filter ${kind.label} diterapkan · $targetLayerName")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Comic Panel Divider, Speech Bubbles & Bezier Pen Tool
+    // -------------------------------------------------------------------------
+
+    fun openComicSheet(tab: ComicSheetTab) {
+        _uiState.update {
+            it.copy(
+                showComicSheet = true,
+                comicSheetTab = tab,
+                toolPopoverOpen = false,
+                colorPickerOpen = false,
+                brushPickerOpen = false
+            )
+        }
+    }
+
+    fun dismissComicSheet() {
+        _uiState.update { it.copy(showComicSheet = false) }
+    }
+
+    fun createComicPanelLayer(
+        preset: ComicPanelPreset,
+        marginNorm: Float,
+        gutterNorm: Float,
+        strokeWidthPx: Float,
+        strokeColor: Int,
+        fillWhiteGutters: Boolean
+    ) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val selectedId = state.selectedLayerId
+        _uiState.update { it.copy(showComicSheet = false) }
+
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.Default) {
+                ComicAndVectorEngine.renderComicPanelLayer(
+                    width = doc.width,
+                    height = doc.height,
+                    preset = preset,
+                    marginNorm = marginNorm,
+                    gutterNorm = gutterNorm,
+                    strokeWidthPx = strokeWidthPx,
+                    strokeColor = strokeColor,
+                    fillWhiteGutters = fillWhiteGutters
+                )
+            }
+            val newLayer = LayerNode(
+                name = "Panel Komik",
+                kind = LayerKind.RASTER,
+                bitmap = bmp,
+                blendMode = BlendMode.NORMAL,
+                opacity = 1f
+            )
+            mutateDocument(recordUndo = true, immediate = true) { d ->
+                val idx = d.layers.indexOfFirst { it.id == selectedId }
+                val next = d.layers.toMutableList()
+                if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
+                d.copy(layers = next)
+            }
+            _uiState.update { it.copy(selectedLayerId = newLayer.id) }
+            showHud("Panel komik (${preset.label}) dibuat")
+        }
+    }
+
+    fun createSpeechBubbleLayer(
+        style: SpeechBubbleStyle,
+        tailDir: BubbleTailDir,
+        strokeWidthPx: Float,
+        strokeColor: Int,
+        fillColor: Int
+    ) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val selectedId = state.selectedLayerId
+        _uiState.update { it.copy(showComicSheet = false) }
+
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.Default) {
+                ComicAndVectorEngine.renderSpeechBubbleLayer(
+                    width = doc.width,
+                    height = doc.height,
+                    style = style,
+                    tailDir = tailDir,
+                    strokeWidthPx = strokeWidthPx,
+                    strokeColor = strokeColor,
+                    fillColor = fillColor
+                )
+            }
+            val newLayer = LayerNode(
+                name = "Balon Kata",
+                kind = LayerKind.RASTER,
+                bitmap = bmp,
+                blendMode = BlendMode.NORMAL,
+                opacity = 1f
+            )
+            mutateDocument(recordUndo = true, immediate = true) { d ->
+                val idx = d.layers.indexOfFirst { it.id == selectedId }
+                val next = d.layers.toMutableList()
+                if (idx >= 0) next.add(idx + 1, newLayer) else next.add(newLayer)
+                d.copy(layers = next)
+            }
+            _uiState.update { it.copy(selectedLayerId = newLayer.id) }
+            showHud("Balon kata (${style.label}) ditambahkan")
+        }
+    }
+
+    fun updateVectorPath(next: VectorPathState) {
+        _uiState.update { it.copy(vectorPath = next) }
+    }
+
+    fun toggleVectorClosed() {
+        _uiState.update { s ->
+            val vp = s.vectorPath
+            if (vp.nodes.size < 3) s
+            else {
+                val nextClosed = !vp.closed
+                s.copy(
+                    vectorPath = vp.copy(
+                        closed = nextClosed,
+                        fillEnabled = if (nextClosed) vp.fillEnabled else false
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleVectorFill() {
+        _uiState.update { s ->
+            val vp = s.vectorPath
+            if (!vp.closed || vp.nodes.size < 3) s
+            else s.copy(vectorPath = vp.copy(fillEnabled = !vp.fillEnabled))
+        }
+    }
+
+    fun undoVectorNode() {
+        _uiState.update { s ->
+            val vp = s.vectorPath
+            if (vp.nodes.isEmpty()) s
+            else {
+                val remaining = vp.nodes.dropLast(1)
+                val nextClosed = if (remaining.size < 3) false else vp.closed
+                s.copy(
+                    vectorPath = vp.copy(
+                        nodes = remaining,
+                        selectedNodeIndex = remaining.lastIndex,
+                        closed = nextClosed,
+                        fillEnabled = if (nextClosed) vp.fillEnabled else false
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearVectorPath() {
+        _uiState.update { it.copy(vectorPath = VectorPathState()) }
+        showHud("Jalur kurva dibersihkan")
+    }
+
+    fun applyVectorPath() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val vp = state.vectorPath
+        if (vp.nodes.size < 2) {
+            showHud("Tambahkan minimal 2 titik kurva")
+            return
+        }
+        val idx = resolveRetouchLayerIndex(doc, state.selectedLayerId)
+        if (idx == null) {
+            showHud("Pilih layer raster untuk menerapkan kurva")
+            return
+        }
+        val target = doc.layers[idx]
+        val srcBmp = target.bitmap?.takeIf { !it.isRecycled } ?: return
+        val strokeWidthPx = (state.activeBrushSizePx * (doc.width / 320f)).coerceAtLeast(1.5f)
+        val strokeColor = state.activeBrushColor
+        val opacity = state.activeBrushOpacity
+
+        pushHistory(doc, "Kurva Vektor")
+        viewModelScope.launch {
+            val rendered = withContext(Dispatchers.Default) {
+                ComicAndVectorEngine.renderVectorPathOntoBitmap(
+                    source = srcBmp,
+                    nodes = vp.nodes,
+                    closed = vp.closed,
+                    strokeWidthPx = strokeWidthPx,
+                    strokeColor = strokeColor,
+                    fillEnabled = vp.fillEnabled,
+                    opacity = opacity,
+                    alphaLock = target.alphaLock
+                )
+            }
+            val nextLayers = doc.layers.toMutableList()
+            nextLayers[idx] = target.copy(bitmap = rendered)
+            val nextDoc = doc.copy(layers = nextLayers)
+            syncDocInState(nextDoc, markDirty = true) { s ->
+                s.copy(vectorPath = VectorPathState())
+            }
+            scheduleRender(nextDoc, immediate = true)
+            showHud("Kurva vektor diterapkan · ${target.name}")
+        }
+    }
+
+    // ── Phase 6: Brush Stabilizer persistence & updates ─────────────────────
+
+    fun updateBrushStabilizer(transform: (BrushStabilizerConfig) -> BrushStabilizerConfig) {
+        val next = transform(_uiState.value.brushStabilizer).let {
+            it.copy(
+                strength = it.strength.coerceIn(0f, 1f),
+                lazyStringNorm = it.lazyStringNorm.coerceIn(0f, 1f),
+                forceFadeLength = it.forceFadeLength.coerceIn(0.05f, 1f)
+            )
+        }
+        _uiState.update { it.copy(brushStabilizer = next) }
+        getApplication<Application>().getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(PREF_STAB_STRENGTH, next.strength)
+            .putFloat(PREF_STAB_LAZY, next.lazyStringNorm)
+            .putBoolean(PREF_STAB_FADE_ENABLED, next.forceFadeEnabled)
+            .putFloat(PREF_STAB_FADE_LEN, next.forceFadeLength)
+            .apply()
+    }
+
+    // ── Phase 7: Navigator Mini-Map, Reference Window & Timelapse ───────────
+
+    fun toggleNavigatorMiniMap(open: Boolean? = null) {
+        _uiState.update { it.copy(showNavigatorMiniMap = open ?: !it.showNavigatorMiniMap) }
+    }
+
+    fun toggleReferenceWindow(open: Boolean? = null) {
+        _uiState.update { it.copy(showReferenceWindow = open ?: !it.showReferenceWindow) }
+    }
+
+    fun loadReferencePhotoUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    } ?: return@runCatching null
+                    val maxDim = 720
+                    val longest = maxOf(raw.width, raw.height).coerceAtLeast(1)
+                    if (longest <= maxDim) raw
+                    else {
+                        val ratio = maxDim.toFloat() / longest
+                        val w = (raw.width * ratio).toInt().coerceAtLeast(1)
+                        val h = (raw.height * ratio).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(raw, w, h, true).also {
+                            if (it !== raw) raw.recycle()
+                        }
+                    }
+                }.getOrNull()
+            }
+            if (decoded != null) {
+                _uiState.update { it.copy(referenceBitmap = decoded, showReferenceWindow = true) }
+                showHud("Referensi dimuat")
+            } else {
+                showHud("Gagal memuat foto referensi")
+            }
+        }
+    }
+
+    fun snapshotCanvasToReference() {
+        val src = _uiState.value.renderedPreview?.takeIf { !it.isRecycled }
+        if (src == null) {
+            showHud("Kanvas belum siap disalin ke referensi")
+            return
+        }
+        val copy = src.copy(Bitmap.Config.ARGB_8888, false)
+        _uiState.update { it.copy(referenceBitmap = copy, showReferenceWindow = true) }
+        showHud("Kanvas disalin ke jendela referensi")
+    }
+
+    private fun captureTimelapseFrameIfDue(docId: String, preview: Bitmap) {
+        if (preview.isRecycled || preview.width <= 0 || preview.height <= 0) return
+        val now = System.currentTimeMillis()
+        val lastMs = lastTimelapseCaptureMs[docId] ?: 0L
+        val frames = timelapseByDoc.getOrPut(docId) { mutableListOf() }
+        if (frames.isNotEmpty() && (now - lastMs) < 650L) return
+        lastTimelapseCaptureMs[docId] = now
+        val maxDim = 320
+        val longest = maxOf(preview.width, preview.height).coerceAtLeast(1)
+        val scale = (maxDim.toFloat() / longest).coerceAtMost(1f)
+        val w = (preview.width * scale).toInt().coerceAtLeast(1)
+        val h = (preview.height * scale).toInt().coerceAtLeast(1)
+        val thumb = runCatching {
+            Bitmap.createScaledBitmap(preview, w, h, true)
+        }.getOrNull() ?: return
+        frames.add(thumb)
+        while (frames.size > 36) {
+            frames.removeAt(0)
+        }
+    }
+
+    fun openTimelapseSheet() {
+        val state = _uiState.value
+        val docId = state.activeDocId
+        val frames = if (docId != null) {
+            val list = timelapseByDoc.getOrPut(docId) { mutableListOf() }
+            if (list.isEmpty()) {
+                state.renderedPreview?.takeIf { !it.isRecycled }?.let { bmp ->
+                    val maxDim = 320
+                    val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
+                    val scale = (maxDim.toFloat() / longest).coerceAtMost(1f)
+                    val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+                    val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+                    runCatching { Bitmap.createScaledBitmap(bmp, w, h, true) }.getOrNull()?.let { list.add(it) }
+                }
+            }
+            list.filter { !it.isRecycled }
+        } else emptyList()
+        _uiState.update { it.copy(showTimelapseSheet = true, timelapseFrames = frames) }
+    }
+
+    fun dismissTimelapseSheet() {
+        _uiState.update { it.copy(showTimelapseSheet = false) }
+    }
+
+    fun clearTimelapseFrames() {
+        val docId = _uiState.value.activeDocId ?: return
+        timelapseByDoc.remove(docId)
+        lastTimelapseCaptureMs.remove(docId)
+        _uiState.update { it.copy(timelapseFrames = emptyList()) }
+        showHud("Frame timelapse dibersihkan")
+    }
+
+    fun exportTimelapseGifToUri(context: Context, uri: Uri, delayCs: Int) {
+        viewModelScope.launch {
+            val docId = _uiState.value.activeDocId
+            val frames = (docId?.let { timelapseByDoc[it] } ?: emptyList())
+                .filter { !it.isRecycled }
+            if (frames.isEmpty()) {
+                showHud("Belum ada frame timelapse untuk diekspor")
+                return@launch
+            }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        GifEncoder.writeAnimatedGif(frames, delayCs = delayCs.coerceIn(4, 100), out = out, maxDim = 480, loop = true)
+                    } ?: false
+                }.getOrDefault(false)
+            }
+            showHud(if (ok) "Timelapse GIF tersimpan (${frames.size} frame)" else "Gagal mengekspor GIF timelapse")
+        }
+    }
+
     private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -4504,5 +5526,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREF_RULER_COLOR = "ruler_color"
         private const val PREF_SYMMETRY_COLOR = "symmetry_color"
         private const val PREF_RULER_SPACING_PX = "ruler_spacing_px"
+        private const val PREF_HIDDEN_TOOLS = "hidden_tools"
+        private const val PREF_HIDDEN_ACTIONS = "hidden_quick_actions"
+        private const val PREF_TOP_BAR_ORDER = "toolbar_top_order"
+        private const val PREF_BOTTOM_BAR_ORDER = "toolbar_bottom_order"
+        private const val PREF_LEFT_BAR_ORDER = "toolbar_left_order"
+        private const val PREF_RIGHT_BAR_ORDER = "toolbar_right_order"
+        private const val PREF_STAB_STRENGTH = "brush_stab_strength"
+        private const val PREF_STAB_LAZY = "brush_stab_lazy"
+        private const val PREF_STAB_FADE_ENABLED = "brush_stab_fade_enabled"
+        private const val PREF_STAB_FADE_LEN = "brush_stab_fade_len"
     }
 }

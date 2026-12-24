@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,8 +101,10 @@ import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
 import com.example.engine.model.TextTransformHandle
 import com.example.engine.model.TextTransformMatrix
+import com.example.engine.model.TextWarpStyle
 import com.example.engine.retouch.SelectionEngine
 import com.example.engine.shader.TextRenderer
+import com.example.engine.shader.TextWarpEngine
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -649,9 +652,17 @@ fun TextEditorPanel(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1f° · %d%%×%d%%", state.rotationDeg, (state.scaleX * 100).roundToInt(), (state.scaleY * 100).roundToInt()),
+                    text = buildString {
+                        append(String.format(java.util.Locale.US, "%.1f° · %d%%×%d%%", state.rotationDeg, (state.scaleX * 100).roundToInt(), (state.scaleY * 100).roundToInt()))
+                        if (state.warpStyle != TextWarpStyle.NONE) {
+                            append(" · ")
+                            append(state.warpStyle.label)
+                        }
+                    },
                     style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                    color = InkMuted
+                    color = if (state.warpStyle != TextWarpStyle.NONE) AccentCoral else InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(
@@ -887,6 +898,121 @@ fun TextEditorPanel(
                     }
                 }
 
+                TextPanelTab.WARP -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Gaya Warp · ${state.warpStyle.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = InkPrimary
+                            )
+                            if (state.warpStyle != TextWarpStyle.NONE) {
+                                TextToggleChip(
+                                    label = "Reset",
+                                    selected = false,
+                                    onClick = {
+                                        onUpdate {
+                                            it.copy(
+                                                warpStyle = TextWarpStyle.NONE,
+                                                warpBend = 0.45f,
+                                                warpHorizontalDistort = 0f,
+                                                warpVerticalDistort = 0f
+                                            )
+                                        }
+                                    },
+                                    tag = "text_warp_reset"
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextWarpStyle.entries.forEach { ws ->
+                                val selected = state.warpStyle == ws
+                                Column(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .width(68.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) AccentCoral.copy(alpha = 0.16f) else StudioCard)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) AccentCoral else StudioDivider,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onUpdate { cur ->
+                                                cur.copy(
+                                                    warpStyle = ws,
+                                                    warpBend = if (ws != TextWarpStyle.NONE && abs(cur.warpBend) < 0.05f) 0.45f else cur.warpBend
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                        .testTag("text_warp_${ws.name.lowercase()}"),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    WarpMiniPreviewIcon(
+                                        style = ws,
+                                        tint = if (selected) AccentCoral else AccentIvory
+                                    )
+                                    Text(
+                                        text = ws.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = if (selected) InkPrimary else InkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.warpStyle != TextWarpStyle.NONE) {
+                            TextSliderRow(
+                                label = "Lengkungan",
+                                value = state.warpBend,
+                                range = -1f..1f,
+                                readout = "${if (state.warpBend > 0.005f) "+" else ""}${(state.warpBend * 100).roundToInt()}%"
+                            ) { v ->
+                                onUpdate { it.copy(warpBend = v) }
+                            }
+                            TextSliderRow(
+                                label = "Distorsi H",
+                                value = state.warpHorizontalDistort,
+                                range = -1f..1f,
+                                readout = "${if (state.warpHorizontalDistort > 0.005f) "+" else ""}${(state.warpHorizontalDistort * 100).roundToInt()}%"
+                            ) { v ->
+                                onUpdate { it.copy(warpHorizontalDistort = v) }
+                            }
+                            TextSliderRow(
+                                label = "Distorsi V",
+                                value = state.warpVerticalDistort,
+                                range = -1f..1f,
+                                readout = "${if (state.warpVerticalDistort > 0.005f) "+" else ""}${(state.warpVerticalDistort * 100).roundToInt()}%"
+                            ) { v ->
+                                onUpdate { it.copy(warpVerticalDistort = v) }
+                            }
+                        } else {
+                            Text(
+                                text = "Pilih gaya lengkungan untuk membentuk teks seperti Busur, Gelombang, atau Mata Ikan.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted
+                            )
+                        }
+                    }
+                }
+
                 TextPanelTab.BACKGROUND -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -1012,6 +1138,9 @@ fun TextEditorPanel(
                         strokeWidthPx = if (cur.strokeWidthPx <= 0.2f) 4f else cur.strokeWidthPx
                     )
                 }
+            }
+            TextTabItem(Icons.Rounded.Waves, "Warp", state.activeTab == TextPanelTab.WARP || state.warpStyle != TextWarpStyle.NONE) {
+                onUpdate { it.copy(activeTab = TextPanelTab.WARP) }
             }
             TextTabItem(Icons.Rounded.ViewAgenda, "Latar Belakang", state.activeTab == TextPanelTab.BACKGROUND) {
                 onUpdate { it.copy(activeTab = TextPanelTab.BACKGROUND) }
@@ -1220,6 +1349,51 @@ private fun SwatchStrip(
                         )
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun WarpMiniPreviewIcon(
+    style: TextWarpStyle,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .width(42.dp)
+            .height(22.dp)
+    ) {
+        val boxW = size.width * 0.68f
+        val boxH = size.height * 0.42f
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.54f
+        val bend = if (style == TextWarpStyle.NONE) 0f else 0.58f
+        val steps = 10
+
+        listOf(-1f, 0f, 1f).forEach { v ->
+            val path = androidx.compose.ui.graphics.Path()
+            for (i in 0..steps) {
+                val u = (i.toFloat() / steps) * 2f - 1f
+                val (wx, wy) = TextWarpEngine.warpPoint(
+                    u = u,
+                    v = v,
+                    widthPx = boxW,
+                    heightPx = boxH,
+                    style = style,
+                    bendRaw = bend,
+                    hDistRaw = 0f,
+                    vDistRaw = 0f
+                )
+                val px = cx + wx
+                val py = cy + wy
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            drawPath(
+                path = path,
+                color = if (v == 0f) tint else tint.copy(alpha = 0.55f),
+                style = Stroke(width = if (v == 0f) 1.8.dp.toPx() else 1.1.dp.toPx(), cap = StrokeCap.Round)
+            )
         }
     }
 }

@@ -85,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.brush.BrushEngine
+import com.example.engine.brush.BrushStabilizerConfig
 import com.example.engine.model.BrushTipPreset
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
@@ -153,6 +154,8 @@ fun BrushPickerPanel(
     brushScatter: Float,
     brushColor: Int,
     searchQuery: String,
+    brushStabilizer: BrushStabilizerConfig = BrushStabilizerConfig(),
+    onUpdateStabilizer: ((BrushStabilizerConfig) -> BrushStabilizerConfig) -> Unit = {},
     onSearchChange: (String) -> Unit,
     onSelectBrush: (String) -> Unit,
     onSizeChange: (Float) -> Unit,
@@ -173,6 +176,7 @@ fun BrushPickerPanel(
     var selectedTab by remember { mutableStateOf("Dasar") }
     var selectedCategory by remember { mutableStateOf("Semua") }
     var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
+    var stabilizerExpanded by remember { mutableStateOf(false) }
     var detailBrushId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<BrushTipPreset?>(null) }
@@ -551,13 +555,83 @@ fun BrushPickerPanel(
             }
             HorizontalDivider(color = StudioDivider)
 
-            // 5. Fixed Bottom Sliders: Ketebalan & Opasitas (matching ibisPaint!)
+            // 5. Fixed Bottom Sliders: Stabilizer (collapsible) + Ketebalan & Opasitas
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val stabSummary = if (brushStabilizer.isSmoothingActive) {
+                        "Stabilizer ${(brushStabilizer.strength * 100).roundToInt()}% ▾"
+                    } else {
+                        "Stabilizer & Fade ▾"
+                    }
+                    StudioPillButton(
+                        text = stabSummary,
+                        selected = stabilizerExpanded || brushStabilizer.isSmoothingActive,
+                        onClick = { stabilizerExpanded = !stabilizerExpanded },
+                        tag = "brush_stabilizer_toggle"
+                    )
+                    StudioPillButton(
+                        text = if (brushStabilizer.forceFadeEnabled) "Fade ON" else "Fade OFF",
+                        selected = brushStabilizer.forceFadeEnabled,
+                        onClick = {
+                            onUpdateStabilizer { it.copy(forceFadeEnabled = !it.forceFadeEnabled) }
+                        },
+                        tag = "brush_force_fade_toggle"
+                    )
+                }
+                AnimatedVisibility(
+                    visible = stabilizerExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(StudioCard)
+                            .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        BrushStepperSlider(
+                            label = "Stabil",
+                            value = brushStabilizer.strength,
+                            range = 0f..0.95f,
+                            step = 0.05f,
+                            readout = "${(brushStabilizer.strength * 100).roundToInt()}%",
+                            testTag = "brush_stabilizer_slider",
+                            onValueChange = { v -> onUpdateStabilizer { it.copy(strength = v) } }
+                        )
+                        BrushStepperSlider(
+                            label = "Tali",
+                            value = brushStabilizer.lazyStringNorm,
+                            range = 0f..1f,
+                            step = 0.05f,
+                            readout = "${(brushStabilizer.lazyStringNorm * 100).roundToInt()}%",
+                            testTag = "brush_lazy_string_slider",
+                            onValueChange = { v -> onUpdateStabilizer { it.copy(lazyStringNorm = v) } }
+                        )
+                        if (brushStabilizer.forceFadeEnabled) {
+                            BrushStepperSlider(
+                                label = "Fade",
+                                value = brushStabilizer.forceFadeLength,
+                                range = 0.05f..1f,
+                                step = 0.05f,
+                                readout = "${(brushStabilizer.forceFadeLength * 100).roundToInt()}%",
+                                testTag = "brush_fade_length_slider",
+                                onValueChange = { v -> onUpdateStabilizer { it.copy(forceFadeLength = v) } }
+                            )
+                        }
+                    }
+                }
                 BrushStepperSlider(
                     label = "Ketebalan",
                     value = activeBrushSizePx,

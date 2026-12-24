@@ -210,10 +210,94 @@ object TextRenderer {
         canvas.scale(state.scaleX, state.scaleY)
 
         if (needsLayerAlpha) {
-            val layerRect = RectF(rect.left - 80f, rect.top - 80f, rect.right + 80f, rect.bottom + 80f)
+            val layerRect = RectF(rect.left - 160f, rect.top - 160f, rect.right + 160f, rect.bottom + 160f)
             canvas.saveLayerAlpha(layerRect, (state.opacity.coerceIn(0f, 1f) * 255f).roundToInt())
         }
 
+        val warpActive = TextWarpEngine.isActive(
+            style = state.warpStyle,
+            bend = state.warpBend,
+            horizontalDistort = state.warpHorizontalDistort,
+            verticalDistort = state.warpVerticalDistort
+        )
+
+        if (warpActive) {
+            val padPx = TextWarpEngine.safeLocalPadPx(
+                strokeWidthPx = state.strokeWidthPx * scale,
+                shadowEnabled = state.shadowEnabled,
+                shadowBlurPx = state.shadowBlurPx * scale,
+                shadowOffX = state.shadowOffsetX * scale,
+                shadowOffY = state.shadowOffsetY * scale
+            )
+            val totalW = (measured.widthPx + padPx * 2f).coerceAtLeast(8f)
+            val totalH = (measured.heightPx + padPx * 2f).coerceAtLeast(8f)
+            val maxDim = max(totalW, totalH)
+            val texScale = if (maxDim > 1024f) 1024f / maxDim else if (maxDim < 320f) (320f / maxDim).coerceAtMost(2f) else 1f
+            val bmpW = (totalW * texScale).roundToInt().coerceIn(8, 1024)
+            val bmpH = (totalH * texScale).roundToInt().coerceIn(8, 1024)
+            val warpBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val offCanvas = Canvas(warpBmp)
+            offCanvas.scale(texScale, texScale)
+            offCanvas.translate(totalW * 0.5f, totalH * 0.5f)
+            drawUnwarpedContent(
+                canvas = offCanvas,
+                state = state,
+                measured = measured,
+                rect = rect,
+                scale = scale,
+                fontSize = fontSize,
+                includeBackground = includeBackground,
+                includeGlyphs = includeGlyphs
+            )
+            val verts = TextWarpEngine.buildMeshVertices(
+                widthPx = totalW,
+                heightPx = totalH,
+                style = state.warpStyle,
+                bend = state.warpBend,
+                horizontalDistort = state.warpHorizontalDistort,
+                verticalDistort = state.warpVerticalDistort
+            )
+            val meshPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmapMesh(
+                warpBmp,
+                TextWarpEngine.DEFAULT_MESH_W,
+                TextWarpEngine.DEFAULT_MESH_H,
+                verts,
+                0,
+                null,
+                0,
+                meshPaint
+            )
+        } else {
+            drawUnwarpedContent(
+                canvas = canvas,
+                state = state,
+                measured = measured,
+                rect = rect,
+                scale = scale,
+                fontSize = fontSize,
+                includeBackground = includeBackground,
+                includeGlyphs = includeGlyphs
+            )
+        }
+
+        if (needsLayerAlpha) {
+            canvas.restore()
+        }
+        canvas.restore()
+        return measured
+    }
+
+    private fun drawUnwarpedContent(
+        canvas: Canvas,
+        state: TextBoxState,
+        measured: MeasuredBox,
+        rect: RectF,
+        scale: Float,
+        fontSize: Float,
+        includeBackground: Boolean,
+        includeGlyphs: Boolean
+    ) {
         if (includeBackground && state.bgEnabled) {
             val corner = (state.bgCornerRadiusPx * scale).coerceAtLeast(0f)
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -339,12 +423,6 @@ object TextRenderer {
             }
         }
         } // end includeGlyphs
-
-        if (needsLayerAlpha) {
-            canvas.restore()
-        }
-        canvas.restore()
-        return measured
     }
 
     fun renderLayerBitmap(

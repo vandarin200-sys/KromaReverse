@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.example.engine.model.LayerKind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -298,6 +299,7 @@ fun TransformLayerDialog(
     layer: LayerNode,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
+    onOpenPerspectiveTransform: (() -> Unit)? = null,
     onApply: (offsetX: Int, offsetY: Int, scaleX: Float, scaleY: Float, rotationDeg: Float) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -370,6 +372,18 @@ fun TransformLayerDialog(
                 StudioPillButton("Reset", false, {
                     posX = "0"; posY = "0"; scaleX = 1f; scaleY = 1f; rotation = 0f
                 }, "tr_reset", modifier = Modifier.weight(1f))
+            }
+            if (onOpenPerspectiveTransform != null && layer.kind == LayerKind.RASTER) {
+                StudioPillButton(
+                    text = "Transform 4-Sudut (Perspektif / Miring)",
+                    selected = false,
+                    onClick = {
+                        onDismiss()
+                        onOpenPerspectiveTransform()
+                    },
+                    tag = "tr_open_quad_transform",
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 StudioPillButton("Batal", false, onDismiss, "tr_cancel", modifier = Modifier.weight(1f))

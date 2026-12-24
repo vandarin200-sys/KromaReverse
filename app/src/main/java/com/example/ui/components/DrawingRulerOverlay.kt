@@ -61,7 +61,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private enum class RulerDragMode { NONE, MOVE, ROTATE, RADIUS, MOVE_SYM }
+private enum class RulerDragMode { NONE, MOVE, ROTATE, RADIUS, MOVE_SYM, MOVE_VP1, MOVE_VP2, MOVE_VP3 }
 
 private fun docNormToOverlay(
     nx: Float,
@@ -204,6 +204,56 @@ fun DrawingRulerOverlay(
                         )
                     }
                 }
+
+                DrawingRulerType.PERSP_1,
+                DrawingRulerType.PERSP_2,
+                DrawingRulerType.PERSP_3 -> {
+                    val vp1 = docNormToOverlay(ruler.vp1NormX, ruler.vp1NormY, vt)
+                    val vp2 = docNormToOverlay(ruler.vp2NormX, ruler.vp2NormY, vt)
+                    val vp3 = docNormToOverlay(ruler.vp3NormX, ruler.vp3NormY, vt)
+
+                    // Optional horizon line
+                    if (ruler.showHorizonLine) {
+                        val hDir = if (ruler.type == DrawingRulerType.PERSP_1) {
+                            val a = Math.toRadians(vt.rotationDeg.toDouble())
+                            Offset(cos(a).toFloat(), sin(a).toFloat())
+                        } else {
+                            val dx = vp2.x - vp1.x
+                            val dy = vp2.y - vp1.y
+                            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1e-3f)
+                            Offset(dx / len, dy / len)
+                        }
+                        drawLine(
+                            color = rulerColor.copy(alpha = 0.92f),
+                            start = Offset(vp1.x - hDir.x * diag, vp1.y - hDir.y * diag),
+                            end = Offset(vp1.x + hDir.x * diag, vp1.y + hDir.y * diag),
+                            strokeWidth = 2.dp.toPx()
+                        )
+                    }
+
+                    // Converging rays for each active vanishing point
+                    fun drawVpRays(center: Offset, rayColor: Color, count: Int = 14) {
+                        for (i in 0 until count) {
+                            val a = Math.toRadians((i * (360f / count)).toDouble())
+                            val ex = center.x + cos(a).toFloat() * diag
+                            val ey = center.y + sin(a).toFloat() * diag
+                            drawLine(
+                                color = rayColor.copy(alpha = 0.42f),
+                                start = center,
+                                end = Offset(ex, ey),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                    }
+
+                    drawVpRays(vp1, rulerColor)
+                    if (ruler.type == DrawingRulerType.PERSP_2 || ruler.type == DrawingRulerType.PERSP_3) {
+                        drawVpRays(vp2, Color(0xFFFFB74D))
+                    }
+                    if (ruler.type == DrawingRulerType.PERSP_3) {
+                        drawVpRays(vp3, Color(0xFF4DD0E1))
+                    }
+                }
             }
 
             // 2. Symmetry Ruler Axis Lines (Blue by default)
@@ -252,8 +302,8 @@ fun DrawingRulerOverlay(
             }
         }
 
-        // 3. Interactive Handles for Drawing Ruler
-        if (ruler.type != DrawingRulerType.OFF) {
+        // 3. Interactive Handles for Drawing Ruler (skip center handle in perspective mode)
+        if (ruler.type != DrawingRulerType.OFF && !ruler.isPerspective) {
             // Center Move Handle (⊕)
             RulerCircleHandle(
                 center = rulerCenterScreen,
@@ -411,6 +461,74 @@ fun DrawingRulerOverlay(
                                     val minDim = minOf(v.docWidthPx, v.docHeightPx).coerceAtLeast(1f)
                                     latestOnUpdate { r ->
                                         r.copy(circleRadiusNorm = (distPx / minDim).coerceIn(0.05f, 0.85f))
+                                    }
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        }
+
+        // 3b. Draggable Vanishing Point Handles (VP1, VP2, VP3) for Perspective Rulers
+        if (ruler.isPerspective) {
+            val vpSpecs = buildList {
+                add(Triple(RulerDragMode.MOVE_VP1, "vp_handle_1", rulerColor))
+                if (ruler.type == DrawingRulerType.PERSP_2 || ruler.type == DrawingRulerType.PERSP_3) {
+                    add(Triple(RulerDragMode.MOVE_VP2, "vp_handle_2", Color(0xFFFFB74D)))
+                }
+                if (ruler.type == DrawingRulerType.PERSP_3) {
+                    add(Triple(RulerDragMode.MOVE_VP3, "vp_handle_3", Color(0xFF4DD0E1)))
+                }
+            }
+            vpSpecs.forEach { (mode, tag, color) ->
+                val vpScreen = when (mode) {
+                    RulerDragMode.MOVE_VP1 -> docNormToOverlay(ruler.vp1NormX, ruler.vp1NormY, vt)
+                    RulerDragMode.MOVE_VP2 -> docNormToOverlay(ruler.vp2NormX, ruler.vp2NormY, vt)
+                    else -> docNormToOverlay(ruler.vp3NormX, ruler.vp3NormY, vt)
+                }
+                RulerCircleHandle(
+                    center = vpScreen,
+                    hitSize = handleHitDp,
+                    halfHitPx = halfHandlePx,
+                    accentColor = color,
+                    showPlus = true,
+                    active = dragMode == mode,
+                    testTag = tag,
+                    pointerModifier = { coordsRef ->
+                        Modifier.pointerInput(tag) {
+                            var startNorm = Offset.Zero
+                            var startPointerRoot = Offset.Zero
+                            detectDragGestures(
+                                onDragStart = { startLocal ->
+                                    val c = coordsRef() ?: return@detectDragGestures
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dragMode = mode
+                                    val r = latestRuler
+                                    startNorm = when (mode) {
+                                        RulerDragMode.MOVE_VP1 -> Offset(r.vp1NormX, r.vp1NormY)
+                                        RulerDragMode.MOVE_VP2 -> Offset(r.vp2NormX, r.vp2NormY)
+                                        else -> Offset(r.vp3NormX, r.vp3NormY)
+                                    }
+                                    startPointerRoot = c.localToRoot(startLocal)
+                                },
+                                onDragEnd = { dragMode = RulerDragMode.NONE },
+                                onDragCancel = { dragMode = RulerDragMode.NONE },
+                                onDrag = { change, _ ->
+                                    val c = coordsRef() ?: return@detectDragGestures
+                                    change.consume()
+                                    val curRoot = c.localToRoot(change.position)
+                                    val deltaRoot = curRoot - startPointerRoot
+                                    val v = latestVt
+                                    val (ldx, ldy) = SelectionEngine.rotatePoint(deltaRoot.x, deltaRoot.y, 0f, 0f, -v.rotationDeg)
+                                    val nx = (startNorm.x + ldx / v.docWidthPx.coerceAtLeast(1f)).coerceIn(-0.45f, 1.45f)
+                                    val ny = (startNorm.y + ldy / v.docHeightPx.coerceAtLeast(1f)).coerceIn(-0.45f, 1.45f)
+                                    latestOnUpdate { r ->
+                                        when (mode) {
+                                            RulerDragMode.MOVE_VP1 -> r.copy(vp1NormX = nx, vp1NormY = ny)
+                                            RulerDragMode.MOVE_VP2 -> r.copy(vp2NormX = nx, vp2NormY = ny)
+                                            else -> r.copy(vp3NormX = nx, vp3NormY = ny)
+                                        }
                                     }
                                 }
                             )

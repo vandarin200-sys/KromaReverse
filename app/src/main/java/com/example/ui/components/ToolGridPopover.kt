@@ -29,18 +29,24 @@ import androidx.compose.material.icons.rounded.ControlCamera
 import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.CropRotate
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.FormatPaint
 import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.InvertColors
 import androidx.compose.material.icons.rounded.Polyline
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.CanvasTool
+import com.example.engine.model.StudioQuickAction
+import com.example.engine.model.ToolVisibilityConfig
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
@@ -94,7 +102,13 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
             primaryTool = CanvasTool.REMOVE,
             label = "Retouch",
             icon = Icons.Rounded.AutoFixNormal,
-            groupTools = setOf(CanvasTool.REMOVE, CanvasTool.CLONE)
+            groupTools = setOf(
+                CanvasTool.REMOVE,
+                CanvasTool.CLONE,
+                CanvasTool.DODGE,
+                CanvasTool.BURN,
+                CanvasTool.SPONGE
+            )
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.RECT_SELECT,
@@ -113,7 +127,7 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
             primaryTool = CanvasTool.SHAPE,
             label = "Bentuk",
             icon = Icons.Rounded.Category,
-            groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL)
+            groupTools = setOf(CanvasTool.SHAPE, CanvasTool.FILL, CanvasTool.LASSO_FILL, CanvasTool.VECTOR)
         ),
         PopoverToolEntry(
             primaryTool = CanvasTool.TEXT,
@@ -146,24 +160,29 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
     )
 )
 
-/** Helper predicates shared between ToolGridPopover and BottomToolBar. */
-fun isPaintGroupTool(tool: CanvasTool): Boolean =
-    tool == CanvasTool.BRUSH || tool == CanvasTool.ERASER || tool == CanvasTool.SMUDGE
+/** Shared tool group sets so UI visibility checks stay consistent across all surfaces. */
+val PaintGroupTools: List<CanvasTool> = listOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
+val RetouchGroupTools: List<CanvasTool> = listOf(
+    CanvasTool.REMOVE, CanvasTool.CLONE, CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE
+)
+val SelectionGroupTools: List<CanvasTool> = listOf(
+    CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.LASSO, CanvasTool.MAGIC_SELECT
+)
+val ShapeOrFillGroupTools: List<CanvasTool> = listOf(
+    CanvasTool.SHAPE, CanvasTool.FILL, CanvasTool.LASSO_FILL, CanvasTool.VECTOR
+)
+val TransformGroupTools: List<CanvasTool> = listOf(CanvasTool.PAN, CanvasTool.HAND, CanvasTool.ZOOM)
 
-fun isRetouchGroupTool(tool: CanvasTool): Boolean =
-    tool == CanvasTool.REMOVE || tool == CanvasTool.CLONE
+/** Helper predicates shared between ToolGridPopover, StudioMicroHeader and BottomToolBar. */
+fun isPaintGroupTool(tool: CanvasTool): Boolean = tool in PaintGroupTools
 
-fun isSelectionGroupTool(tool: CanvasTool): Boolean =
-    tool == CanvasTool.RECT_SELECT ||
-        tool == CanvasTool.ELLIPSE_SELECT ||
-        tool == CanvasTool.LASSO ||
-        tool == CanvasTool.MAGIC_SELECT
+fun isRetouchGroupTool(tool: CanvasTool): Boolean = tool in RetouchGroupTools
 
-fun isShapeOrFillGroupTool(tool: CanvasTool): Boolean =
-    tool == CanvasTool.SHAPE || tool == CanvasTool.FILL
+fun isSelectionGroupTool(tool: CanvasTool): Boolean = tool in SelectionGroupTools
 
-fun isTransformGroupTool(tool: CanvasTool): Boolean =
-    tool == CanvasTool.PAN || tool == CanvasTool.HAND || tool == CanvasTool.ZOOM
+fun isShapeOrFillGroupTool(tool: CanvasTool): Boolean = tool in ShapeOrFillGroupTools
+
+fun isTransformGroupTool(tool: CanvasTool): Boolean = tool in TransformGroupTools
 
 /**
  * Unified modern icon helper shared between ToolGridPopover and BottomToolBar quick-badge.
@@ -181,8 +200,12 @@ fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
     CanvasTool.ERASER -> Icons.Rounded.AutoFixOff
     CanvasTool.REMOVE -> Icons.Rounded.AutoFixNormal
     CanvasTool.CLONE -> Icons.Rounded.ControlPointDuplicate
+    CanvasTool.DODGE -> Icons.Rounded.WbSunny
+    CanvasTool.BURN -> Icons.Rounded.DarkMode
+    CanvasTool.SPONGE -> Icons.Rounded.InvertColors
     CanvasTool.SMUDGE -> Icons.Rounded.WaterDrop
     CanvasTool.FILL -> Icons.Rounded.FormatColorFill
+    CanvasTool.LASSO_FILL -> Icons.Rounded.FormatPaint
     CanvasTool.SHAPE -> Icons.Rounded.Category
     CanvasTool.VECTOR -> Icons.Rounded.Polyline
     CanvasTool.TEXT -> Icons.Rounded.Title
@@ -201,10 +224,34 @@ fun ToolGridPopover(
     activeTool: CanvasTool,
     activeInspector: ActiveInspector,
     onSelectTool: (CanvasTool) -> Unit,
+    toolVisibility: ToolVisibilityConfig = ToolVisibilityConfig.DEFAULT,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val activeEntry = PopoverToolGridRows.flatten().firstOrNull { isEntrySelected(it, activeTool, activeInspector) }
+    val baseEntries = PopoverToolGridRows.flatten()
+    val registeredTools = baseEntries.flatMap { it.groupTools }.toSet() + CanvasTool.LOUPE
+    // Auto-include any future CanvasTool added outside PopoverToolGridRows
+    val dynamicExtraEntries = CanvasTool.entries
+        .filter { it !in registeredTools }
+        .map { extra ->
+            PopoverToolEntry(
+                primaryTool = extra,
+                label = extra.label,
+                icon = iconForCanvasTool(extra),
+                groupTools = setOf(extra)
+            )
+        }
+    val visibleEntries = (baseEntries + dynamicExtraEntries).filter { entry ->
+        val hasVisibleTool = toolVisibility.isAnyVisible(entry.groupTools)
+        val hasVisibleComicAction = entry.primaryTool == CanvasTool.SHAPE && (
+            toolVisibility.isActionVisible(StudioQuickAction.COMIC_PANELS) ||
+                toolVisibility.isActionVisible(StudioQuickAction.SPEECH_BUBBLES)
+            )
+        hasVisibleTool || hasVisibleComicAction
+    }
+    val visibleRows = visibleEntries.chunked(3)
+    val activeEntry = (baseEntries + dynamicExtraEntries).firstOrNull { isEntrySelected(it, activeTool, activeInspector) }
 
     Column(
         modifier = modifier
@@ -221,13 +268,13 @@ fun ToolGridPopover(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Compact header showing current active tool
+            // Compact header showing current active tool + quick customize shortcut
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "Alat Studio",
@@ -235,7 +282,8 @@ fun ToolGridPopover(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     ),
-                    color = InkPrimary
+                    color = InkPrimary,
+                    modifier = Modifier.weight(1f)
                 )
                 if (activeEntry != null) {
                     Row(
@@ -263,26 +311,86 @@ fun ToolGridPopover(
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(StudioCard)
+                        .border(1.dp, StudioDivider, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenSettings()
+                        }
+                        .testTag("popover_customize_tools_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Atur visibilitas alat",
+                        tint = InkSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
 
-            // 3×3 symmetrical visual tile grid
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PopoverToolGridRows.forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        row.forEach { entry ->
-                            StudioToolTile(
-                                entry = entry,
-                                selected = isEntrySelected(entry, activeTool, activeInspector),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val target = if (activeTool in entry.groupTools) activeTool else entry.primaryTool
-                                    onSelectTool(target)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+            if (visibleRows.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StudioCard)
+                        .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 18.dp)
+                        .testTag("popover_empty_state"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Semua alat disembunyikan",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Aktifkan kembali alat melalui Pengaturan.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InkMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    StudioPillButton(
+                        text = "Atur Visibilitas",
+                        selected = true,
+                        onClick = onOpenSettings,
+                        tag = "popover_empty_open_settings"
+                    )
+                }
+            } else {
+                // Dynamic symmetrical 3-column grid (reflows seamlessly when tools are hidden)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    visibleRows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            row.forEach { entry ->
+                                StudioToolTile(
+                                    entry = entry,
+                                    selected = isEntrySelected(entry, activeTool, activeInspector),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val target = when {
+                                            activeTool in entry.groupTools -> activeTool
+                                            else -> toolVisibility.firstVisibleIn(entry.groupTools) ?: entry.primaryTool
+                                        }
+                                        onSelectTool(target)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(3 - row.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -344,7 +452,9 @@ private fun isEntrySelected(
     activeTool: CanvasTool,
     activeInspector: ActiveInspector
 ): Boolean = when (entry.primaryTool) {
-    CanvasTool.FX_FILTER -> activeInspector == ActiveInspector.ADJUST || activeInspector == ActiveInspector.STYLE
+    CanvasTool.FX_FILTER -> activeInspector == ActiveInspector.ADJUST ||
+        activeInspector == ActiveInspector.FILTER ||
+        activeInspector == ActiveInspector.STYLE
     CanvasTool.ACTIONS -> activeInspector == ActiveInspector.ACTION
     else -> activeInspector == ActiveInspector.NONE && activeTool in entry.groupTools
 }

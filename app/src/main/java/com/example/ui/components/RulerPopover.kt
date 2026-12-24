@@ -244,6 +244,85 @@ fun RulerPopover(
                     }
                 }
 
+                // Section 1b: Penggaris Perspektif (1 / 2 / 3 Titik)
+                Text("Perspektif", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StudioPillButton(
+                        text = "1 Titik",
+                        selected = ruler.type == DrawingRulerType.PERSP_1,
+                        onClick = {
+                            onUpdateRuler {
+                                it.copy(type = DrawingRulerType.PERSP_1, vp1NormX = 0.50f, vp1NormY = 0.42f)
+                            }
+                        },
+                        tag = "ruler_type_persp1",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioPillButton(
+                        text = "2 Titik",
+                        selected = ruler.type == DrawingRulerType.PERSP_2,
+                        onClick = {
+                            onUpdateRuler {
+                                it.copy(
+                                    type = DrawingRulerType.PERSP_2,
+                                    vp1NormX = 0.10f, vp1NormY = 0.42f,
+                                    vp2NormX = 0.90f, vp2NormY = 0.42f
+                                )
+                            }
+                        },
+                        tag = "ruler_type_persp2",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioPillButton(
+                        text = "3 Titik",
+                        selected = ruler.type == DrawingRulerType.PERSP_3,
+                        onClick = {
+                            onUpdateRuler {
+                                it.copy(
+                                    type = DrawingRulerType.PERSP_3,
+                                    vp1NormX = 0.10f, vp1NormY = 0.34f,
+                                    vp2NormX = 0.90f, vp2NormY = 0.34f,
+                                    vp3NormX = 0.50f, vp3NormY = 0.94f
+                                )
+                            }
+                        },
+                        tag = "ruler_type_persp3",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (ruler.isPerspective) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioPillButton(
+                            text = if (ruler.showHorizonLine) "Horizon ON" else "Horizon OFF",
+                            selected = ruler.showHorizonLine,
+                            onClick = { onUpdateRuler { it.copy(showHorizonLine = !it.showHorizonLine) } },
+                            tag = "ruler_horizon_toggle",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPillButton(
+                            text = "Reset Titik",
+                            selected = false,
+                            onClick = {
+                                onUpdateRuler {
+                                    when (it.type) {
+                                        DrawingRulerType.PERSP_1 -> it.copy(vp1NormX = 0.50f, vp1NormY = 0.42f)
+                                        DrawingRulerType.PERSP_2 -> it.copy(vp1NormX = 0.10f, vp1NormY = 0.42f, vp2NormX = 0.90f, vp2NormY = 0.42f)
+                                        else -> it.copy(vp1NormX = 0.10f, vp1NormY = 0.34f, vp2NormX = 0.90f, vp2NormY = 0.34f, vp3NormX = 0.50f, vp3NormY = 0.94f)
+                                    }
+                                }
+                            },
+                            tag = "ruler_persp_reset",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 // Section 2: Penggaris Simetri
                 Text("Penggaris Simetri", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary)
                 Row(

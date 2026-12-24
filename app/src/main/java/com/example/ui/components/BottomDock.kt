@@ -64,7 +64,12 @@ import com.example.engine.model.CanvasTool
 import com.example.engine.model.DrawerTab
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.StudioQuickAction
+import com.example.engine.model.ToolVisibilityConfig
 import com.example.engine.model.ZoomAction
+import com.example.engine.retouch.QuadTransformMode
+import com.example.engine.retouch.SpongeMode
+import com.example.engine.retouch.ToneRange
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
@@ -135,6 +140,10 @@ fun BottomToolBar(
     removePointCount: Int,
     cloneSourceLocked: Boolean,
     cloneSettingSource: Boolean = false,
+    toneRange: ToneRange = ToneRange.MIDTONES,
+    spongeMode: SpongeMode = SpongeMode.SATURATE,
+    quadTransformActive: Boolean = false,
+    quadTransformMode: QuadTransformMode = QuadTransformMode.DISTORT,
     maskRevealMode: Boolean,
     selectionTolerance: Int,
     selectionState: CanvasSelection? = null,
@@ -143,10 +152,32 @@ fun BottomToolBar(
     cropResultWidthPx: Int = 0,
     cropResultHeightPx: Int = 0,
     cropModified: Boolean = false,
+    vectorNodeCount: Int = 0,
+    vectorClosed: Boolean = false,
+    vectorFillEnabled: Boolean = false,
+    toolVisibility: ToolVisibilityConfig = ToolVisibilityConfig.DEFAULT,
+    showSizeStripExternal: Boolean? = null,
+    onShowSizeStripChange: ((Boolean) -> Unit)? = null,
+    toolbarState: ToolbarRenderState? = null,
+    toolbarCallbacks: ToolbarCallbacks? = null,
     onSelectTool: (CanvasTool) -> Unit = {},
+    onSelectToneRange: (ToneRange) -> Unit = {},
+    onSelectSpongeMode: (SpongeMode) -> Unit = {},
+    onStartQuadTransform: () -> Unit = {},
+    onSelectQuadTransformMode: (QuadTransformMode) -> Unit = {},
+    onResetQuadTransform: () -> Unit = {},
+    onCancelQuadTransform: () -> Unit = {},
+    onApplyQuadTransform: () -> Unit = {},
     onSelectShapeMode: (ShapeDrawMode) -> Unit = {},
     onToggleShapeFilled: () -> Unit = {},
     onAddSolidColorLayer: () -> Unit = {},
+    onOpenComicPanels: () -> Unit = {},
+    onOpenSpeechBubbles: () -> Unit = {},
+    onToggleVectorClosed: () -> Unit = {},
+    onToggleVectorFill: () -> Unit = {},
+    onUndoVectorNode: () -> Unit = {},
+    onClearVectorPath: () -> Unit = {},
+    onApplyVectorPath: () -> Unit = {},
     onZoomAction: (ZoomAction) -> Unit = {},
     onQuickAddText: () -> Unit = {},
     onResetCrop: () -> Unit = {},
@@ -179,13 +210,21 @@ fun BottomToolBar(
 ) {
     val haptic = LocalHapticFeedback.current
     var backMenuOpen by remember { mutableStateOf(false) }
-    var showSizeStrip by remember { mutableStateOf(false) }
+    var internalSizeStrip by remember { mutableStateOf(false) }
+    val showSizeStrip = showSizeStripExternal ?: internalSizeStrip
+    val setShowSizeStrip: (Boolean) -> Unit = { v ->
+        if (onShowSizeStripChange != null) onShowSizeStripChange(v) else internalSizeStrip = v
+    }
 
     val layersActive = drawerExpanded && activeTab == DrawerTab.LAYERS && activeInspector == ActiveInspector.NONE
     val usesBrushSize = isPaintGroupTool(activeTool) ||
         isRetouchGroupTool(activeTool) ||
+        (activeTool == CanvasTool.VECTOR && !(vectorFillEnabled && vectorClosed)) ||
         (activeTool == CanvasTool.SHAPE && (!shapeFilled || shapeDrawMode == ShapeDrawMode.LINE))
-    val usesOpacityOnly = activeTool == CanvasTool.FILL || (activeTool == CanvasTool.SHAPE && shapeFilled && shapeDrawMode != ShapeDrawMode.LINE)
+    val usesOpacityOnly = activeTool == CanvasTool.FILL ||
+        activeTool == CanvasTool.LASSO_FILL ||
+        (activeTool == CanvasTool.VECTOR && vectorFillEnabled && vectorClosed) ||
+        (activeTool == CanvasTool.SHAPE && shapeFilled && shapeDrawMode != ShapeDrawMode.LINE)
     val sizeRingInteractive = usesBrushSize || usesOpacityOnly
 
     Column(
@@ -274,36 +313,44 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioPillButton(
-                        text = "Kuas",
-                        selected = activeTool == CanvasTool.BRUSH && !brushMaskMode,
-                        onClick = {
-                            if (brushMaskMode) onToggleBrushMaskMode()
-                            onSelectTool(CanvasTool.BRUSH)
-                        },
-                        tag = "submode_brush"
-                    )
-                    StudioPillButton(
-                        text = "Hapus",
-                        selected = activeTool == CanvasTool.ERASER,
-                        onClick = { onSelectTool(CanvasTool.ERASER) },
-                        tag = "submode_eraser"
-                    )
-                    StudioPillButton(
-                        text = "Noda",
-                        selected = activeTool == CanvasTool.SMUDGE,
-                        onClick = { onSelectTool(CanvasTool.SMUDGE) },
-                        tag = "submode_smudge"
-                    )
-                    StudioPillButton(
-                        text = "Mask",
-                        selected = activeTool == CanvasTool.BRUSH && brushMaskMode,
-                        onClick = {
-                            if (activeTool != CanvasTool.BRUSH) onSelectTool(CanvasTool.BRUSH)
-                            if (!brushMaskMode) onToggleBrushMaskMode()
-                        },
-                        tag = "submode_mask"
-                    )
+                    if (toolVisibility.isVisible(CanvasTool.BRUSH)) {
+                        StudioPillButton(
+                            text = "Kuas",
+                            selected = activeTool == CanvasTool.BRUSH && !brushMaskMode,
+                            onClick = {
+                                if (brushMaskMode) onToggleBrushMaskMode()
+                                onSelectTool(CanvasTool.BRUSH)
+                            },
+                            tag = "submode_brush"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.ERASER)) {
+                        StudioPillButton(
+                            text = "Hapus",
+                            selected = activeTool == CanvasTool.ERASER,
+                            onClick = { onSelectTool(CanvasTool.ERASER) },
+                            tag = "submode_eraser"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.SMUDGE)) {
+                        StudioPillButton(
+                            text = "Noda",
+                            selected = activeTool == CanvasTool.SMUDGE,
+                            onClick = { onSelectTool(CanvasTool.SMUDGE) },
+                            tag = "submode_smudge"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.BRUSH) || (activeTool == CanvasTool.BRUSH && brushMaskMode)) {
+                        StudioPillButton(
+                            text = "Mask",
+                            selected = activeTool == CanvasTool.BRUSH && brushMaskMode,
+                            onClick = {
+                                if (activeTool != CanvasTool.BRUSH) onSelectTool(CanvasTool.BRUSH)
+                                if (!brushMaskMode) onToggleBrushMaskMode()
+                            },
+                            tag = "submode_mask"
+                        )
+                    }
                     if (activeTool == CanvasTool.BRUSH && brushMaskMode) {
                         StudioPillButton(
                             text = if (maskRevealMode) "Tampil" else "Tutup",
@@ -318,7 +365,7 @@ fun BottomToolBar(
                         selected = brushPickerOpen,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showSizeStrip = false
+                            setShowSizeStrip(false)
                             onToggleBrushPicker()
                         },
                         tag = "subbar_brush_picker_btn"
@@ -377,44 +424,98 @@ fun BottomToolBar(
                         }
                         Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
                     }
-                    StudioPillButton(
-                        text = "Hapus Objek",
-                        selected = activeTool == CanvasTool.REMOVE,
-                        onClick = { onSelectTool(CanvasTool.REMOVE) },
-                        tag = "submode_remove"
-                    )
-                    StudioPillButton(
-                        text = "Clone",
-                        selected = activeTool == CanvasTool.CLONE,
-                        onClick = { onSelectTool(CanvasTool.CLONE) },
-                        tag = "submode_clone"
-                    )
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    if (activeTool == CanvasTool.REMOVE) {
-                        if (removePointCount > 0) {
-                            StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
-                            StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
-                            StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
-                        } else {
-                            Text(
-                                text = "Oles area yang ingin dihapus",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkMuted
+                    if (toolVisibility.isVisible(CanvasTool.REMOVE)) {
+                        StudioPillButton(
+                            text = "Hapus Objek",
+                            selected = activeTool == CanvasTool.REMOVE,
+                            onClick = { onSelectTool(CanvasTool.REMOVE) },
+                            tag = "submode_remove"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.CLONE)) {
+                        StudioPillButton(
+                            text = "Clone",
+                            selected = activeTool == CanvasTool.CLONE,
+                            onClick = { onSelectTool(CanvasTool.CLONE) },
+                            tag = "submode_clone"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.DODGE)) {
+                        StudioPillButton(
+                            text = "Dodge",
+                            selected = activeTool == CanvasTool.DODGE,
+                            onClick = { onSelectTool(CanvasTool.DODGE) },
+                            tag = "submode_dodge"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.BURN)) {
+                        StudioPillButton(
+                            text = "Burn",
+                            selected = activeTool == CanvasTool.BURN,
+                            onClick = { onSelectTool(CanvasTool.BURN) },
+                            tag = "submode_burn"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.SPONGE)) {
+                        StudioPillButton(
+                            text = "Sponge",
+                            selected = activeTool == CanvasTool.SPONGE,
+                            onClick = { onSelectTool(CanvasTool.SPONGE) },
+                            tag = "submode_sponge"
+                        )
+                    }
+                    if (toolVisibility.isAnyVisible(RetouchGroupTools)) {
+                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    }
+                    when (activeTool) {
+                        CanvasTool.REMOVE -> {
+                            if (removePointCount > 0) {
+                                StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
+                                StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
+                                StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
+                            } else {
+                                Text(
+                                    text = "Oles area yang ingin dihapus",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkMuted
+                                )
+                            }
+                        }
+                        CanvasTool.CLONE -> {
+                            StudioPillButton(
+                                text = if (cloneSettingSource) "Ketuk sumber…" else "Ambil Sumber",
+                                selected = cloneSettingSource,
+                                onClick = onPickCloneSource,
+                                tag = "clone_set_source"
+                            )
+                            StudioPillButton(
+                                text = if (cloneSourceLocked) "Tetap" else "Ikut Gerak",
+                                selected = cloneSourceLocked,
+                                onClick = onToggleCloneLock,
+                                tag = "clone_lock_toggle"
                             )
                         }
-                    } else {
-                        StudioPillButton(
-                            text = if (cloneSettingSource) "Ketuk sumber…" else "Ambil Sumber",
-                            selected = cloneSettingSource,
-                            onClick = onPickCloneSource,
-                            tag = "clone_set_source"
-                        )
-                        StudioPillButton(
-                            text = if (cloneSourceLocked) "Tetap" else "Ikut Gerak",
-                            selected = cloneSourceLocked,
-                            onClick = onToggleCloneLock,
-                            tag = "clone_lock_toggle"
-                        )
+                        CanvasTool.DODGE, CanvasTool.BURN -> {
+                            ToneRange.entries.forEach { range ->
+                                StudioPillButton(
+                                    text = range.label,
+                                    selected = toneRange == range,
+                                    onClick = { onSelectToneRange(range) },
+                                    tag = "tone_range_${range.name.lowercase()}"
+                                )
+                            }
+                        }
+                        CanvasTool.SPONGE -> {
+                            SpongeMode.entries.forEach { mode ->
+                                StudioPillButton(
+                                    text = mode.label,
+                                    selected = spongeMode == mode,
+                                    onClick = { onSelectSpongeMode(mode) },
+                                    tag = "sponge_mode_${mode.name.lowercase()}"
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
@@ -435,11 +536,21 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioPillButton("Kotak", activeTool == CanvasTool.RECT_SELECT, { onSelectTool(CanvasTool.RECT_SELECT) }, "submode_sel_rect")
-                    StudioPillButton("Elips", activeTool == CanvasTool.ELLIPSE_SELECT, { onSelectTool(CanvasTool.ELLIPSE_SELECT) }, "submode_sel_ellipse")
-                    StudioPillButton("Laso", activeTool == CanvasTool.LASSO, { onSelectTool(CanvasTool.LASSO) }, "submode_sel_lasso")
-                    StudioPillButton("Tongkat", activeTool == CanvasTool.MAGIC_SELECT, { onSelectTool(CanvasTool.MAGIC_SELECT) }, "submode_sel_magic")
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    if (toolVisibility.isVisible(CanvasTool.RECT_SELECT)) {
+                        StudioPillButton("Kotak", activeTool == CanvasTool.RECT_SELECT, { onSelectTool(CanvasTool.RECT_SELECT) }, "submode_sel_rect")
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.ELLIPSE_SELECT)) {
+                        StudioPillButton("Elips", activeTool == CanvasTool.ELLIPSE_SELECT, { onSelectTool(CanvasTool.ELLIPSE_SELECT) }, "submode_sel_ellipse")
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.LASSO)) {
+                        StudioPillButton("Laso", activeTool == CanvasTool.LASSO, { onSelectTool(CanvasTool.LASSO) }, "submode_sel_lasso")
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.MAGIC_SELECT)) {
+                        StudioPillButton("Tongkat", activeTool == CanvasTool.MAGIC_SELECT, { onSelectTool(CanvasTool.MAGIC_SELECT) }, "submode_sel_magic")
+                    }
+                    if (toolVisibility.isAnyVisible(SelectionGroupTools)) {
+                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    }
                     if (selectionState != null) {
                         StudioPillButton("Balik", selectionState.inverted, onInvertSelection, "sel_invert_btn")
                         StudioPillButton("Hapus Isi", false, onClearSelectionContent, "sel_clear_btn")
@@ -472,41 +583,112 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioPillButton(
-                        text = "Kotak",
-                        selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.RECT,
-                        onClick = {
-                            onSelectShapeMode(ShapeDrawMode.RECT)
-                            if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                        },
-                        tag = "submode_shape_rect"
-                    )
-                    StudioPillButton(
-                        text = "Elips",
-                        selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.ELLIPSE,
-                        onClick = {
-                            onSelectShapeMode(ShapeDrawMode.ELLIPSE)
-                            if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                        },
-                        tag = "submode_shape_ellipse"
-                    )
-                    StudioPillButton(
-                        text = "Garis",
-                        selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.LINE,
-                        onClick = {
-                            onSelectShapeMode(ShapeDrawMode.LINE)
-                            if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
-                        },
-                        tag = "submode_shape_line"
-                    )
-                    StudioPillButton(
-                        text = "Isi",
-                        selected = activeTool == CanvasTool.FILL,
-                        onClick = { onSelectTool(CanvasTool.FILL) },
-                        tag = "submode_fill_bucket"
-                    )
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
-                    if (activeTool == CanvasTool.FILL) {
+                    if (toolVisibility.isVisible(CanvasTool.SHAPE)) {
+                        StudioPillButton(
+                            text = "Kotak",
+                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.RECT,
+                            onClick = {
+                                onSelectShapeMode(ShapeDrawMode.RECT)
+                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
+                            },
+                            tag = "submode_shape_rect"
+                        )
+                        StudioPillButton(
+                            text = "Elips",
+                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.ELLIPSE,
+                            onClick = {
+                                onSelectShapeMode(ShapeDrawMode.ELLIPSE)
+                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
+                            },
+                            tag = "submode_shape_ellipse"
+                        )
+                        StudioPillButton(
+                            text = "Garis",
+                            selected = activeTool == CanvasTool.SHAPE && shapeDrawMode == ShapeDrawMode.LINE,
+                            onClick = {
+                                onSelectShapeMode(ShapeDrawMode.LINE)
+                                if (activeTool != CanvasTool.SHAPE) onSelectTool(CanvasTool.SHAPE)
+                            },
+                            tag = "submode_shape_line"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.FILL)) {
+                        StudioPillButton(
+                            text = "Isi",
+                            selected = activeTool == CanvasTool.FILL,
+                            onClick = { onSelectTool(CanvasTool.FILL) },
+                            tag = "submode_fill_bucket"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.LASSO_FILL)) {
+                        StudioPillButton(
+                            text = "Lasso Isi",
+                            selected = activeTool == CanvasTool.LASSO_FILL,
+                            onClick = { onSelectTool(CanvasTool.LASSO_FILL) },
+                            tag = "submode_lasso_fill"
+                        )
+                    }
+                    if (toolVisibility.isVisible(CanvasTool.VECTOR)) {
+                        StudioPillButton(
+                            text = "Pen",
+                            selected = activeTool == CanvasTool.VECTOR,
+                            onClick = { onSelectTool(CanvasTool.VECTOR) },
+                            tag = "submode_vector_pen"
+                        )
+                    }
+                    if (toolVisibility.isActionVisible(StudioQuickAction.COMIC_PANELS)) {
+                        StudioPillButton(
+                            text = "Panel",
+                            selected = false,
+                            onClick = onOpenComicPanels,
+                            tag = "submode_comic_panels"
+                        )
+                    }
+                    if (toolVisibility.isActionVisible(StudioQuickAction.SPEECH_BUBBLES)) {
+                        StudioPillButton(
+                            text = "Balon",
+                            selected = false,
+                            onClick = onOpenSpeechBubbles,
+                            tag = "submode_speech_bubbles"
+                        )
+                    }
+                    if (toolVisibility.isAnyVisible(ShapeOrFillGroupTools) ||
+                        toolVisibility.isActionVisible(StudioQuickAction.COMIC_PANELS) ||
+                        toolVisibility.isActionVisible(StudioQuickAction.SPEECH_BUBBLES)
+                    ) {
+                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    }
+                    if (activeTool == CanvasTool.VECTOR) {
+                        if (vectorNodeCount == 0) {
+                            Text(
+                                text = "Ketuk kanvas untuk titik Bezier",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted
+                            )
+                        } else {
+                            if (vectorNodeCount >= 3) {
+                                StudioPillButton(
+                                    text = if (vectorClosed) "Terbuka" else "Tutup",
+                                    selected = vectorClosed,
+                                    onClick = onToggleVectorClosed,
+                                    tag = "vector_close_toggle"
+                                )
+                            }
+                            if (vectorClosed && vectorNodeCount >= 3) {
+                                StudioPillButton(
+                                    text = if (vectorFillEnabled) "Isi" else "Garis",
+                                    selected = vectorFillEnabled,
+                                    onClick = onToggleVectorFill,
+                                    tag = "vector_fill_toggle"
+                                )
+                            }
+                            StudioPillButton("Undo", false, onUndoVectorNode, "vector_undo_node")
+                            StudioPillButton("Bersih", false, onClearVectorPath, "vector_clear_btn", destructive = true)
+                            if (vectorNodeCount >= 2) {
+                                StudioPillButton("Terapkan", true, onApplyVectorPath, "vector_apply_btn")
+                            }
+                        }
+                    } else if (activeTool == CanvasTool.FILL) {
                         Text(
                             text = "Tol $selectionTolerance",
                             style = NumericReadoutStyle.copy(fontSize = 11.sp),
@@ -515,6 +697,12 @@ fun BottomToolBar(
                         StudioPillButton("−8", false, { onAdjustTolerance(-8) }, "fill_tol_dec")
                         StudioPillButton("+8", false, { onAdjustTolerance(8) }, "fill_tol_inc")
                         StudioPillButton("+ Solid", false, onAddSolidColorLayer, "fill_solid_layer_btn")
+                    } else if (activeTool == CanvasTool.LASSO_FILL) {
+                        Text(
+                            text = "Tarik bebas untuk mengisi area",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted
+                        )
                     } else if (shapeDrawMode != ShapeDrawMode.LINE) {
                         StudioPillButton(
                             text = if (shapeFilled) "Padat" else "Garis Tepi",
@@ -527,9 +715,37 @@ fun BottomToolBar(
                             text = "Tebal ${brushSizePx.roundToInt()} px",
                             style = NumericReadoutStyle.copy(fontSize = 11.sp),
                             color = InkSecondary,
-                            modifier = Modifier.clickable { showSizeStrip = true }
+                            modifier = Modifier.clickable { setShowSizeStrip(true) }
                         )
                     }
+                }
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+            }
+
+            // Active 4-corner Free Distort / Perspective / Skew bar (takes priority)
+            quadTransformActive -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(StudioSheet)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    QuadTransformMode.entries.forEach { mode ->
+                        StudioPillButton(
+                            text = mode.label,
+                            selected = quadTransformMode == mode,
+                            onClick = { onSelectQuadTransformMode(mode) },
+                            tag = "quad_mode_${mode.name.lowercase()}"
+                        )
+                    }
+                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    StudioPillButton("Reset", false, onResetQuadTransform, "quad_reset_btn")
+                    StudioPillButton("Batal", false, onCancelQuadTransform, "quad_cancel_btn", destructive = true)
+                    StudioPillButton("Terapkan", true, onApplyQuadTransform, "quad_apply_btn")
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
@@ -546,6 +762,8 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    StudioPillButton("4-Sudut", false, onStartQuadTransform, "nav_quad_transform_btn")
+                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
                     StudioPillButton("Pas", false, { onZoomAction(ZoomAction.FIT_SCREEN) }, "nav_fit_btn")
                     StudioPillButton("100%", false, { onZoomAction(ZoomAction.ACTUAL_100) }, "nav_100_btn")
                     StudioPillButton("−", false, { onZoomAction(ZoomAction.ZOOM_OUT) }, "nav_zoom_out")
@@ -650,7 +868,30 @@ fun BottomToolBar(
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Single 54dp Bottom Tool Bar
+        // Single 54dp Bottom Tool Bar (dynamic order & top/bottom transferable!)
+        if (toolbarState != null && toolbarCallbacks != null) {
+            val visibleBottom = visibleToolbarEntries(toolVisibility.bottomBarOrder, toolVisibility)
+            if (visibleBottom.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .background(StudioBackdrop)
+                        .testTag("bottom_toolbar_dynamic"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    DynamicToolbarRow(
+                        entries = toolVisibility.bottomBarOrder,
+                        state = toolbarState,
+                        callbacks = toolbarCallbacks,
+                        isTopBar = false,
+                        modifier = Modifier.height(54.dp)
+                    )
+                }
+            }
+            return@Column
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -665,7 +906,7 @@ fun BottomToolBar(
                 selected = toolPopoverOpen,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showSizeStrip = false
+                    setShowSizeStrip(false)
                     onToggleToolPopover()
                 },
                 testTag = "bottom_tool_switcher",
@@ -684,7 +925,7 @@ fun BottomToolBar(
                 selected = brushPickerOpen,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showSizeStrip = false
+                    setShowSizeStrip(false)
                     if (isPaintGroupTool(activeTool)) {
                         onToggleBrushPicker()
                     } else {
@@ -710,7 +951,7 @@ fun BottomToolBar(
                     .alpha(if (sizeRingInteractive) 1f else 0.32f)
                     .clickable(enabled = sizeRingInteractive) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showSizeStrip = !showSizeStrip
+                        setShowSizeStrip(!showSizeStrip)
                     }
                     .testTag("bottom_size_ring"),
                 contentAlignment = Alignment.Center
@@ -768,7 +1009,7 @@ fun BottomToolBar(
                     .height(48.dp)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showSizeStrip = false
+                        setShowSizeStrip(false)
                         onToggleColorPicker()
                     }
                     .testTag("bottom_color_swatch"),
@@ -792,7 +1033,7 @@ fun BottomToolBar(
                 selected = layersActive,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showSizeStrip = false
+                    setShowSizeStrip(false)
                     onOpenLayers()
                 },
                 testTag = "tab_layers",
@@ -852,6 +1093,24 @@ fun BottomToolBar(
                         text = { Text("Save PSD", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
                         onClick = { backMenuOpen = false; onExport(ExportFormat.PSD) },
                         modifier = Modifier.testTag("menu_save_psd")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Save WebP", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                        onClick = { backMenuOpen = false; onExport(ExportFormat.WEBP) },
+                        modifier = Modifier.testTag("menu_save_webp")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Photo, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Save PDF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                        onClick = { backMenuOpen = false; onExport(ExportFormat.PDF) },
+                        modifier = Modifier.testTag("menu_save_pdf")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Save GIF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
+                        onClick = { backMenuOpen = false; onExport(ExportFormat.GIF) },
+                        modifier = Modifier.testTag("menu_save_gif")
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null, tint = AccentIvory, modifier = Modifier.size(18.dp)) },

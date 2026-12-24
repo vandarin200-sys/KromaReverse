@@ -165,8 +165,11 @@ fun CanvasViewport(
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEndCloneStroke: () -> Unit = {},
+    onPaintToneRetouch: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onEndToneRetouch: () -> Unit = {},
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapFill: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onCommitLassoFill: (polygonNorm: List<Pair<Float, Float>>) -> Unit = {},
     onTapMagicSelect: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onCommitSelection: (CanvasSelection?) -> Unit = {},
     onDeselectSelection: () -> Unit = {},
@@ -224,8 +227,11 @@ fun CanvasViewport(
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnEndCloneStroke by rememberUpdatedState(onEndCloneStroke)
+    val latestOnPaintToneRetouch by rememberUpdatedState(onPaintToneRetouch)
+    val latestOnEndToneRetouch by rememberUpdatedState(onEndToneRetouch)
     val latestOnTapText by rememberUpdatedState(onTapText)
     val latestOnTapFill by rememberUpdatedState(onTapFill)
+    val latestOnCommitLassoFill by rememberUpdatedState(onCommitLassoFill)
     val latestOnTapMagicSelect by rememberUpdatedState(onTapMagicSelect)
     val latestOnCommitSelection by rememberUpdatedState(onCommitSelection)
     val latestOnDeselectSelection by rememberUpdatedState(onDeselectSelection)
@@ -442,7 +448,7 @@ fun CanvasViewport(
                         (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
                     var pickedCloneSourceThisGesture = false
-                    if (!isDraggingSplit && toolAtDown == CanvasTool.LASSO) {
+                    if (!isDraggingSplit && (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL)) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
                             lassoNormPoints = listOf(nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))
                         }
@@ -474,6 +480,11 @@ fun CanvasViewport(
                         pickedCloneSourceThisGesture = latestCloneSettingSource
                         screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
                             if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
+                        }
+                    } else if (!isDraggingSplit && (toolAtDown == CanvasTool.DODGE || toolAtDown == CanvasTool.BURN || toolAtDown == CanvasTool.SPONGE)) {
+                        activeCursorScreen = down.position
+                        screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
+                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
                         }
                     }
 
@@ -678,14 +689,21 @@ fun CanvasViewport(
                                             }
                                         }
                                     }
+                                    CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> {
+                                        ch.consume()
+                                        activeCursorScreen = ch.position
+                                        screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
+                                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
+                                        }
+                                    }
                                     CanvasTool.LOUPE -> {
                                         ch.consume()
                                         sampleAtScreen(ch.position)?.let { loupeSampleState = it }
                                     }
-                                    CanvasTool.LASSO -> {
+                                    CanvasTool.LASSO, CanvasTool.LASSO_FILL -> {
                                         ch.consume()
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
-                                            lassoNormPoints = (lassoNormPoints + (nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))).takeLast(180)
+                                            lassoNormPoints = (lassoNormPoints + (nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))).takeLast(220)
                                         }
                                     }
                                     CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.SHAPE -> {
@@ -729,6 +747,9 @@ fun CanvasViewport(
                     if (toolAtDown == CanvasTool.CLONE) {
                         latestOnEndCloneStroke()
                     }
+                    if (toolAtDown == CanvasTool.DODGE || toolAtDown == CanvasTool.BURN || toolAtDown == CanvasTool.SPONGE) {
+                        latestOnEndToneRetouch()
+                    }
                     activeCursorScreen = null
                     isRotatingGesture = false
                     rotationSnapped = false
@@ -741,6 +762,11 @@ fun CanvasViewport(
                             CanvasTool.LASSO -> {
                                 if (lassoNormPoints.size >= 3) {
                                     latestOnCommitSelection(CanvasSelection(shape = SelectionShape.LASSO, polygonNorm = lassoNormPoints))
+                                }
+                            }
+                            CanvasTool.LASSO_FILL -> {
+                                if (lassoNormPoints.size >= 3) {
+                                    latestOnCommitLassoFill(lassoNormPoints)
                                 }
                             }
                             CanvasTool.RECT_SELECT -> if (sPt != null && ePt != null) {
@@ -1060,16 +1086,25 @@ fun CanvasViewport(
                 )
             }
 
-            // Active Brush / Eraser / Smudge / Remove / Clone ring
+            // Active Brush / Eraser / Smudge / Remove / Clone / Dodge / Burn / Sponge ring
             activeCursorScreen?.let { cursor ->
-                if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE || activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.CLONE) {
+                if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER ||
+                    activeTool == CanvasTool.SMUDGE || activeTool == CanvasTool.REMOVE ||
+                    activeTool == CanvasTool.CLONE || activeTool == CanvasTool.DODGE ||
+                    activeTool == CanvasTool.BURN || activeTool == CanvasTool.SPONGE
+                ) {
                     val (ux, uy) = SelectionEngine.rotatePoint(cursor.x, cursor.y, docRect.center.x, docRect.center.y, -canvasRotationDeg)
                     val r = if (activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.CLONE) {
                         (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
                     } else {
                         ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
                     }
-                    val ringColor = if (activeTool == CanvasTool.ERASER || activeTool == CanvasTool.REMOVE) AccentCoral else AccentIvory
+                    val ringColor = when (activeTool) {
+                        CanvasTool.ERASER, CanvasTool.REMOVE, CanvasTool.BURN -> AccentCoral
+                        CanvasTool.DODGE -> Color(0xFFFFE082)
+                        CanvasTool.SPONGE -> Color(0xFF80CBC4)
+                        else -> AccentIvory
+                    }
                     drawCircle(color = Color.Black.copy(alpha = 0.52f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
                     drawCircle(color = ringColor, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.25.dp.toPx()))
                 }
@@ -1151,7 +1186,7 @@ fun CanvasViewport(
                 }
             }
 
-            // Live drag preview for Lasso / Rect Select / Ellipse Select / Shape / Crop
+            // Live drag preview for Lasso / Lasso Fill / Rect Select / Ellipse Select / Shape / Crop
             if (lassoNormPoints.size >= 2) {
                 val path = Path().apply {
                     val p0 = lassoNormPoints.first()
@@ -1159,9 +1194,18 @@ fun CanvasViewport(
                     lassoNormPoints.drop(1).forEach { (nx, ny) ->
                         lineTo(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
                     }
+                    if (activeTool == CanvasTool.LASSO_FILL && lassoNormPoints.size >= 3) {
+                        close()
+                    }
+                }
+                if (activeTool == CanvasTool.LASSO_FILL && lassoNormPoints.size >= 3) {
+                    drawPath(
+                        path = path,
+                        color = Color(brushColor).copy(alpha = (brushOpacity * 0.65f).coerceIn(0.18f, 0.85f))
+                    )
                 }
                 drawPath(path, StudioBackdrop, style = Stroke(2.dp.toPx()))
-                drawPath(path, InkPrimary, style = Stroke(1.5.dp.toPx(), pathEffect = antsEffect))
+                drawPath(path, if (activeTool == CanvasTool.LASSO_FILL) AccentIvory else InkPrimary, style = Stroke(1.5.dp.toPx(), pathEffect = antsEffect))
             }
             val sPt = dragRectStartNorm
             val ePt = dragRectEndNorm
@@ -1369,7 +1413,7 @@ fun CanvasViewport(
             }
         }
 
-        // Top-right real-time Rotation Reset + Zoom % pills (high-contrast dark frosted pills below floating header)
+        // Top-right real-time Rotation Reset pill (only visible when canvas is rotated)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1406,24 +1450,6 @@ fun CanvasViewport(
                         softWrap = false
                     )
                 }
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(StudioBackdrop.copy(alpha = 0.84f))
-                    .border(1.dp, InkPrimary.copy(alpha = 0.28f), RoundedCornerShape(50))
-                    .clickable(onClick = onOpenCanvasSettings)
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .testTag("canvas_zoom_pill")
-            ) {
-                Text(
-                    text = "Zoom ${(zoom * 100).roundToInt()}%",
-                    style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                    color = if (zoom >= 16f) AccentCoral else InkPrimary,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
         }
 

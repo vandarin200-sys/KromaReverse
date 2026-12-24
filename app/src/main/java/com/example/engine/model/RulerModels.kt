@@ -10,7 +10,10 @@ enum class DrawingRulerType(val label: String) {
     STRAIGHT("Lurus"),
     CIRCLE("Lingkaran"),
     ELLIPSE("Elips"),
-    RADIAL("Radial")
+    RADIAL("Radial"),
+    PERSP_1("1 Titik"),
+    PERSP_2("2 Titik"),
+    PERSP_3("3 Titik")
 }
 
 enum class SymmetryRulerType(val label: String) {
@@ -44,10 +47,23 @@ data class DrawingRulerState(
     val rulerColor: Int = 0xFFE53935.toInt(),
     val symmetryColor: Int = 0xFF1E88E5.toInt(),
     val savedStraightRulers: List<RulerGuidePreset> = emptyList(),
-    val selectedPresetId: String? = null
+    val selectedPresetId: String? = null,
+    // Phase 6: 1/2/3-point perspective vanishing points (normalized [0..1] doc coords)
+    val vp1NormX: Float = 0.50f,
+    val vp1NormY: Float = 0.42f,
+    val vp2NormX: Float = 0.90f,
+    val vp2NormY: Float = 0.42f,
+    val vp3NormX: Float = 0.50f,
+    val vp3NormY: Float = 0.94f,
+    val showHorizonLine: Boolean = true
 ) {
     val isAnyActive: Boolean
         get() = type != DrawingRulerType.OFF || symmetryType != SymmetryRulerType.OFF
+
+    val isPerspective: Boolean
+        get() = type == DrawingRulerType.PERSP_1 ||
+            type == DrawingRulerType.PERSP_2 ||
+            type == DrawingRulerType.PERSP_3
 }
 
 /**
@@ -160,7 +176,77 @@ object RulerGeometry {
                 val ny = ((cy + uy * proj) / h).coerceIn(0f, 1f)
                 nx to ny
             }
+
+            DrawingRulerType.PERSP_1,
+            DrawingRulerType.PERSP_2,
+            DrawingRulerType.PERSP_3 -> {
+                snapToPerspectiveAxes(ruler, sx, sy, px, py, w, h)
+            }
         }
+    }
+
+    /**
+     * Picks the axis (vanishing point ray or orthogonal horizontal/vertical axis)
+     * that best aligns with the user's stroke direction `(sx, sy) -> (px, py)`.
+     */
+    fun snapToPerspectiveAxes(
+        ruler: DrawingRulerState,
+        sx: Float,
+        sy: Float,
+        px: Float,
+        py: Float,
+        w: Float,
+        h: Float
+    ): Pair<Float, Float> {
+        val mdx = px - sx
+        val mdy = py - sy
+        val mLen = hypot(mdx.toDouble(), mdy.toDouble()).toFloat()
+        if (mLen < 1.5f) return (px / w).coerceIn(0f, 1f) to (py / h).coerceIn(0f, 1f)
+        val mx = mdx / mLen
+        val my = mdy / mLen
+
+        val candidateDirs = mutableListOf<Pair<Float, Float>>()
+
+        fun addVpDir(vxNorm: Float, vyNorm: Float) {
+            val dx = vxNorm * w - sx
+            val dy = vyNorm * h - sy
+            val d = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (d > 1e-3f) candidateDirs.add((dx / d) to (dy / d))
+        }
+
+        when (ruler.type) {
+            DrawingRulerType.PERSP_1 -> {
+                addVpDir(ruler.vp1NormX, ruler.vp1NormY)
+                candidateDirs.add(1f to 0f) // Horizontal
+                candidateDirs.add(0f to 1f) // Vertical
+            }
+            DrawingRulerType.PERSP_2 -> {
+                addVpDir(ruler.vp1NormX, ruler.vp1NormY)
+                addVpDir(ruler.vp2NormX, ruler.vp2NormY)
+                candidateDirs.add(0f to 1f) // Vertical
+            }
+            DrawingRulerType.PERSP_3 -> {
+                addVpDir(ruler.vp1NormX, ruler.vp1NormY)
+                addVpDir(ruler.vp2NormX, ruler.vp2NormY)
+                addVpDir(ruler.vp3NormX, ruler.vp3NormY)
+            }
+            else -> return (px / w).coerceIn(0f, 1f) to (py / h).coerceIn(0f, 1f)
+        }
+
+        var bestUx = mx
+        var bestUy = my
+        var bestAlign = -1f
+        for ((ux, uy) in candidateDirs) {
+            val align = abs(mx * ux + my * uy)
+            if (align > bestAlign) {
+                bestAlign = align
+                bestUx = ux
+                bestUy = uy
+            }
+        }
+        val proj = mdx * bestUx + mdy * bestUy
+        return ((sx + bestUx * proj) / w).coerceIn(0f, 1f) to
+            ((sy + bestUy * proj) / h).coerceIn(0f, 1f)
     }
 
     /**

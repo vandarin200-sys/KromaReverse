@@ -25,6 +25,9 @@ import java.util.UUID
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
     PNG("png", "image/png", "PNG"),
     JPG("jpg", "image/jpeg", "JPG"),
+    WEBP("webp", "image/webp", "WebP"),
+    PDF("pdf", "application/pdf", "PDF"),
+    GIF("gif", "image/gif", "GIF"),
     PSD("psd", "application/octet-stream", "PSD")
 }
 
@@ -79,6 +82,40 @@ object PsdExporter {
 
     fun writePng(bitmap: Bitmap, out: OutputStream): Boolean {
         return bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    }
+
+    @Suppress("DEPRECATION")
+    fun writeWebp(bitmap: Bitmap, out: OutputStream, quality: Int = 92): Boolean {
+        val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
+        return bitmap.compress(format, quality.coerceIn(10, 100), out)
+    }
+
+    fun writePdf(bitmap: Bitmap, out: OutputStream): Boolean {
+        val pdf = android.graphics.pdf.PdfDocument()
+        return try {
+            val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(
+                bitmap.width.coerceAtLeast(1),
+                bitmap.height.coerceAtLeast(1),
+                1
+            ).create()
+            val page = pdf.startPage(pageInfo)
+            page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+            pdf.finishPage(page)
+            pdf.writeTo(out)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            pdf.close()
+        }
+    }
+
+    fun writeGif(bitmap: Bitmap, out: OutputStream): Boolean {
+        return GifEncoder.writeBitmapGif(bitmap, out)
     }
 
     fun writeJpg(bitmap: Bitmap, out: OutputStream, quality: Int = 92): Boolean {

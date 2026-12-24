@@ -11,6 +11,7 @@ import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
+import com.example.engine.model.TextWarpStyle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -262,6 +263,10 @@ object ProjectRepository {
         put("letterSpacing", ts.letterSpacing.toDouble())
         put("lineHeightMul", ts.lineHeightMul.toDouble())
         put("paragraphSpacingPx", ts.paragraphSpacingPx.toDouble())
+        put("warpStyle", ts.warpStyle.name)
+        put("warpBend", ts.warpBend.toDouble())
+        put("warpHorizontalDistort", ts.warpHorizontalDistort.toDouble())
+        put("warpVerticalDistort", ts.warpVerticalDistort.toDouble())
     }
 
     fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
@@ -306,7 +311,11 @@ object ProjectRepository {
         bgBorderColor = o.optInt("bgBorderColor", 0xFF111214.toInt()),
         letterSpacing = o.optDouble("letterSpacing", 0.0).toFloat(),
         lineHeightMul = o.optDouble("lineHeightMul", 1.15).toFloat(),
-        paragraphSpacingPx = o.optDouble("paragraphSpacingPx", 0.0).toFloat()
+        paragraphSpacingPx = o.optDouble("paragraphSpacingPx", 0.0).toFloat(),
+        warpStyle = runCatching { TextWarpStyle.valueOf(o.optString("warpStyle", "NONE")) }.getOrDefault(TextWarpStyle.NONE),
+        warpBend = o.optDouble("warpBend", 0.45).toFloat(),
+        warpHorizontalDistort = o.optDouble("warpHorizontalDistort", 0.0).toFloat(),
+        warpVerticalDistort = o.optDouble("warpVerticalDistort", 0.0).toFloat()
     )
 
     fun saveSnapshot(

@@ -372,6 +372,18 @@ fun DocumentTabStrip(
                     contextDoc = null
                     onExportDocument(target.id, ExportFormat.PSD)
                 }
+                SheetActionRow(Icons.Rounded.Image, "Simpan sebagai WebP", InkPrimary) {
+                    contextDoc = null
+                    onExportDocument(target.id, ExportFormat.WEBP)
+                }
+                SheetActionRow(Icons.Rounded.Photo, "Simpan sebagai PDF", InkPrimary) {
+                    contextDoc = null
+                    onExportDocument(target.id, ExportFormat.PDF)
+                }
+                SheetActionRow(Icons.Rounded.Image, "Simpan sebagai GIF", InkPrimary) {
+                    contextDoc = null
+                    onExportDocument(target.id, ExportFormat.GIF)
+                }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
                 SheetActionRow(Icons.Rounded.Close, "Tutup dokumen", AccentCoral) {
                     contextDoc = null

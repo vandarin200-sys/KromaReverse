@@ -99,6 +99,11 @@ fun StudioMicroHeader(
     shapeActive: Boolean,
     rulerActive: Boolean,
     openDocCount: Int,
+    showSelectionButton: Boolean = true,
+    showHandButton: Boolean = true,
+    showShapeButton: Boolean = true,
+    toolbarState: ToolbarRenderState? = null,
+    toolbarCallbacks: ToolbarCallbacks? = null,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleCompare: () -> Unit,
@@ -110,6 +115,44 @@ fun StudioMicroHeader(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+
+    if (toolbarState != null && toolbarCallbacks != null) {
+        val visibleTop = visibleToolbarEntries(toolbarState.toolVisibility.topBarOrder, toolbarState.toolVisibility)
+        if (visibleTop.isNotEmpty()) {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .background(StudioBackdrop.copy(alpha = 0.94f))
+                    .testTag("top_toolbar_dynamic")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioSheet,
+                        border = BorderStroke(1.dp, StudioDivider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                    ) {}
+                    DynamicToolbarRow(
+                        entries = toolbarState.toolVisibility.topBarOrder,
+                        state = toolbarState,
+                        callbacks = toolbarCallbacks,
+                        isTopBar = true,
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+            }
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -230,61 +273,67 @@ fun StudioMicroHeader(
                         )
                     }
 
-                    HeaderBarButton(
-                        enabled = true,
-                        active = selectionActive,
-                        contentDescription = "Alat seleksi",
-                        testTag = "header_selection_button",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleSelection()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = Icons.Rounded.CropFree,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (showSelectionButton) {
+                        HeaderBarButton(
+                            enabled = true,
+                            active = selectionActive,
+                            contentDescription = "Alat seleksi",
+                            testTag = "header_selection_button",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleSelection()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { tint ->
+                            Icon(
+                                imageVector = Icons.Rounded.CropFree,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
-                    HeaderBarButton(
-                        enabled = true,
-                        active = handActive,
-                        contentDescription = "Alat tangan (geser kanvas)",
-                        testTag = "header_hand_button",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleHand()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = Icons.Rounded.BackHand,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(17.dp)
-                        )
+                    if (showHandButton) {
+                        HeaderBarButton(
+                            enabled = true,
+                            active = handActive,
+                            contentDescription = "Alat tangan (geser kanvas)",
+                            testTag = "header_hand_button",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleHand()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { tint ->
+                            Icon(
+                                imageVector = Icons.Rounded.BackHand,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
 
-                    HeaderBarButton(
-                        enabled = true,
-                        active = shapeActive,
-                        contentDescription = "Alat bentuk",
-                        testTag = "header_shape_button",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleShape()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = Icons.Rounded.Category,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (showShapeButton) {
+                        HeaderBarButton(
+                            enabled = true,
+                            active = shapeActive,
+                            contentDescription = "Alat bentuk",
+                            testTag = "header_shape_button",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleShape()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { tint ->
+                            Icon(
+                                imageVector = Icons.Rounded.Category,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     HeaderBarButton(

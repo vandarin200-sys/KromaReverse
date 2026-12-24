@@ -353,10 +353,25 @@ enum class TextFontOption(val label: String) {
     COMIC("Komik")
 }
 
+enum class TextWarpStyle(val label: String) {
+    NONE("Tanpa"),
+    ARC("Busur"),
+    ARC_LOWER("Busur Bawah"),
+    ARC_UPPER("Busur Atas"),
+    ARCH("Melengkung"),
+    WAVE("Gelombang"),
+    FLAG("Bendera"),
+    BULGE("Membesar"),
+    FISH_EYE("Mata Ikan"),
+    RISE("Naik"),
+    SHELL_UPPER("Kerucut")
+}
+
 enum class TextPanelTab(val label: String) {
     TEXT("Teks"),
     SIZE("Ukuran"),
     STYLE("Gaya"),
+    WARP("Warp"),
     BACKGROUND("Latar Belakang"),
     SPACING("Jarak Spasi"),
     ORDER("Urut")
@@ -405,6 +420,10 @@ data class TextBoxState(
     val letterSpacing: Float = 0f,
     val lineHeightMul: Float = 1.15f,
     val paragraphSpacingPx: Float = 0f,
+    val warpStyle: TextWarpStyle = TextWarpStyle.NONE,
+    val warpBend: Float = 0.45f,              // -1f..1f
+    val warpHorizontalDistort: Float = 0f,    // -1f..1f
+    val warpVerticalDistort: Float = 0f,      // -1f..1f
     val activeTab: TextPanelTab = TextPanelTab.TEXT
 ) {
     fun buildTransformMatrix(docRectLeft: Float, docRectTop: Float, docRectW: Float, docRectH: Float): TextTransformMatrix =
@@ -702,8 +721,12 @@ enum class CanvasTool(val label: String) {
     ERASER("Hapus"),
     REMOVE("Hapus Objek"),
     CLONE("Clone"),
+    DODGE("Dodge"),
+    BURN("Burn"),
+    SPONGE("Sponge"),
     SMUDGE("Noda"),
     FILL("Ember Cat"),
+    LASSO_FILL("Lasso Isi"),
     SHAPE("Bentuk"),
     VECTOR("Vektor"),
     TEXT("Teks"),
@@ -721,6 +744,7 @@ enum class ShapeDrawMode(val label: String) {
 enum class ActiveInspector {
     NONE,
     ADJUST,
+    FILTER,
     STYLE,
     ACTION
 }
@@ -728,6 +752,7 @@ enum class ActiveInspector {
 enum class DrawerTab(val label: String) {
     ASSETS("Library"),
     ADJUST("Adjust"),
+    FILTERS("Filter"),
     STYLES("Effects"),
     ACTIONS("Actions"),
     LAYERS("Layers")
