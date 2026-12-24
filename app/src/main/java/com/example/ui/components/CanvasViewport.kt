@@ -161,8 +161,10 @@ fun CanvasViewport(
     onStrokeMove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onStrokeEnd: () -> Unit = {},
     onCancelStrokeForLoupe: () -> Unit = {},
+    onBeginRemoveStroke: () -> Unit = {},
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onEndCloneStroke: () -> Unit = {},
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapFill: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapMagicSelect: (normX: Float, normY: Float) -> Unit = { _, _ -> },
@@ -218,8 +220,10 @@ fun CanvasViewport(
     val latestOnStrokeMove by rememberUpdatedState(onStrokeMove)
     val latestOnStrokeEnd by rememberUpdatedState(onStrokeEnd)
     val latestOnCancelStrokeForLoupe by rememberUpdatedState(onCancelStrokeForLoupe)
+    val latestOnBeginRemoveStroke by rememberUpdatedState(onBeginRemoveStroke)
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
+    val latestOnEndCloneStroke by rememberUpdatedState(onEndCloneStroke)
     val latestOnTapText by rememberUpdatedState(onTapText)
     val latestOnTapFill by rememberUpdatedState(onTapFill)
     val latestOnTapMagicSelect by rememberUpdatedState(onTapMagicSelect)
@@ -437,6 +441,7 @@ fun CanvasViewport(
                     val supportsLongPressLoupe = !isDraggingSplit && downInsideDoc &&
                         (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
+                    var pickedCloneSourceThisGesture = false
                     if (!isDraggingSplit && toolAtDown == CanvasTool.LASSO) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
                             lassoNormPoints = listOf(nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))
@@ -457,11 +462,17 @@ fun CanvasViewport(
                             latestOnStrokeStart(downNorm.first, downNorm.second)
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
-                        screenToNorm(down.position)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
+                        activeCursorScreen = down.position
+                        screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
+                            if (nx in 0f..1f && ny in 0f..1f) {
+                                latestOnBeginRemoveStroke()
+                                latestOnPaintRemove(nx, ny)
+                            }
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.CLONE) {
-                        screenToNorm(down.position)?.let { (nx, ny) ->
+                        activeCursorScreen = down.position
+                        pickedCloneSourceThisGesture = latestCloneSettingSource
+                        screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
                             if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
                         }
                     }
@@ -653,14 +664,16 @@ fun CanvasViewport(
                                     }
                                     CanvasTool.REMOVE -> {
                                         ch.consume()
-                                        screenToNorm(ch.position)?.let { (nx, ny) ->
+                                        activeCursorScreen = ch.position
+                                        screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
                                             if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
                                         }
                                     }
                                     CanvasTool.CLONE -> {
                                         ch.consume()
-                                        if (!latestCloneSettingSource) {
-                                            screenToNorm(ch.position)?.let { (nx, ny) ->
+                                        activeCursorScreen = ch.position
+                                        if (!pickedCloneSourceThisGesture && !latestCloneSettingSource) {
+                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
                                                 if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
                                             }
                                         }
@@ -712,6 +725,9 @@ fun CanvasViewport(
                         }
                     } else if (strokeStarted && !strokeCancelledForMultitouch) {
                         latestOnStrokeEnd()
+                    }
+                    if (toolAtDown == CanvasTool.CLONE) {
+                        latestOnEndCloneStroke()
                     }
                     activeCursorScreen = null
                     isRotatingGesture = false
@@ -1003,16 +1019,34 @@ fun CanvasViewport(
                     drawLine(Color(0xFF4CC9F0).copy(alpha = 0.85f), Offset(x, docRect.top), Offset(x, docRect.bottom), 1.4f)
                 }
 
-                // Remove mask overlay
+                // Smooth continuous Remove mask overlay (bridges close points in the same swipe)
                 if (showRetouchMaskOverlay && removeMaskPoints.isNotEmpty()) {
-                    val rPx = removeBrushRadiusNorm * minOf(docRect.width, docRect.height)
-                    removeMaskPoints.forEach { (nx, ny) ->
-                        drawCircle(
-                            color = AccentCoral.copy(alpha = 0.42f),
-                            radius = rPx,
-                            center = Offset(docRect.left + nx * docRect.width, docRect.top + ny * docRect.height)
-                        )
+                    val rPx = (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceAtLeast(6f)
+                    val maxLink = max(0.06f, removeBrushRadiusNorm * 2.4f)
+                    val maskPath = Path()
+                    var prevPt: Pair<Float, Float>? = null
+                    removeMaskPoints.forEach { pt ->
+                        val px = docRect.left + pt.first * docRect.width
+                        val py = docRect.top + pt.second * docRect.height
+                        val prev = prevPt
+                        if (prev == null || kotlin.math.hypot(pt.first - prev.first, pt.second - prev.second) > maxLink) {
+                            maskPath.moveTo(px, py)
+                            maskPath.lineTo(px + 0.1f, py)
+                        } else {
+                            maskPath.lineTo(px, py)
+                        }
+                        prevPt = pt
                     }
+                    drawPath(
+                        path = maskPath,
+                        color = AccentCoral.copy(alpha = 0.45f),
+                        style = Stroke(width = rPx * 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = maskPath,
+                        color = AccentCoral.copy(alpha = 0.72f),
+                        style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
                 }
             }
 
@@ -1026,13 +1060,18 @@ fun CanvasViewport(
                 )
             }
 
-            // Active Brush / Eraser / Smudge ring
+            // Active Brush / Eraser / Smudge / Remove / Clone ring
             activeCursorScreen?.let { cursor ->
-                if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE) {
+                if (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE || activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.CLONE) {
                     val (ux, uy) = SelectionEngine.rotatePoint(cursor.x, cursor.y, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val r = ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
-                    drawCircle(color = Color.Black.copy(alpha = 0.5f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
-                    drawCircle(color = if (activeTool == CanvasTool.ERASER) AccentCoral else AccentIvory, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.2.dp.toPx()))
+                    val r = if (activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.CLONE) {
+                        (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
+                    } else {
+                        ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
+                    }
+                    val ringColor = if (activeTool == CanvasTool.ERASER || activeTool == CanvasTool.REMOVE) AccentCoral else AccentIvory
+                    drawCircle(color = Color.Black.copy(alpha = 0.52f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
+                    drawCircle(color = ringColor, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.25.dp.toPx()))
                 }
             }
 
@@ -1069,10 +1108,14 @@ fun CanvasViewport(
             if (activeTool == CanvasTool.CLONE && showRetouchMaskOverlay) {
                 val sx = docRect.left + cloneSourceNorm.first * docRect.width
                 val sy = docRect.top + cloneSourceNorm.second * docRect.height
-                drawCircle(StudioBackdrop.copy(alpha = 0.65f), 13.dp.toPx(), Offset(sx, sy), style = Stroke(3.dp.toPx()))
-                drawCircle(AccentIvory, 13.dp.toPx(), Offset(sx, sy), style = Stroke(1.6.dp.toPx()))
-                drawLine(AccentIvory, Offset(sx - 18.dp.toPx(), sy), Offset(sx + 18.dp.toPx(), sy), 1.5.dp.toPx())
-                drawLine(AccentIvory, Offset(sx, sy - 18.dp.toPx()), Offset(sx, sy + 18.dp.toPx()), 1.5.dp.toPx())
+                val reticleColor = if (cloneSettingSource) AccentCoral else AccentIvory
+                drawCircle(StudioBackdrop.copy(alpha = 0.72f), 14.dp.toPx(), Offset(sx, sy), style = Stroke(3.2.dp.toPx()))
+                drawCircle(reticleColor, 14.dp.toPx(), Offset(sx, sy), style = Stroke(1.8.dp.toPx()))
+                drawCircle(reticleColor, 2.5.dp.toPx(), Offset(sx, sy))
+                drawLine(StudioBackdrop.copy(alpha = 0.7f), Offset(sx - 20.dp.toPx(), sy), Offset(sx + 20.dp.toPx(), sy), 2.8.dp.toPx())
+                drawLine(StudioBackdrop.copy(alpha = 0.7f), Offset(sx, sy - 20.dp.toPx()), Offset(sx, sy + 20.dp.toPx()), 2.8.dp.toPx())
+                drawLine(reticleColor, Offset(sx - 19.dp.toPx(), sy), Offset(sx + 19.dp.toPx(), sy), 1.5.dp.toPx())
+                drawLine(reticleColor, Offset(sx, sy - 19.dp.toPx()), Offset(sx, sy + 19.dp.toPx()), 1.5.dp.toPx())
             }
 
             // Active Selection Marching Ants (Rect / Ellipse / Lasso / All)

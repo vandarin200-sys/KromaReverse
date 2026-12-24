@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.export.ExportFormat
@@ -125,6 +126,7 @@ fun BottomToolBar(
     colorPickerOpen: Boolean = false,
     brushPickerOpen: Boolean = false,
     activeBrushName: String = "Kuas",
+    activeLayerName: String = "",
     layerCount: Int,
     brushSizePx: Float,
     brushOpacity: Float = 1f,
@@ -337,6 +339,44 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (activeLayerName.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenLayers()
+                                }
+                                .testTag("retouch_active_layer_pill"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(StudioCardElevated)
+                                    .border(1.dp, StudioDivider, RoundedCornerShape(50))
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = "Layer aktif",
+                                    tint = AccentIvory,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = activeLayerName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.width(width = 64.dp)
+                                )
+                            }
+                        }
+                        Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    }
                     StudioPillButton(
                         text = "Hapus Objek",
                         selected = activeTool == CanvasTool.REMOVE,
@@ -357,7 +397,7 @@ fun BottomToolBar(
                             StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
                         } else {
                             Text(
-                                text = "Oles objek untuk dihapus",
+                                text = "Oles area yang ingin dihapus",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = InkMuted
                             )
@@ -370,7 +410,7 @@ fun BottomToolBar(
                             tag = "clone_set_source"
                         )
                         StudioPillButton(
-                            text = if (cloneSourceLocked) "Terkunci" else "Kunci",
+                            text = if (cloneSourceLocked) "Tetap" else "Ikut Gerak",
                             selected = cloneSourceLocked,
                             onClick = onToggleCloneLock,
                             tag = "clone_lock_toggle"

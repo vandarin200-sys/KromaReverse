@@ -277,6 +277,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var textEditInitialDoc: KromaDocument? = null
     private var isCommittingTextTransform = false
     private var textTransformInitialDoc: KromaDocument? = null
+    private val removeStrokeHistory = mutableListOf<Int>()
+    private var lastRemoveNorm: Pair<Float, Float>? = null
+    private var cloneStrokeStarted = false
+    private var cloneStrokeDstStart: Pair<Float, Float>? = null
+    private var cloneStrokeSrcStart: Pair<Float, Float>? = null
+    private var cloneSourceSnapshot: Bitmap? = null
+    private var cloneWorkingBitmap: Bitmap? = null
+    private var cloneTargetLayerIdx: Int = -1
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -1096,7 +1104,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CanvasTool.BRUSH -> showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Kuas siap · gambar di kanvas")
                     CanvasTool.FILL -> showHud("Ketuk area di kanvas untuk mengisi warna")
                     CanvasTool.MAGIC_SELECT -> showHud("Ketuk area warna yang ingin diseleksi")
-                    CanvasTool.REMOVE -> showHud("Oles objek yang ingin dihapus, lalu Terapkan")
+                    CanvasTool.REMOVE -> showHud("Oles area yang ingin dihapus, lalu Terapkan")
                     CanvasTool.CLONE -> showHud("Ketuk Ambil Sumber untuk menentukan titik kloning")
                     CanvasTool.CROP -> showHud("Tarik pegangan atas/bawah/kiri/kanan secara terpisah")
                     else -> Unit
@@ -1139,8 +1147,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun undoRemoveStroke() {
         _uiState.update { s ->
-            if (s.removeMaskPoints.isEmpty()) s
-            else s.copy(removeMaskPoints = s.removeMaskPoints.dropLast(12.coerceAtMost(s.removeMaskPoints.size)))
+            if (s.removeMaskPoints.isEmpty()) {
+                removeStrokeHistory.clear()
+                lastRemoveNorm = null
+                s
+            } else {
+                val cutIdx = if (removeStrokeHistory.isNotEmpty()) {
+                    removeStrokeHistory.removeAt(removeStrokeHistory.lastIndex).coerceIn(0, s.removeMaskPoints.size)
+                } else {
+                    (s.removeMaskPoints.size - 16).coerceAtLeast(0)
+                }
+                lastRemoveNorm = null
+                s.copy(removeMaskPoints = s.removeMaskPoints.take(cutIdx))
+            }
         }
     }
 
@@ -2576,95 +2595,217 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleCloneSourceLock() {
-        _uiState.update { it.copy(cloneSourceLocked = !it.cloneSourceLocked, cloneSettingSource = false) }
-        showHud(if (_uiState.value.cloneSourceLocked) "Source reticle locked" else "Source reticle unlocked")
+        val next = !_uiState.value.cloneSourceLocked
+        _uiState.update { it.copy(cloneSourceLocked = next, cloneSettingSource = false) }
+        showHud(if (next) "Sumber Clone: Tetap" else "Sumber Clone: Ikut gerak")
     }
 
     fun startPickingCloneSource() {
-        _uiState.update { it.copy(cloneSettingSource = true, cloneSourceLocked = false) }
-        showHud("Tap canvas to set Clone source")
+        _uiState.update { it.copy(cloneSettingSource = true) }
+        showHud("Ketuk kanvas untuk menentukan sumber Clone")
     }
 
     fun setCloneSource(normX: Float, normY: Float) {
         _uiState.update {
             it.copy(
                 cloneSourceNorm = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f),
-                cloneSettingSource = false,
-                cloneSourceLocked = true
+                cloneSettingSource = false
             )
         }
-        showHud("Clone source locked")
+        showHud("Sumber Clone diatur")
+    }
+
+    fun beginRemoveStroke() {
+        val count = _uiState.value.removeMaskPoints.size
+        if (removeStrokeHistory.isEmpty() || removeStrokeHistory.last() != count) {
+            removeStrokeHistory.add(count)
+        }
+        lastRemoveNorm = null
     }
 
     fun appendRemoveStrokePoint(normX: Float, normY: Float) {
         _uiState.update { s ->
-            val pt = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
-            s.copy(removeMaskPoints = (s.removeMaskPoints + pt).takeLast(320))
+            val target = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
+            val prev = lastRemoveNorm
+            val added = if (prev != null) {
+                val dx = target.first - prev.first
+                val dy = target.second - prev.second
+                val dist = kotlin.math.hypot(dx, dy)
+                val step = (s.removeBrushRadiusNorm * 0.42f).coerceAtLeast(0.008f)
+                if (dist > step && dist < 0.35f) {
+                    val count = (dist / step).toInt().coerceAtMost(24)
+                    (1..count).map { i ->
+                        val t = i.toFloat() / count.toFloat()
+                        (prev.first + dx * t).coerceIn(0f, 1f) to (prev.second + dy * t).coerceIn(0f, 1f)
+                    }
+                } else {
+                    listOf(target)
+                }
+            } else {
+                listOf(target)
+            }
+            lastRemoveNorm = target
+            s.copy(removeMaskPoints = (s.removeMaskPoints + added).takeLast(900))
         }
     }
 
     fun clearRemoveMask() {
+        removeStrokeHistory.clear()
+        lastRemoveNorm = null
         _uiState.update { it.copy(removeMaskPoints = emptyList()) }
-        showHud("Remove mask cleared")
+        showHud("Masker hapus dibersihkan")
+    }
+
+    private fun resolveRetouchLayerIndex(doc: KromaDocument, selectedId: String?): Int? {
+        if (selectedId == null) {
+            showHud("Pilih layer gambar terlebih dahulu")
+            return null
+        }
+        val selected = doc.layers.indexOfFirst { it.id == selectedId }
+        if (selected < 0) {
+            showHud("Pilih layer gambar terlebih dahulu")
+            return null
+        }
+        val layer = doc.layers[selected]
+        if (layer.kind != LayerKind.RASTER) {
+            showHud("Layer \"${layer.name}\" bukan layer gambar")
+            return null
+        }
+        if (!layer.visible) {
+            showHud("Layer \"${layer.name}\" tersembunyi · tampilkan dulu")
+            return null
+        }
+        if (layer.locked) {
+            showHud("Layer \"${layer.name}\" terkunci · buka kunci dulu")
+            return null
+        }
+        if (layer.bitmap == null || layer.bitmap.isRecycled) {
+            showHud("Layer \"${layer.name}\" belum memiliki gambar")
+            return null
+        }
+        return selected
     }
 
     fun applyRemoveStroke() {
         val state = _uiState.value
         val doc = state.document ?: return
         if (state.removeMaskPoints.isEmpty()) {
-            showHud("Paint area to remove first")
+            showHud("Oles area yang ingin dihapus terlebih dahulu")
             return
         }
-        val targetIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
-            .takeIf { it >= 0 } ?: doc.layers.indexOfFirst { it.kind == LayerKind.RASTER }
-        if (targetIdx < 0) return
+        val targetIdx = resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
         val targetLayer = doc.layers[targetIdx]
-        val srcBmp = targetLayer.bitmap ?: return
+        val srcBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
+        val pointsSnapshot = state.removeMaskPoints.toList()
+        val radiusNorm = state.removeBrushRadiusNorm
+        val lutMap = state.luts.associateBy { it.id }
+        val hasNeighborLayers = doc.layers.size > 1
 
         viewModelScope.launch {
-            pushHistory(doc)
-            val updatedBmp = withContext(Dispatchers.Default) {
-                com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegion(
+            _uiState.update { it.copy(isRendering = true) }
+            pushHistory(doc, "Hapus Objek")
+            val result = withContext(Dispatchers.Default) {
+                val contextBmp = if (hasNeighborLayers) {
+                    CompositorEngine.composite(
+                        doc = doc,
+                        lutCatalog = lutMap,
+                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(960),
+                        showFallbackWireframe = false,
+                        excludedLayerIds = setOf(targetLayer.id)
+                    )
+                } else null
+                val output = com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
                     source = srcBmp,
-                    maskPointsNorm = state.removeMaskPoints,
-                    brushRadiusNorm = state.removeBrushRadiusNorm,
-                    featherPx = 5
+                    maskPointsNorm = pointsSnapshot,
+                    brushRadiusNorm = radiusNorm,
+                    featherPx = 6,
+                    contextReference = contextBmp
                 )
+                contextBmp?.recycle()
+                output
             }
             val nextLayers = doc.layers.toMutableList()
-            nextLayers[targetIdx] = targetLayer.copy(bitmap = updatedBmp)
+            nextLayers[targetIdx] = targetLayer.copy(bitmap = result.bitmap)
             val nextDoc = doc.copy(layers = nextLayers)
+            removeStrokeHistory.clear()
+            lastRemoveNorm = null
             syncDocInState(nextDoc, markDirty = true) { it.copy(removeMaskPoints = emptyList()) }
             scheduleRender(nextDoc, immediate = true)
-            showHud("Area removed")
+            showHud("Dihapus (${result.analysis.summaryLabel}) · ${targetLayer.name}")
         }
     }
 
     fun paintCloneStroke(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
+        val nx = normX.coerceIn(0f, 1f)
+        val ny = normY.coerceIn(0f, 1f)
         if (state.cloneSettingSource) {
-            setCloneSource(normX, normY)
+            setCloneSource(nx, ny)
             return
         }
-        val targetIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
-            .takeIf { it >= 0 } ?: doc.layers.indexOfFirst { it.kind == LayerKind.RASTER }
-        if (targetIdx < 0) return
+        val targetIdx = if (cloneStrokeStarted && cloneTargetLayerIdx in doc.layers.indices) {
+            cloneTargetLayerIdx
+        } else {
+            resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
+        }
         val targetLayer = doc.layers[targetIdx]
-        val srcBmp = targetLayer.bitmap ?: return
+        val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
+
+        if (!cloneStrokeStarted) {
+            pushHistory(doc, "Clone")
+            cloneStrokeStarted = true
+            cloneTargetLayerIdx = targetIdx
+            cloneStrokeDstStart = nx to ny
+            cloneStrokeSrcStart = state.cloneSourceNorm
+            cloneSourceSnapshot = existingBmp.copy(Bitmap.Config.ARGB_8888, false)
+            cloneWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        val dstStart = cloneStrokeDstStart ?: (nx to ny)
+        val srcStart = cloneStrokeSrcStart ?: state.cloneSourceNorm
+        val sampleSrcX = if (state.cloneSourceLocked) {
+            state.cloneSourceNorm.first
+        } else {
+            (srcStart.first + (nx - dstStart.first)).coerceIn(0f, 1f)
+        }
+        val sampleSrcY = if (state.cloneSourceLocked) {
+            state.cloneSourceNorm.second
+        } else {
+            (srcStart.second + (ny - dstStart.second)).coerceIn(0f, 1f)
+        }
+
+        val workBmp = cloneWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
+            cloneWorkingBitmap = it
+        }
         val updated = com.example.engine.retouch.PatchRemoveEngine.cloneStampDab(
-            target = srcBmp,
-            srcNormX = state.cloneSourceNorm.first,
-            srcNormY = state.cloneSourceNorm.second,
-            dstNormX = normX,
-            dstNormY = normY,
-            radiusNorm = state.removeBrushRadiusNorm
+            target = workBmp,
+            srcNormX = sampleSrcX,
+            srcNormY = sampleSrcY,
+            dstNormX = nx,
+            dstNormY = ny,
+            radiusNorm = state.removeBrushRadiusNorm,
+            hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
+            opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
+            sourceSnapshot = cloneSourceSnapshot
         )
+        cloneWorkingBitmap = updated
         val nextLayers = doc.layers.toMutableList()
         nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
         val nextDoc = doc.copy(layers = nextLayers)
         syncDocInState(nextDoc, markDirty = true)
-        scheduleRender(nextDoc, immediate = false)
+        scheduleRenderLive(nextDoc)
+    }
+
+    fun endCloneStroke() {
+        if (!cloneStrokeStarted) return
+        cloneStrokeStarted = false
+        cloneStrokeDstStart = null
+        cloneStrokeSrcStart = null
+        cloneSourceSnapshot = null
+        cloneWorkingBitmap = null
+        cloneTargetLayerIdx = -1
+        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
     fun adjustSelectionTolerance(delta: Int) {
