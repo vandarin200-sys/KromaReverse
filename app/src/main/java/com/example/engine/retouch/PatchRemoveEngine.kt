@@ -303,20 +303,36 @@ object PatchRemoveEngine {
                 }
             }
 
-            // Stage 1: Pure Offline Contour-Connecting + Coherence Transport + Region-Locked Texture
-            val imagine = ContourImagineEngine.reconstruct(
-                rw = rw, rh = rh,
-                minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
-                artHole = artHole,
-                origHole = origHole,
-                originalUntouched = originalUntouched,
+            // Stage 1: Native Rust PatchMatch + Gradient SSD + Poisson Blending (offline)
+            // Falls back cleanly to pure-Kotlin ContourImagineEngine when libkroma_remove_rs.so isn't packaged.
+            val rustApplied = NativeRustRemoveEngine.inpaintRoi(
+                rw = rw,
+                rh = rh,
+                holeMask = artHole,
                 excludedDonor = excludedDonor,
-                barrierMask = barrierMask,
-                colR = colR, colG = colG, colB = colB, colA = colA,
-                fallbackA = fallbackAInt,
-                enableTexture = true
+                colR = colR,
+                colG = colG,
+                colB = colB,
+                colA = colA,
+                featherPx = featherPx.coerceIn(1, 8)
             )
-            summaryOverride = imagine.summaryTag
+            summaryOverride = if (rustApplied) {
+                NativeRustRemoveEngine.lastEngineTag
+            } else {
+                val imagine = ContourImagineEngine.reconstruct(
+                    rw = rw, rh = rh,
+                    minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
+                    artHole = artHole,
+                    origHole = origHole,
+                    originalUntouched = originalUntouched,
+                    excludedDonor = excludedDonor,
+                    barrierMask = barrierMask,
+                    colR = colR, colG = colG, colB = colB, colA = colA,
+                    fallbackA = fallbackAInt,
+                    enableTexture = true
+                )
+                imagine.summaryTag
+            }
         } else if (boundary.applied) {
             summaryOverride = if (boundary.hasStroke) "garis panel & tepi lurus" else "tepi panel bersih"
         }

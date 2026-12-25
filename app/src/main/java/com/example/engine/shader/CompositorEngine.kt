@@ -412,6 +412,9 @@ object CompositorEngine {
         mask: com.example.engine.model.LayerMask?
     ) {
         val maskPixels = extractMaskPixels(mask, w, h)
+        if (NativePixelEngine.blendConstant(accum, accum.size, sr, sg, sb, opacity, mode, maskPixels)) {
+            return
+        }
         for (i in accum.indices) {
             val m = if (maskPixels != null) maskPixels[i] else 1f
             val a = opacity * m
@@ -447,6 +450,24 @@ object CompositorEngine {
         val srcPixels = IntArray(src.width * src.height)
         src.getPixels(srcPixels, 0, src.width, 0, 0, src.width, src.height)
         val maskPixels = extractMaskPixels(mask, w, h)
+        if (NativePixelEngine.blendBitmap(
+                accum = accum,
+                w = w,
+                h = h,
+                src = srcPixels,
+                srcW = src.width,
+                srcH = src.height,
+                ox = ox,
+                oy = oy,
+                opacity = opacity,
+                mode = mode,
+                mask = maskPixels,
+                clippedToBelow = clippedToBelow,
+                blendIfStyle = blendIfStyle
+            )
+        ) {
+            return
+        }
 
         for (y in 0 until h) {
             val sy = y - oy
@@ -526,6 +547,22 @@ object CompositorEngine {
         val expGain = 2f.pow(adj.exposure)
         val contrastFactor = 1f + adj.contrast * 0.9f
         val maskPixels = extractMaskPixels(mask, w, h)
+        if (NativePixelEngine.applyAdjustment(
+                accum = accum,
+                w = w,
+                h = h,
+                rgbLut = rgbLut,
+                rLut = rLut,
+                gLut = gLut,
+                bLut = bLut,
+                adj = adj,
+                layerOpacity = layerOpacity,
+                lut3d = activeLut,
+                mask = maskPixels
+            )
+        ) {
+            return
+        }
         val halfW = w * 0.5f
         val halfH = h * 0.5f
         val invMaxDist = 1f / sqrt(halfW * halfW + halfH * halfH).coerceAtLeast(1f)
@@ -792,6 +829,9 @@ object CompositorEngine {
         val step = max(1, (bitmap.width * bitmap.height) / 10_000)
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        if (NativePixelEngine.computeHistogram(pixels, pixels.size, step, out, bins)) {
+            return out
+        }
         var maxVal = 1f
         var i = 0
         while (i < pixels.size) {

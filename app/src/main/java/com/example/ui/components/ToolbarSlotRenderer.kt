@@ -754,24 +754,25 @@ private fun ToolbarIconButton(
         val innerShape = when {
             isEdgeFloating && isLeftEdge -> RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
             isEdgeFloating && !isLeftEdge -> RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
-            isTopBar -> RoundedCornerShape(11.dp)
+            isTopBar -> CircleShape
             else -> RoundedCornerShape(8.dp)
         }
         val innerBg = when {
             isEdgeFloating && active -> StudioCardElevated.copy(alpha = 0.88f)
             isEdgeFloating -> Color.Black.copy(alpha = 0.28f)
-            active && isTopBar -> AccentCoral.copy(alpha = 0.18f)
+            isTopBar && active -> AccentCoral.copy(alpha = 0.28f)
+            isTopBar -> Color.Black.copy(alpha = 0.30f)
             else -> Color.Transparent
         }
         val innerBorderColor = when {
-            active && isTopBar -> AccentCoral.copy(alpha = 0.65f)
+            active && isTopBar -> AccentCoral.copy(alpha = 0.72f)
             else -> Color.Transparent
         }
         Box(
             modifier = Modifier
                 .size(
                     width = if (isEdgeFloating) 32.dp else if (isTopBar) 36.dp else 36.dp,
-                    height = if (isEdgeFloating) 36.dp else if (isTopBar) 34.dp else 36.dp
+                    height = if (isEdgeFloating) 36.dp else if (isTopBar) 36.dp else 36.dp
                 )
                 .clip(innerShape)
                 .background(innerBg)

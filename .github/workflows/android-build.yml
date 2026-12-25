@@ -90,11 +90,56 @@ jobs:
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
 
+      - name: Set up Rust toolchain for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo registry and Rust target artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/kroma_remove_rs/target/
+          key: rust-kroma-remove-${{ runner.os }}-${{ hashFiles('native/kroma_remove_rs/Cargo.toml', 'native/kroma_remove_rs/src/**') }}
+          restore-keys: |
+            rust-kroma-remove-${{ runner.os }}-
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Run Rust native Remove Engine unit tests
+        run: cargo test --manifest-path native/kroma_remove_rs/Cargo.toml
+
+      - name: Build Rust native Remove Engine (libkroma_remove_rs.so)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          mkdir -p app/src/main/jniLibs
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o app/src/main/jniLibs \
+            build --release --manifest-path native/kroma_remove_rs/Cargo.toml
+
       - name: Run JVM unit tests (KromaEngineTest)
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --stacktrace --no-daemon
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+      - name: Build Debug APK (with C++20 libkroma_native.so & Rust libkroma_remove_rs.so)
+        run: ./gradlew :app:assembleDebug -PenableNativeCpp=true --stacktrace --no-daemon
+
+      - name: Verify C++20 & Rust native libraries are packaged in APK
+        run: |
+          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          echo "Inspecting native libs in ${APK_PATH}:"
+          unzip -l "${APK_PATH}" | grep -E "libkroma_(native|remove_rs)\.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_native.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_remove_rs.so"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -139,7 +184,7 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease --stacktrace --no-daemon
+        run: ./gradlew :app:bundleRelease -PenableNativeCpp=true --stacktrace --no-daemon
 
       - name: Upload Release AAB artifact
         if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'

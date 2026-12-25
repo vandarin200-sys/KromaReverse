@@ -127,29 +127,19 @@ fun StudioMicroHeader(
             Box(
                 modifier = modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("top_toolbar_dynamic"),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = StudioSheet.copy(alpha = 0.90f),
-                    border = BorderStroke(1.dp, InkPrimary.copy(alpha = 0.12f)),
-                    shadowElevation = 6.dp,
+                DynamicToolbarRow(
+                    entries = toolbarState.toolVisibility.topBarOrder,
+                    state = toolbarState,
+                    callbacks = toolbarCallbacks,
+                    isTopBar = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                ) {
-                    DynamicToolbarRow(
-                        entries = toolbarState.toolVisibility.topBarOrder,
-                        state = toolbarState,
-                        callbacks = toolbarCallbacks,
-                        isTopBar = true,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 4.dp)
-                    )
-                }
+                )
             }
         }
         return

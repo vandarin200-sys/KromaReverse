@@ -303,78 +303,6 @@ fun ToolGridPopover(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Compact header showing current active tool + quick customize shortcut
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Alat Studio",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        ),
-                        color = InkPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (activeEntry != null) {
-                        val activeLabel = activeEntry.groupTools
-                            .firstOrNull { it == activeTool }
-                            ?.takeIf { activeEntry.groupTools.size > 1 }
-                            ?.label
-                            ?: activeEntry.label
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(AccentCoralSoft)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentCoral)
-                            )
-                            Text(
-                                text = activeLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = AccentCoral,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(StudioCard)
-                            .border(1.dp, StudioDivider, CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenSettings()
-                            }
-                            .testTag("popover_customize_tools_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Atur visibilitas alat",
-                            tint = InkSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-
                 if (visibleRows.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -455,32 +383,6 @@ fun ToolGridPopover(
                     }
                 }
 
-                HorizontalDivider(color = StudioDivider.copy(alpha = 0.7f))
-
-                // Subtle gesture hint for long-press eyedropper
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(StudioBackdrop.copy(alpha = 0.65f))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Colorize,
-                        contentDescription = null,
-                        tint = AccentCoral,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Ketuk segitiga pojok kanan untuk sub-alat",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = InkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             // Crisp downward pointer triangle aimed directly at the Tool Switcher button
