@@ -172,6 +172,10 @@ object GifEncoder {
      */
     private fun writeLzwStream(pixels: ByteArray, minCodeSize: Int, out: OutputStream) {
         out.write(minCodeSize)
+        if (pixels.isEmpty()) {
+            out.write(0)
+            return
+        }
         val clearCode = 1 shl minCodeSize
         val eoiCode = clearCode + 1
         var codeSize = minCodeSize + 1

@@ -178,7 +178,7 @@ class KromaEngineTest {
             for (ch in s) out.writeChar(ch.code)
         }
         fun writePascal(out: java.io.DataOutputStream, s: String) {
-            out.writeByte(s.length)
+            out.writeInt(s.length)
             out.writeBytes(s)
         }
         fun writeId(out: java.io.DataOutputStream, fourCC: String) {

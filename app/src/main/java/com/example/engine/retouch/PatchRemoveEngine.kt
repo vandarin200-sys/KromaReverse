@@ -140,6 +140,51 @@ object PatchRemoveEngine {
             prevPt = pt
         }
         if (minX > maxX || minY > maxY) return RemoveOutput(mutable, emptyAnalysis)
+        mutable.recycle()
+        return removeMaskArrayWithReport(
+            source = source,
+            mask = mask,
+            featherPx = featherPx,
+            contextReference = contextReference
+        )
+    }
+
+    /**
+     * Runs the exact same offline 3-layer structural inpainting pipeline on an arbitrary
+     * pixel selection mask (used by Photoshop Action `Content-Aware Fill` / `cafWorkspace`).
+     */
+    fun removeMaskArrayWithReport(
+        source: Bitmap,
+        mask: BooleanArray,
+        featherPx: Int = 2,
+        contextReference: Bitmap? = null
+    ): RemoveOutput {
+        val emptyAnalysis = NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0)
+        if (source.isRecycled || mask.size != source.width * source.height) {
+            return RemoveOutput(source, emptyAnalysis)
+        }
+        val w = source.width
+        val h = source.height
+        val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
+        val pixels = IntArray(w * h)
+        mutable.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var minX = w
+        var minY = h
+        var maxX = 0
+        var maxY = 0
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if (mask[row + x]) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (minX > maxX || minY > maxY) return RemoveOutput(mutable, emptyAnalysis)
 
         val holeW = maxX - minX + 1
         val holeH = maxY - minY + 1

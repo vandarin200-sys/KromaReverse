@@ -119,120 +119,8 @@ fn compute_grad_field(img: &ImageRgba) -> Vec<f32> {
     grad
 }
 
-fn downsample_2x(img: &ImageRgba) -> ImageRgba {
-    let dw = (img.width / 2).max(1);
-    let dh = (img.height / 2).max(1);
-    let mut out = ImageRgba::new(dw, dh, 0.0);
-    for y in 0..dh {
-        for x in 0..dw {
-            let mut acc = [0.0f32; 4];
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let sx = (x * 2 + dx).min(img.width - 1);
-                    let sy = (y * 2 + dy).min(img.height - 1);
-                    let si = img.idx(sx, sy);
-                    acc[0] += img.data[si];
-                    acc[1] += img.data[si + 1];
-                    acc[2] += img.data[si + 2];
-                    acc[3] += img.data[si + 3];
-                }
-            }
-            let di = out.idx(x, y);
-            out.data[di] = acc[0] * 0.25;
-            out.data[di + 1] = acc[1] * 0.25;
-            out.data[di + 2] = acc[2] * 0.25;
-            out.data[di + 3] = acc[3] * 0.25;
-        }
-    }
-    out
-}
-
-fn downsample_bool_2x(src: &[bool], w: usize, h: usize, any_true: bool) -> (Vec<bool>, usize, usize) {
-    let dw = (w / 2).max(1);
-    let dh = (h / 2).max(1);
-    let mut out = vec![false; dw * dh];
-    for y in 0..dh {
-        for x in 0..dw {
-            let mut flag = !any_true;
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let sx = (x * 2 + dx).min(w - 1);
-                    let sy = (y * 2 + dy).min(h - 1);
-                    let v = src[sy * w + sx];
-                    if any_true && v {
-                        flag = true;
-                    } else if !any_true && !v {
-                        flag = false;
-                    }
-                }
-            }
-            out[y * dw + x] = flag;
-        }
-    }
-    (out, dw, dh)
-}
-
-fn upsample_hole_init(coarse: &ImageRgba, fine: &mut ImageRgba, fine_hole: &[bool]) {
-    let fw = fine.width;
-    let fh = fine.height;
-    for y in 0..fh {
-        for x in 0..fw {
-            let p = y * fw + x;
-            if !fine_hole[p] {
-                continue;
-            }
-            let cx = (x / 2).min(coarse.width - 1);
-            let cy = (y / 2).min(coarse.height - 1);
-            let si = coarse.idx(cx, cy);
-            let di = fine.idx(x, y);
-            fine.data[di] = coarse.data[si];
-            fine.data[di + 1] = coarse.data[si + 1];
-            fine.data[di + 2] = coarse.data[si + 2];
-            if fine.data[di + 3] < coarse.data[si + 3] {
-                fine.data[di + 3] = coarse.data[si + 3];
-            }
-        }
-    }
-}
-
-/// Computes a smooth feathered float mask in `[0, 1]` from a boolean hole mask.
-fn build_feathered_mask(hole: &[bool], w: usize, h: usize, radius: usize) -> Vec<f32> {
-    let n = w * h;
-    let src: Vec<f32> = hole.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
-    if radius == 0 || w < 2 || h < 2 {
-        return src;
-    }
-    let r = radius.min(12) as isize;
-    let inv = 1.0 / (2 * r + 1) as f32;
-
-    let mut hpass = vec![0.0f32; n];
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let mut sum = 0.0f32;
-            for k in -r..=r {
-                let sx = (x as isize + k).clamp(0, w as isize - 1) as usize;
-                sum += src[row + sx];
-            }
-            hpass[row + x] = sum * inv;
-        }
-    }
-
-    let mut vpass = vec![0.0f32; n];
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = 0.0f32;
-            for k in -r..=r {
-                let sy = (y as isize + k).clamp(0, h as isize - 1) as usize;
-                sum += hpass[sy * w + x];
-            }
-            vpass[y * w + x] = sum * inv;
-        }
-    }
-    vpass
-}
-
-/// Structure-aware patch distance combining RGB SSD with gradient-magnitude SSD.
+/// Structure-aware patch distance combining RGB SSD with gradient-magnitude SSD
+/// strictly over pixels already marked known (`!remaining[tp]`).
 #[allow(clippy::too_many_arguments)]
 fn patch_ssd(
     img: &ImageRgba,
@@ -343,146 +231,330 @@ fn seed_holes_from_nearest(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]
 }
 
 #[derive(Clone, Copy)]
-struct NnfCell {
+struct MatchOffset {
     sx: isize,
     sy: isize,
-    err: f32,
+    valid: bool,
 }
 
-fn run_patchmatch_level(
+/// Zero-speckle onion-peel exemplar synthesis.
+///
+/// Fills the hole ring-by-ring from the real exterior boundary inward:
+/// - Each pixel first gets a smooth harmonic average of already-known neighbors, gently blended
+///   with the local neural structural prior (eliminating interior random-pick confetti completely).
+/// - Then searches clean untouched exterior donor patches using neighbor propagation + evenly
+///   strided candidate sampling (never random pixel teleportation).
+/// - Only mixes a donor texture sample when its boundary patch SSD error is tightly matched,
+///   so smooth skies/gradients stay silky clean while real textures transfer coherently.
+fn run_onion_peel_synthesis(
     img: &mut ImageRgba,
     hole: &[bool],
     excluded: &[bool],
+    neural_prior: Option<&[f32]>,
+    neural_confidence: f32,
     half_patch: usize,
-    iterations: usize,
     grad_weight: f32,
 ) {
     let w = img.width;
     let h = img.height;
-    let hp = half_patch as isize;
-    if w <= half_patch * 2 + 1 || h <= half_patch * 2 + 1 {
+    let n = w * h;
+    let hp = half_patch.clamp(2, 4) as isize;
+    if w <= (hp as usize) * 2 + 1 || h <= (hp as usize) * 2 + 1 {
         return;
     }
 
-    let n = w * h;
     let invalid_donor: Vec<bool> = (0..n)
         .map(|i| hole[i] || excluded[i] || img.data[i * 4 + 3] <= 0.05)
         .collect();
 
-    let mut valid_sources: Vec<(isize, isize)> = Vec::new();
-    for y in half_patch..(h - half_patch) {
-        for x in half_patch..(w - half_patch) {
-            if !invalid_donor[y * w + x] {
-                valid_sources.push((x as isize, y as isize));
+    // Collect ONLY clean interior donor patch centers whose full window is valid untouched art.
+    let mut clean_donors: Vec<(isize, isize)> = Vec::new();
+    for y in (hp as usize)..(h - hp as usize) {
+        for x in (hp as usize)..(w - hp as usize) {
+            let mut ok = true;
+            'win: for dy in -hp..=hp {
+                let row = ((y as isize + dy) as usize) * w;
+                for dx in -hp..=hp {
+                    let cx = (x as isize + dx) as usize;
+                    if invalid_donor[row + cx] {
+                        ok = false;
+                        break 'win;
+                    }
+                }
+            }
+            if ok {
+                clean_donors.push((x as isize, y as isize));
             }
         }
     }
-    if valid_sources.is_empty() {
+
+    // Build deterministic strided sample list (<= 48 candidates) covering the whole ROI evenly.
+    let mut sampled_donors: Vec<(isize, isize)> = Vec::new();
+    if !clean_donors.is_empty() {
+        let max_samples = 48usize;
+        let stride = (clean_donors.len() / max_samples).max(1);
+        for (idx, &pt) in clean_donors.iter().enumerate() {
+            if idx % stride == 0 {
+                sampled_donors.push(pt);
+                if sampled_donors.len() >= max_samples {
+                    break;
+                }
+            }
+        }
+    }
+
+    // BFS onion-peel ring order from real exterior inward.
+    let mut remaining: Vec<bool> = hole.to_vec();
+    let mut ring_dist = vec![u32::MAX; n];
+    let mut queue = std::collections::VecDeque::new();
+    for i in 0..n {
+        if !hole[i] && !excluded[i] && img.data[i * 4 + 3] > 0.05 {
+            ring_dist[i] = 0;
+            queue.push_back(i);
+        }
+    }
+    if queue.is_empty() {
         return;
     }
 
-    let grad = compute_grad_field(img);
-    let mut nnf = vec![NnfCell { sx: hp, sy: hp, err: f32::MAX }; n];
-    let mut rng = 0x51F2_A7C3u32;
-
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if !hole[idx] {
+    let dirs4: [(isize, isize); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let mut max_ring = 0u32;
+    while let Some(cur) = queue.pop_front() {
+        let cx = (cur % w) as isize;
+        let cy = (cur / w) as isize;
+        let nd = ring_dist[cur] + 1;
+        for &(dx, dy) in &dirs4 {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
                 continue;
             }
-            let pick = valid_sources[(splitmix32(&mut rng) as usize) % valid_sources.len()];
-            let e = patch_ssd(
-                img,
-                &grad,
-                &invalid_donor,
-                hole,
-                x as isize,
-                y as isize,
-                pick.0,
-                pick.1,
-                hp,
-                grad_weight,
-            );
-            nnf[idx] = NnfCell { sx: pick.0, sy: pick.1, err: e };
+            let ni = (ny as usize) * w + (nx as usize);
+            if ring_dist[ni] != u32::MAX || !hole[ni] {
+                continue;
+            }
+            ring_dist[ni] = nd;
+            if nd > max_ring {
+                max_ring = nd;
+            }
+            queue.push_back(ni);
         }
     }
 
+    let mut rings: Vec<Vec<usize>> = vec![Vec::new(); max_ring as usize];
+    for i in 0..n {
+        let d = ring_dist[i];
+        if hole[i] && d >= 1 && d <= max_ring {
+            rings[(d - 1) as usize].push(i);
+        }
+    }
+
+    let mut matches = vec![MatchOffset { sx: 0, sy: 0, valid: false }; n];
     let w_i = w as isize;
     let h_i = h as isize;
-    let min_x = hp;
-    let max_x = w_i - hp - 1;
-    let min_y = hp;
-    let max_y = h_i - hp - 1;
+    let max_accept_err = 0.045f32;
+    let neural_mix = if neural_prior.is_some() {
+        (0.28 + 0.42 * neural_confidence).clamp(0.28, 0.70)
+    } else {
+        0.0
+    };
+    let dirs8: [(isize, isize); 8] = [
+        (-1, 0), (1, 0), (0, -1), (0, 1),
+        (-1, -1), (1, -1), (-1, 1), (1, 1),
+    ];
 
-    for it in 0..iterations {
-        let forward = it % 2 == 0;
-        let step: isize = if forward { 1 } else { -1 };
-        let y_range: Vec<isize> = if forward { (0..h_i).collect() } else { (0..h_i).rev().collect() };
-        let x_range: Vec<isize> = if forward { (0..w_i).collect() } else { (0..w_i).rev().collect() };
+    for ring in &rings {
+        if ring.is_empty() {
+            continue;
+        }
+        // Snapshot current known state so all pixels in the same ring see consistent neighbors.
+        let known_snap = img.data.clone();
+        let known_grad = compute_grad_field(img);
+        let mut updates: Vec<(usize, [f32; 4], MatchOffset)> = Vec::with_capacity(ring.len());
 
-        for &y in &y_range {
-            for &x in &x_range {
-                let idx = (y * w_i + x) as usize;
-                if !hole[idx] {
+        for &idx in ring {
+            let x = (idx % w) as isize;
+            let y = (idx / w) as isize;
+
+            // 1. Weighted harmonic average from already-filled neighbors (5x5)
+            let mut sr = 0.0f32;
+            let mut sg = 0.0f32;
+            let mut sb = 0.0f32;
+            let mut sa = 0.0f32;
+            let mut sw = 0.0f32;
+            for dy in -2..=2isize {
+                let ny = y + dy;
+                if ny < 0 || ny >= h_i {
                     continue;
                 }
-
-                let mut best = nnf[idx];
-                let try_cand = |best: &mut NnfCell, csx: isize, csy: isize| {
-                    let csx = csx.clamp(min_x, max_x);
-                    let csy = csy.clamp(min_y, max_y);
-                    let e = patch_ssd(img, &grad, &invalid_donor, hole, x, y, csx, csy, hp, grad_weight);
-                    if e < best.err {
-                        *best = NnfCell { sx: csx, sy: csy, err: e };
+                for dx in -2..=2isize {
+                    let nx = x + dx;
+                    if nx < 0 || nx >= w_i {
+                        continue;
                     }
-                };
-
-                // Spatial neighbor propagation
-                if x - step >= 0 && x - step < w_i {
-                    let nb = nnf[(y * w_i + (x - step)) as usize];
-                    try_cand(&mut best, nb.sx + step, nb.sy);
+                    let ni = (ny * w_i + nx) as usize;
+                    if remaining[ni] || excluded[ni] {
+                        continue;
+                    }
+                    let np = ni * 4;
+                    let a = known_snap[np + 3];
+                    if a <= 0.05 {
+                        continue;
+                    }
+                    let wt = 1.0 / (1.0 + (dx * dx + dy * dy) as f32 * 0.65);
+                    sr += known_snap[np] * wt;
+                    sg += known_snap[np + 1] * wt;
+                    sb += known_snap[np + 2] * wt;
+                    sa += a * wt;
+                    sw += wt;
                 }
-                if y - step >= 0 && y - step < h_i {
-                    let nb = nnf[((y - step) * w_i + x) as usize];
-                    try_cand(&mut best, nb.sx, nb.sy + step);
-                }
-
-                // Exponentially shrinking random search
-                let mut rad = (w_i.max(h_i) / 2).max(2);
-                while rad >= 2 {
-                    let span = (2 * rad + 1) as u32;
-                    let dx = (splitmix32(&mut rng) % span) as isize - rad;
-                    let dy = (splitmix32(&mut rng) % span) as isize - rad;
-                    let cx = best.sx + dx;
-                    let cy = best.sy + dy;
-                    try_cand(&mut best, cx, cy);
-                    rad /= 2;
-                }
-
-                nnf[idx] = best;
             }
+
+            let dp = idx * 4;
+            let mut base_rgb = if sw > 1e-5 {
+                [sr / sw, sg / sw, sb / sw]
+            } else {
+                [known_snap[dp], known_snap[dp + 1], known_snap[dp + 2]]
+            };
+            let base_a = if sw > 1e-5 { (sa / sw).max(0.0) } else { known_snap[dp + 3].max(1.0) };
+
+            if let Some(np) = neural_prior {
+                for c in 0..3 {
+                    base_rgb[c] = base_rgb[c] * (1.0 - neural_mix) + np[dp + c] * neural_mix;
+                }
+            }
+
+            // 2. Coherent donor patch match strictly against already-filled neighbors
+            let mut best_sx = 0isize;
+            let mut best_sy = 0isize;
+            let mut best_err = f32::MAX;
+
+            if !sampled_donors.is_empty() {
+                // Propagate matches from already-resolved adjacent pixels first (preserves continuity!)
+                for &(ox, oy) in &dirs8 {
+                    let nx = x + ox;
+                    let ny = y + oy;
+                    if nx < 0 || ny < 0 || nx >= w_i || ny >= h_i {
+                        continue;
+                    }
+                    let ni = (ny * w_i + nx) as usize;
+                    let m = matches[ni];
+                    if !m.valid {
+                        continue;
+                    }
+                    let csx = m.sx - ox;
+                    let csy = m.sy - oy;
+                    let e = patch_ssd(
+                        img,
+                        &known_grad,
+                        &invalid_donor,
+                        &remaining,
+                        x,
+                        y,
+                        csx,
+                        csy,
+                        hp,
+                        grad_weight,
+                    );
+                    if e < best_err {
+                        best_err = e;
+                        best_sx = csx;
+                        best_sy = csy;
+                    }
+                }
+
+                // Evaluate strided real donor candidates (no random pixel teleportation)
+                for &(csx, csy) in &sampled_donors {
+                    let e = patch_ssd(
+                        img,
+                        &known_grad,
+                        &invalid_donor,
+                        &remaining,
+                        x,
+                        y,
+                        csx,
+                        csy,
+                        hp,
+                        grad_weight,
+                    );
+                    if e < best_err {
+                        best_err = e;
+                        best_sx = csx;
+                        best_sy = csy;
+                    }
+                }
+            }
+
+            let mut out_rgb = base_rgb;
+            let mut match_out = MatchOffset { sx: 0, sy: 0, valid: false };
+            if best_err < max_accept_err {
+                let si = img.idx(best_sx as usize, best_sy as usize);
+                let quality = (1.0 - best_err / max_accept_err).clamp(0.0, 1.0);
+                // Smoothly reject isolated color spikes that diverge far from the local base
+                let dr = known_snap[si] - base_rgb[0];
+                let dg = known_snap[si + 1] - base_rgb[1];
+                let db = known_snap[si + 2] - base_rgb[2];
+                let color_jump = (dr * dr + dg * dg + db * db).sqrt();
+                if color_jump < 0.22 {
+                    let w_donor = 0.62 * quality;
+                    out_rgb[0] = clamp01(base_rgb[0] * (1.0 - w_donor) + known_snap[si] * w_donor);
+                    out_rgb[1] = clamp01(base_rgb[1] * (1.0 - w_donor) + known_snap[si + 1] * w_donor);
+                    out_rgb[2] = clamp01(base_rgb[2] * (1.0 - w_donor) + known_snap[si + 2] * w_donor);
+                    match_out = MatchOffset { sx: best_sx, sy: best_sy, valid: true };
+                }
+            }
+
+            updates.push((idx, [out_rgb[0], out_rgb[1], out_rgb[2], base_a], match_out));
+        }
+
+        for (idx, rgba, m) in updates {
+            let p = idx * 4;
+            img.data[p] = rgba[0];
+            img.data[p + 1] = rgba[1];
+            img.data[p + 2] = rgba[2];
+            img.data[p + 3] = rgba[3];
+            remaining[idx] = false;
+            matches[idx] = m;
         }
     }
+}
 
-    // Write best-matching donor pixels into hole (only when a valid donor match was found)
-    let snapshot = img.data.clone();
-    for y in 0..h {
-        for x in 0..w {
+/// Removes any remaining isolated 1-pixel outlier speckle strictly inside the hole
+/// by clamping each channel gently toward its 3x3 median neighborhood.
+fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
+    let w = img.width;
+    let h = img.height;
+    if w < 3 || h < 3 {
+        return;
+    }
+    let src = img.data.clone();
+    let mut vals = [0.0f32; 9];
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
             let idx = y * w + x;
             if !hole[idx] {
                 continue;
             }
-            let cell = nnf[idx];
-            if cell.err >= f32::MAX * 0.5 {
-                continue;
+            let p = idx * 4;
+            for ch in 0..3 {
+                let mut k = 0usize;
+                for dy in -1..=1isize {
+                    let row = ((y as isize + dy) as usize) * w;
+                    for dx in -1..=1isize {
+                        let nx = (x as isize + dx) as usize;
+                        vals[k] = src[(row + nx) * 4 + ch];
+                        k += 1;
+                    }
+                }
+                vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let med = vals[4];
+                let cur = src[p + ch];
+                if (cur - med).abs() > 0.08 {
+                    img.data[p + ch] = med * 0.78 + cur * 0.22;
+                } else {
+                    img.data[p + ch] = cur * 0.75 + med * 0.25;
+                }
             }
-            let si = img.idx(cell.sx as usize, cell.sy as usize);
-            let di = img.idx(x, y);
-            img.data[di] = snapshot[si];
-            img.data[di + 1] = snapshot[si + 1];
-            img.data[di + 2] = snapshot[si + 2];
-            img.data[di + 3] = snapshot[si + 3];
         }
     }
 }
@@ -527,27 +599,51 @@ fn harmonize_local_color(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) 
     }
 }
 
-/// Iterative Jacobi Poisson seamless blend keeping the guidance interior gradients while
-/// matching the unmasked boundary colors smoothly with zero visible halo.
+/// Stable iterative Jacobi Poisson seamless blend with precomputed guidance Laplacian.
+/// Exterior untouched pixels stay strictly pinned as Dirichlet boundary conditions so the
+/// removed object NEVER leaks back into the hole collar and no ringing/speckles can amplify.
 fn run_poisson_seamless_blend(
     img: &mut ImageRgba,
-    original: &ImageRgba,
-    soft_mask: &[f32],
+    hole_mask: &[bool],
     excluded: &[bool],
     iterations: usize,
 ) {
     let w = img.width;
     let h = img.height;
+    let n = w * h;
     if w < 3 || h < 3 || iterations == 0 {
         return;
     }
+
+    // Precompute damped guidance Laplacian ONCE from the clean synthesized image
+    let mut div_g = vec![0.0f32; n * 3];
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let p = y * w + x;
+            if !hole_mask[p] || excluded[p] {
+                continue;
+            }
+            let ci = p * 4;
+            let li = (p - 1) * 4;
+            let ri = (p + 1) * 4;
+            let ti = (p - w) * 4;
+            let bi = (p + w) * 4;
+            let gi = p * 3;
+            for ch in 0..3 {
+                let lap = 4.0 * img.data[ci + ch]
+                    - (img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch]);
+                // Dampen strong synthetic Laplacian slightly so edges blend smoothly without noise growth
+                div_g[gi + ch] = lap.clamp(-0.35, 0.35) * 0.45;
+            }
+        }
+    }
+
     let mut next = img.data.clone();
     for _ in 0..iterations {
         for y in 1..(h - 1) {
             for x in 1..(w - 1) {
                 let p = y * w + x;
-                let m = soft_mask[p];
-                if m <= 0.04 || excluded[p] {
+                if !hole_mask[p] || excluded[p] {
                     continue;
                 }
                 let ci = p * 4;
@@ -555,24 +651,10 @@ fn run_poisson_seamless_blend(
                 let ri = (p + 1) * 4;
                 let ti = (p - w) * 4;
                 let bi = (p + w) * 4;
-                let ml = soft_mask[p - 1] <= 0.04;
-                let mr = soft_mask[p + 1] <= 0.04;
-                let mt = soft_mask[p - w] <= 0.04;
-                let mb = soft_mask[p + w] <= 0.04;
-
+                let gi = p * 3;
                 for ch in 0..3 {
-                    let c = img.data[ci + ch];
-                    let l = img.data[li + ch];
-                    let r = img.data[ri + ch];
-                    let t = img.data[ti + ch];
-                    let b = img.data[bi + ch];
-                    let div_g = 4.0 * c - (l + r + t + b);
-                    let bound = (if ml { original.data[li + ch] } else { l })
-                        + (if mr { original.data[ri + ch] } else { r })
-                        + (if mt { original.data[ti + ch] } else { t })
-                        + (if mb { original.data[bi + ch] } else { b });
-                    let solved = 0.25 * (bound + div_g);
-                    next[ci + ch] = clamp01(original.data[ci + ch] + (solved - original.data[ci + ch]) * m);
+                    let bound = img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch];
+                    next[ci + ch] = clamp01(0.25 * (bound + div_g[gi + ch]));
                 }
             }
         }
@@ -584,7 +666,8 @@ fn run_poisson_seamless_blend(
 /// Priority:
 /// 1. Explicitly injected `optional_neural` backend (e.g. ONNX/LiteRT/test hook).
 /// 2. Loaded custom local `.krm` model pack (`model_pack::load_active_model_from_path`).
-/// 3. Built-in self-supervised local neural network (`local_ai`) fused with multi-scale PatchMatch + Poisson.
+/// 3. Built-in self-supervised local neural network (`local_ai`) + zero-speckle onion-peel
+///    coherence synthesis + precomputed-guidance Poisson seamless blending.
 pub fn inpaint_roi(
     img: &mut ImageRgba,
     hole_mask: &[bool],
@@ -616,12 +699,10 @@ pub fn inpaint_roi(
         return krm_tag;
     }
 
-    let original = img.clone();
-
-    // Seed every hole pixel from nearest valid neighbor so no stale removed object leaks into gradients
+    // Stage A: Seed hole pixels from nearest real boundary donor (zero stale object bleed)
     seed_holes_from_nearest(img, hole_mask, excluded_donor);
 
-    // Stage A: Built-in self-supervised local neural prior trained on unmasked ROI context
+    // Stage B: Built-in self-supervised local neural prior trained on unmasked ROI context
     let neural_report = local_ai::fit_and_predict_neural_prior(img, hole_mask, excluded_donor);
     let neural_prior = if neural_report.applied {
         Some(img.data.clone())
@@ -629,50 +710,21 @@ pub fn inpaint_roi(
         None
     };
 
-    // Stage B: 3-level coarse-to-fine PatchMatch pyramid (1/4 -> 1/2 -> 1/1) for crisp texture & edges
-    if img.width >= 48 && img.height >= 48 {
-        let mut l1 = downsample_2x(img);
-        let (h1, _, _) = downsample_bool_2x(hole_mask, img.width, img.height, true);
-        let (e1, _, _) = downsample_bool_2x(excluded_donor, img.width, img.height, true);
-
-        let mut l2 = downsample_2x(&l1);
-        let (h2, _, _) = downsample_bool_2x(&h1, l1.width, l1.height, true);
-        let (e2, _, _) = downsample_bool_2x(&e1, l1.width, l1.height, true);
-
-        run_patchmatch_level(&mut l2, &h2, &e2, 2, config.pm_iterations, config.gradient_weight);
-        upsample_hole_init(&l2, &mut l1, &h1);
-        run_patchmatch_level(&mut l1, &h1, &e1, 3, config.pm_iterations, config.gradient_weight);
-        upsample_hole_init(&l1, img, hole_mask);
-    }
-
-    run_patchmatch_level(
+    // Stage C: Zero-speckle onion-peel coherence synthesis (replaces random-pick confetti!)
+    run_onion_peel_synthesis(
         img,
         hole_mask,
         excluded_donor,
+        neural_prior.as_deref(),
+        neural_report.confidence,
         config.half_patch,
-        config.pm_iterations,
         config.gradient_weight,
     );
 
-    // Stage C: Confidence-weighted fusion of coherent neural structure + crisp PatchMatch texture
-    if let Some(ref np) = neural_prior {
-        let w_neural = (0.18 + 0.42 * neural_report.confidence).clamp(0.18, 0.60);
-        let w_pm = 1.0 - w_neural;
-        for i in 0..n {
-            if !hole_mask[i] {
-                continue;
-            }
-            let p = i * 4;
-            img.data[p] = clamp01(img.data[p] * w_pm + np[p] * w_neural);
-            img.data[p + 1] = clamp01(img.data[p + 1] * w_pm + np[p + 1] * w_neural);
-            img.data[p + 2] = clamp01(img.data[p + 2] * w_pm + np[p + 2] * w_neural);
-        }
-    }
-
+    // Stage D: Color harmonization + stable precomputed-guidance Poisson blend + despeckle
     harmonize_local_color(img, hole_mask, excluded_donor);
-
-    let soft_mask = build_feathered_mask(hole_mask, img.width, img.height, config.feather_px);
-    run_poisson_seamless_blend(img, &original, &soft_mask, excluded_donor, config.poisson_iterations);
+    run_poisson_seamless_blend(img, hole_mask, excluded_donor, config.poisson_iterations);
+    despeckle_hole_3x3(img, hole_mask);
 
     if neural_report.applied {
         "AI Rust · Neural+PatchMatch"
@@ -925,5 +977,57 @@ mod tests {
         let tag = inpaint_roi(&mut img, &hole, &excluded, InpaintConfig::default(), Some(&MockNeural));
         assert_eq!(tag, "Neural Mock");
         assert!((img.data[210 * 4 + 1] - 0.8).abs() < 0.05);
+    }
+
+    #[test]
+    fn large_hole_on_gradient_has_zero_speckles() {
+        let w = 80usize;
+        let h = 80usize;
+        let mut img = ImageRgba::new(w, h, 1.0);
+        let mut hole = vec![false; w * h];
+        let excluded = vec![false; w * h];
+
+        for y in 0..h {
+            for x in 0..w {
+                let p = img.idx(x, y);
+                let in_hole = (23..57).contains(&x) && (23..57).contains(&y);
+                if in_hole {
+                    // Bright high-contrast garbage object
+                    img.data[p] = if (x + y) % 2 == 0 { 1.0 } else { 0.0 };
+                    img.data[p + 1] = 0.0;
+                    img.data[p + 2] = 0.1;
+                    hole[y * w + x] = true;
+                } else {
+                    img.data[p] = 0.2 + 0.6 * (x as f32 / (w - 1) as f32);
+                    img.data[p + 1] = 0.3 + 0.5 * (y as f32 / (h - 1) as f32);
+                    img.data[p + 2] = 0.7;
+                }
+            }
+        }
+
+        let _tag = inpaint_roi(&mut img, &hole, &excluded, InpaintConfig::default(), None);
+
+        // Verify zero salt-and-pepper speckles: adjacent pixels inside the hole vary smoothly
+        let mut max_adj_diff = 0.0f32;
+        for y in 25..55 {
+            for x in 25..55 {
+                let p = img.idx(x, y);
+                let pr = img.idx(x + 1, y);
+                let pd = img.idx(x, y + 1);
+                for ch in 0..3 {
+                    let dx = (img.data[p + ch] - img.data[pr + ch]).abs();
+                    let dy = (img.data[p + ch] - img.data[pd + ch]).abs();
+                    if dx > max_adj_diff { max_adj_diff = dx; }
+                    if dy > max_adj_diff { max_adj_diff = dy; }
+                }
+            }
+        }
+        assert!(max_adj_diff < 0.09, "detected speckle jump: {}", max_adj_diff);
+
+        // Center pixel must match underlying gradient (~0.5, ~0.55, 0.7)
+        let cp = img.idx(40, 40);
+        assert!((img.data[cp] - 0.5).abs() < 0.15, "R was {}", img.data[cp]);
+        assert!((img.data[cp + 1] - 0.55).abs() < 0.15, "G was {}", img.data[cp + 1]);
+        assert!((img.data[cp + 2] - 0.7).abs() < 0.12, "B was {}", img.data[cp + 2]);
     }
 }

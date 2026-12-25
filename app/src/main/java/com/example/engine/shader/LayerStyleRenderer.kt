@@ -17,6 +17,7 @@ import android.graphics.SweepGradient
 import android.graphics.Typeface
 import com.example.engine.model.BevelDirection
 import com.example.engine.model.BlendMode
+import com.example.engine.model.GradientColorStop
 import com.example.engine.model.GradientOverlayStyle
 import com.example.engine.model.InnerGlowSource
 import com.example.engine.model.LayerStyleSpec
@@ -38,6 +39,23 @@ import kotlin.math.sqrt
 object LayerStyleRenderer {
 
     private val patternCache = LinkedHashMap<String, Bitmap>(12, 0.75f, true)
+    private val embeddedPatternCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+
+    @Synchronized
+    fun registerEmbeddedPattern(id: String, bitmap: Bitmap) {
+        if (id.isBlank() || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+        embeddedPatternCache[id] = bitmap
+        while (embeddedPatternCache.size > 64) {
+            val oldest = embeddedPatternCache.keys.firstOrNull() ?: break
+            embeddedPatternCache.remove(oldest)
+        }
+    }
+
+    @Synchronized
+    fun getEmbeddedPattern(id: String?): Bitmap? {
+        if (id.isNullOrBlank()) return null
+        return embeddedPatternCache[id]?.takeIf { !it.isRecycled }
+    }
 
     /** Renders the under-layer effects (Drop Shadow + Outer Glow + Outer Stroke) into a transparent canvas sized w×h. */
     fun renderUnderEffects(
@@ -45,8 +63,9 @@ object LayerStyleRenderer {
         style: LayerStyleSpec,
         scale: Float
     ): Bitmap? {
-        val hasOuterStroke = style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE
-        if (!style.dropShadowEnabled && !style.outerGlowEnabled && !hasOuterStroke) return null
+        val hasOuterStroke = (style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE) ||
+            style.extraStrokes.any { it.position != StrokePosition.INSIDE }
+        if (!style.dropShadowEnabled && style.extraDropShadows.isEmpty() && !style.outerGlowEnabled && !hasOuterStroke) return null
 
         val w = alphaSource.width
         val h = alphaSource.height
@@ -65,6 +84,25 @@ object LayerStyleRenderer {
             val shadowColor = Color.argb(shadowAlpha, Color.red(style.dropShadowColor), Color.green(style.dropShadowColor), Color.blue(style.dropShadowColor))
 
             val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, style.dropShadowNoise)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
+            }
+            canvas.drawBitmap(alphaMask, dx, dy, p)
+            alphaMask.recycle()
+        }
+
+        // 1b. Extra Drop Shadows (dropShadowMulti)
+        for (ex in style.extraDropShadows) {
+            if (ex.opacity <= 0.005f) continue
+            val rad = ex.angleDeg * PI / 180.0
+            val dist = ex.distancePx * scale
+            val dx = (cos(rad) * dist).toFloat()
+            val dy = (sin(rad) * dist).toFloat()
+            val blur = (ex.blurPx * scale).coerceAtLeast(0.5f)
+            val spreadPx = (ex.spread * blur * 0.9f)
+            val shadowAlpha = (ex.opacity * 255f).toInt().coerceIn(0, 255)
+            val shadowColor = Color.argb(shadowAlpha, Color.red(ex.color), Color.green(ex.color), Color.blue(ex.color))
+            val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, 0f)
             val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
             }
@@ -100,11 +138,48 @@ object LayerStyleRenderer {
             glowBmp.recycle()
         }
 
-        // 3. Outside / Center Stroke
-        if (hasOuterStroke && style.strokeOpacity > 0.005f) {
+        // 3. Outside / Center Stroke (primary + frameFXMulti extras)
+        if (style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE && style.strokeOpacity > 0.005f) {
             val sw = (style.strokeWidthPx * scale).coerceAtLeast(1f)
             val strokeMask = drawSilhouetteStroke(alphaSource, sw, style.strokePosition == StrokePosition.OUTSIDE)
-            applyStrokeFillToMask(canvas, strokeMask, style, w, h, scale)
+            applyStrokeFillToMask(
+                canvas = canvas,
+                mask = strokeMask,
+                w = w,
+                h = h,
+                scale = scale,
+                fillType = style.strokeFillType,
+                color = style.strokeColor,
+                opacity = style.strokeOpacity,
+                gradientColors = style.strokeGradientColors,
+                gradientStops = style.strokeGradientStops,
+                gradientAngleDeg = style.strokeGradientAngleDeg,
+                gradientReverse = style.strokeGradientReverse,
+                patternKind = style.strokePatternKind,
+                patternId = null
+            )
+            strokeMask.recycle()
+        }
+        for (ex in style.extraStrokes) {
+            if (ex.position == StrokePosition.INSIDE || ex.opacity <= 0.005f) continue
+            val sw = (ex.widthPx * scale).coerceAtLeast(1f)
+            val strokeMask = drawSilhouetteStroke(alphaSource, sw, ex.position == StrokePosition.OUTSIDE)
+            applyStrokeFillToMask(
+                canvas = canvas,
+                mask = strokeMask,
+                w = w,
+                h = h,
+                scale = scale,
+                fillType = ex.fillType,
+                color = ex.color,
+                opacity = ex.opacity,
+                gradientColors = ex.gradientColors,
+                gradientStops = ex.gradientStops,
+                gradientAngleDeg = ex.gradientAngleDeg,
+                gradientReverse = ex.gradientReverse,
+                patternKind = style.strokePatternKind,
+                patternId = null
+            )
             strokeMask.recycle()
         }
 
@@ -117,8 +192,10 @@ object LayerStyleRenderer {
         style: LayerStyleSpec,
         scale: Float
     ): Bitmap? {
-        val hasInnerStroke = style.strokeEnabled && style.strokePosition == StrokePosition.INSIDE
+        val hasInnerStroke = (style.strokeEnabled && style.strokePosition == StrokePosition.INSIDE) ||
+            style.extraStrokes.any { it.position == StrokePosition.INSIDE }
         val needs = style.colorOverlayEnabled || style.gradientOverlayEnabled ||
+            style.extraGradientOverlays.isNotEmpty() ||
             style.patternOverlayEnabled || style.satinEnabled ||
             style.innerShadowEnabled || style.innerGlowEnabled ||
             style.bevelEmbossDeclared || hasInnerStroke
@@ -144,15 +221,37 @@ object LayerStyleRenderer {
             maskAndBlend(result, gradBmp, layerBitmap, style.gradientOverlayOpacity, style.gradientOverlayBlend)
             gradBmp.recycle()
         }
+        // Extra Gradient Overlays (gradientFillMulti)
+        for (ex in style.extraGradientOverlays) {
+            if (ex.opacity <= 0.005f) continue
+            val gradBmp = renderGradientOverlayBitmap(
+                w = w,
+                h = h,
+                rawColors = ex.colors,
+                rawStops = ex.colorStops,
+                gradStyle = ex.style,
+                angleDeg = ex.angleDeg,
+                scaleFactor = ex.scale,
+                reverse = ex.reverse,
+                dither = true
+            )
+            maskAndBlend(result, gradBmp, layerBitmap, ex.opacity, ex.blend)
+            gradBmp.recycle()
+        }
 
-        // Pattern Overlay (procedural tileable textures)
+        // Pattern Overlay (embedded VMA pattern when available, falling back to procedural tile)
         if (style.patternOverlayEnabled && style.patternOverlayOpacity > 0.005f) {
-            val tile = getOrCreatePatternTile(style.patternOverlayKind, style.patternOverlayScale)
+            val embedded = getEmbeddedPattern(style.patternOverlayId)
+            val tile = embedded ?: getOrCreatePatternTile(style.patternOverlayKind, style.patternOverlayScale)
             val patBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val pc = Canvas(patBmp)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            val shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            if (embedded != null) {
+                val s = style.patternOverlayScale.coerceIn(0.15f, 4f)
+                val m = Matrix().apply { setScale(s, s) }
+                shader.setLocalMatrix(m)
             }
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader }
             pc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
             maskAndBlend(result, patBmp, layerBitmap, style.patternOverlayOpacity, style.patternOverlayBlend)
             patBmp.recycle()
@@ -230,21 +329,61 @@ object LayerStyleRenderer {
             hiBmp.recycle()
             shBmp.recycle()
             if (style.bevelTextureEnabled && style.bevelTextureDepth > 0.02f) {
-                val texTile = getOrCreatePatternTile(style.bevelTextureKind, 0.8f)
+                val embeddedTex = getEmbeddedPattern(style.bevelTexturePatternId)
+                val texTile = embeddedTex ?: getOrCreatePatternTile(style.bevelTextureKind, 0.8f)
                 val texBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val tc = Canvas(texBmp)
-                val tp = Paint().apply { shader = BitmapShader(texTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) }
+                val tp = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    shader = BitmapShader(texTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                }
                 tc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tp)
                 maskAndBlend(result, texBmp, layerBitmap, style.bevelTextureDepth * 0.5f, BlendMode.OVERLAY)
                 texBmp.recycle()
             }
         }
 
-        // Inside Stroke
-        if (hasInnerStroke && style.strokeOpacity > 0.005f) {
+        // Inside Stroke (primary + frameFXMulti extras)
+        if (style.strokeEnabled && style.strokePosition == StrokePosition.INSIDE && style.strokeOpacity > 0.005f) {
             val sw = (style.strokeWidthPx * scale).coerceAtLeast(1f)
-            val strokeBmp = buildInnerEdgeBitmap(layerBitmap, style.strokeColor, 0f, 0f, sw * 0.7f, 0.9f)
-            applyStrokeFillToMask(canvas, strokeBmp, style, w, h, scale)
+            val strokeBmp = buildInnerEdgeBitmap(layerBitmap, Color.WHITE, 0f, 0f, sw * 0.7f, 0.9f)
+            applyStrokeFillToMask(
+                canvas = canvas,
+                mask = strokeBmp,
+                w = w,
+                h = h,
+                scale = scale,
+                fillType = style.strokeFillType,
+                color = style.strokeColor,
+                opacity = style.strokeOpacity,
+                gradientColors = style.strokeGradientColors,
+                gradientStops = style.strokeGradientStops,
+                gradientAngleDeg = style.strokeGradientAngleDeg,
+                gradientReverse = style.strokeGradientReverse,
+                patternKind = style.strokePatternKind,
+                patternId = null
+            )
+            strokeBmp.recycle()
+        }
+        for (ex in style.extraStrokes) {
+            if (ex.position != StrokePosition.INSIDE || ex.opacity <= 0.005f) continue
+            val sw = (ex.widthPx * scale).coerceAtLeast(1f)
+            val strokeBmp = buildInnerEdgeBitmap(layerBitmap, Color.WHITE, 0f, 0f, sw * 0.7f, 0.9f)
+            applyStrokeFillToMask(
+                canvas = canvas,
+                mask = strokeBmp,
+                w = w,
+                h = h,
+                scale = scale,
+                fillType = ex.fillType,
+                color = ex.color,
+                opacity = ex.opacity,
+                gradientColors = ex.gradientColors,
+                gradientStops = ex.gradientStops,
+                gradientAngleDeg = ex.gradientAngleDeg,
+                gradientReverse = ex.gradientReverse,
+                patternKind = style.strokePatternKind,
+                patternId = null
+            )
             strokeBmp.recycle()
         }
 
@@ -303,31 +442,42 @@ object LayerStyleRenderer {
         return out
     }
 
-    fun renderStyledGradientBitmap(w: Int, h: Int, style: LayerStyleSpec): Bitmap {
+    fun renderStyledGradientBitmap(w: Int, h: Int, style: LayerStyleSpec): Bitmap =
+        renderGradientOverlayBitmap(
+            w = w,
+            h = h,
+            rawColors = style.gradientOverlayColors,
+            rawStops = style.gradientOverlayColorStops,
+            gradStyle = style.gradientOverlayStyle,
+            angleDeg = style.gradientOverlayAngleDeg,
+            scaleFactor = style.gradientOverlayScale,
+            reverse = style.gradientOverlayReverse,
+            dither = style.gradientOverlayDither
+        )
+
+    private fun renderGradientOverlayBitmap(
+        w: Int,
+        h: Int,
+        rawColors: IntArray,
+        rawStops: List<GradientColorStop>,
+        gradStyle: GradientOverlayStyle,
+        angleDeg: Float,
+        scaleFactor: Float,
+        reverse: Boolean,
+        dither: Boolean
+    ): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val rawStops = style.gradientOverlayColorStops
-        val (colors, positions) = if (rawStops.size >= 2) {
-            val sorted = rawStops.sortedBy { it.position }
-            val cols = sorted.map { it.color }.toIntArray()
-            val pos = sorted.map { it.position.coerceIn(0f, 1f) }.toFloatArray()
-            if (style.gradientOverlayReverse) cols.reverse()
-            cols to pos
-        } else {
-            val baseCols = if (style.gradientOverlayColors.size >= 2) style.gradientOverlayColors.copyOf()
-            else intArrayOf(Color.BLACK, Color.WHITE)
-            if (style.gradientOverlayReverse) baseCols.reverse()
-            baseCols to null
-        }
+        val (colors, positions) = resolveGradientStops(rawColors, rawStops, reverse)
 
         val cx = w * 0.5f
         val cy = h * 0.5f
-        val rad = style.gradientOverlayAngleDeg * PI / 180.0
-        val len = sqrt((w * w + h * h).toDouble()).toFloat() * 0.5f * style.gradientOverlayScale.coerceIn(0.1f, 3f)
+        val rad = angleDeg * PI / 180.0
+        val len = sqrt((w * w + h * h).toDouble()).toFloat() * 0.5f * scaleFactor.coerceIn(0.1f, 3f)
         val dx = (cos(rad) * len).toFloat()
         val dy = (sin(rad) * len).toFloat()
 
-        val shader: Shader = when (style.gradientOverlayStyle) {
+        val shader: Shader = when (gradStyle) {
             GradientOverlayStyle.LINEAR -> LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, positions, Shader.TileMode.CLAMP)
             GradientOverlayStyle.RADIAL -> RadialGradient(cx, cy, len.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP)
             GradientOverlayStyle.ANGLE -> SweepGradient(cx, cy, colors, positions)
@@ -338,11 +488,29 @@ object LayerStyleRenderer {
                 setLocalMatrix(m)
             }
         }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or if (style.gradientOverlayDither) Paint.DITHER_FLAG else 0).apply {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or if (dither) Paint.DITHER_FLAG else 0).apply {
             this.shader = shader
         }
         c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         return bmp
+    }
+
+    private fun resolveGradientStops(
+        rawColors: IntArray,
+        rawStops: List<GradientColorStop>,
+        reverse: Boolean
+    ): Pair<IntArray, FloatArray?> {
+        return if (rawStops.size >= 2) {
+            val sorted = rawStops.sortedBy { it.position }
+            val cols = sorted.map { it.color }.toIntArray()
+            val pos = sorted.map { it.position.coerceIn(0f, 1f) }.toFloatArray()
+            if (reverse) cols.reverse()
+            cols to pos
+        } else {
+            val baseCols = if (rawColors.size >= 2) rawColors.copyOf() else intArrayOf(Color.BLACK, Color.WHITE)
+            if (reverse) baseCols.reverse()
+            baseCols to null
+        }
     }
 
     fun getOrCreatePatternTile(kind: PatternStyleKind, scale: Float): Bitmap {
@@ -447,26 +615,47 @@ object LayerStyleRenderer {
         return out
     }
 
-    private fun applyStrokeFillToMask(canvas: Canvas, mask: Bitmap, style: LayerStyleSpec, w: Int, h: Int, scale: Float) {
+    private fun applyStrokeFillToMask(
+        canvas: Canvas,
+        mask: Bitmap,
+        w: Int,
+        h: Int,
+        scale: Float,
+        fillType: StrokeFillType,
+        color: Int,
+        opacity: Float,
+        gradientColors: IntArray,
+        gradientStops: List<GradientColorStop>,
+        gradientAngleDeg: Float,
+        gradientReverse: Boolean,
+        patternKind: PatternStyleKind,
+        patternId: String?
+    ) {
         val fillBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val fc = Canvas(fillBmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        when (style.strokeFillType) {
-            StrokeFillType.COLOR -> fc.drawColor(style.strokeColor)
+        when (fillType) {
+            StrokeFillType.COLOR -> fc.drawColor(color)
             StrokeFillType.GRADIENT -> {
-                val cols = if (style.strokeGradientColors.size >= 2) style.strokeGradientColors else intArrayOf(Color.WHITE, Color.BLACK)
-                p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, null, Shader.TileMode.CLAMP)
+                val (cols, pos) = resolveGradientStops(gradientColors, gradientStops, gradientReverse)
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val rad = gradientAngleDeg * PI / 180.0
+                val len = sqrt((w * w + h * h).toDouble()).toFloat() * 0.5f
+                val dx = (cos(rad) * len).toFloat()
+                val dy = (sin(rad) * len).toFloat()
+                p.shader = LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, cols, pos, Shader.TileMode.CLAMP)
                 fc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
             }
             StrokeFillType.PATTERN -> {
-                val tile = getOrCreatePatternTile(style.strokePatternKind, scale.coerceAtLeast(0.5f))
+                val tile = getEmbeddedPattern(patternId) ?: getOrCreatePatternTile(patternKind, scale.coerceAtLeast(0.5f))
                 p.shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
                 fc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
             }
         }
         val maskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
         fc.drawBitmap(mask, 0f, 0f, maskP)
-        val outP = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (style.strokeOpacity * 255f).toInt().coerceIn(0, 255) }
+        val outP = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (opacity * 255f).toInt().coerceIn(0, 255) }
         canvas.drawBitmap(fillBmp, 0f, 0f, outP)
         fillBmp.recycle()
     }

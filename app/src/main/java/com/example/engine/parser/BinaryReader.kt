@@ -147,6 +147,13 @@ class BinaryReader(private val bytes: ByteArray) {
 /**
  * Subset of Adobe ActionDescriptor (v16) AST used by .atn, .asl, .grd, and PSD lfx2/TySh/SoLd.
  */
+data class DescriptorRefItem(
+    val form: String,
+    val name: String = "",
+    val classId: String = "",
+    val value: String = ""
+)
+
 sealed interface DescriptorValue {
     data class DoubleVal(val value: Double, val unit: String? = null) : DescriptorValue
     data class LongVal(val value: Long) : DescriptorValue
@@ -155,6 +162,7 @@ sealed interface DescriptorValue {
     data class EnumVal(val typeId: String, val valueId: String) : DescriptorValue
     data class ObjVal(val name: String, val classId: String, val entries: Map<String, DescriptorValue>) : DescriptorValue
     data class ListVal(val items: List<DescriptorValue>) : DescriptorValue
+    data class RefVal(val items: List<DescriptorRefItem>) : DescriptorValue
     data class RawVal(val tag: String, val size: Int) : DescriptorValue
 }
 
@@ -191,7 +199,7 @@ object AdobeDescriptorParser {
             "enum" -> DescriptorValue.EnumVal(reader.readIdString(), reader.readIdString())
             "Objc", "GlbO" -> readDescriptor(reader, depth)
             "VlLs" -> {
-                val count = reader.readInt().coerceIn(0, 256)
+                val count = reader.readInt().coerceIn(0, 512)
                 val items = ArrayList<DescriptorValue>(count)
                 for (i in 0 until count) {
                     if (!reader.hasRemaining(4)) break
@@ -207,32 +215,53 @@ object AdobeDescriptorParser {
                 DescriptorValue.RawVal("tdta", len)
             }
             "obj " -> {
-                // Skip reference structure safely by returning null if unknown length
                 val count = reader.readInt().coerceIn(0, 32)
+                val refs = ArrayList<DescriptorRefItem>(count)
                 for (i in 0 until count) {
                     if (!reader.hasRemaining(4)) break
                     val form = reader.readFourCC()
                     when (form) {
                         "prop" -> {
-                            reader.readUnicodeString(); reader.readIdString(); reader.readIdString()
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            val key = reader.readIdString()
+                            refs.add(DescriptorRefItem(form, n, cls, key))
                         }
                         "Clss" -> {
-                            reader.readUnicodeString(); reader.readIdString()
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            refs.add(DescriptorRefItem(form, n, cls))
                         }
                         "Enmr" -> {
-                            reader.readUnicodeString(); reader.readIdString(); reader.readIdString(); reader.readIdString()
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            val typeId = reader.readIdString()
+                            val valId = reader.readIdString()
+                            refs.add(DescriptorRefItem(form, n, cls, "$typeId:$valId"))
                         }
                         "rele" -> {
-                            reader.readUnicodeString(); reader.readIdString(); reader.readInt()
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            val off = reader.readInt()
+                            refs.add(DescriptorRefItem(form, n, cls, off.toString()))
                         }
-                        "Idnt", "indx" -> reader.readInt()
+                        "Idnt", "indx" -> {
+                            // Adobe spec: Unicode name + ClassID + 4-byte int identifier/index
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            val id = reader.readInt()
+                            refs.add(DescriptorRefItem(form, n, cls, id.toString()))
+                        }
                         "name" -> {
-                            reader.readUnicodeString(); reader.readIdString(); reader.readUnicodeString()
+                            val n = reader.readUnicodeString()
+                            val cls = reader.readIdString()
+                            val target = reader.readUnicodeString()
+                            refs.add(DescriptorRefItem(form, n, cls, target))
                         }
                         else -> return DescriptorValue.RawVal("obj:$form", 0)
                     }
                 }
-                DescriptorValue.RawVal("obj ", count)
+                DescriptorValue.RefVal(refs)
             }
             "alis" -> {
                 val len = reader.readInt().coerceIn(0, reader.remaining())
@@ -248,6 +277,25 @@ object AdobeDescriptorParser {
                 val len = reader.readInt().coerceIn(0, reader.remaining())
                 reader.skip(len)
                 DescriptorValue.RawVal("Pth ", len)
+            }
+            "ObAr" -> {
+                val arrCount = reader.readInt().coerceIn(0, 512)
+                reader.readUnicodeString()
+                val cls = reader.readIdString()
+                val ic = reader.readInt().coerceIn(0, 64)
+                for (i in 0 until ic) {
+                    if (!reader.hasRemaining(8)) break
+                    reader.readIdString()
+                    val vt = reader.readFourCC()
+                    if (vt == "UnFl") {
+                        reader.readFourCC()
+                        val vc = reader.readInt().coerceIn(0, 4096)
+                        reader.skip((vc * 8).coerceAtMost(reader.remaining()))
+                    } else {
+                        break
+                    }
+                }
+                DescriptorValue.RawVal("ObAr:$cls", arrCount)
             }
             else -> DescriptorValue.RawVal(typeTag, 0)
         }

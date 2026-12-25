@@ -473,4 +473,319 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertEquals("Emas Komik", pText.appliedStyleName)
     org.junit.Assert.assertEquals(false, pText.stylesExpanded)
   }
+
+  @org.junit.Test
+  fun psdBinarySpecAndAllExportsAreValid() {
+    val docW = 32
+    val docH = 24
+    val grp = com.example.engine.model.LayerNode(
+      id = "g1",
+      name = "Grup Utama",
+      kind = com.example.engine.model.LayerKind.GROUP,
+      blendMode = com.example.engine.model.BlendMode.PASS_THROUGH,
+      expanded = true
+    )
+    val childBmp = android.graphics.Bitmap.createBitmap(docW, docH, android.graphics.Bitmap.Config.ARGB_8888).apply {
+      eraseColor(android.graphics.Color.argb(180, 200, 80, 40))
+    }
+    val child = com.example.engine.model.LayerNode(
+      id = "l1",
+      name = "Lapisan Warna é",
+      kind = com.example.engine.model.LayerKind.RASTER,
+      parentId = "g1",
+      bitmap = childBmp,
+      blendMode = com.example.engine.model.BlendMode.NORMAL
+    )
+    val doc = com.example.engine.model.KromaDocument(
+      id = "d_spec",
+      name = "SpecCheck.psd",
+      width = docW,
+      height = docH,
+      layers = listOf(grp, child)
+    )
+    val merged = com.example.engine.shader.CompositorEngine.composite(doc, emptyMap(), maxDim = docW, showFallbackWireframe = false)
+
+    // 1. Validate layered PSD binary structure against Adobe Photoshop spec
+    val psdOut = java.io.ByteArrayOutputStream()
+    com.example.engine.export.PsdExporter.writeLayeredPsdV1(doc, merged, psdOut)
+    val psdBytes = psdOut.toByteArray()
+    val dis = java.io.DataInputStream(java.io.ByteArrayInputStream(psdBytes))
+    val sig = ByteArray(4).also { dis.readFully(it) }.toString(Charsets.US_ASCII)
+    org.junit.Assert.assertEquals("8BPS", sig)
+    org.junit.Assert.assertEquals(1, dis.readUnsignedShort()) // PSD v1
+    dis.skipBytes(6)
+    org.junit.Assert.assertEquals(4, dis.readUnsignedShort()) // RGBA
+    org.junit.Assert.assertEquals(docH, dis.readInt())
+    org.junit.Assert.assertEquals(docW, dis.readInt())
+    org.junit.Assert.assertEquals(8, dis.readUnsignedShort()) // 8 bpc
+    org.junit.Assert.assertEquals(3, dis.readUnsignedShort()) // RGB mode
+
+    org.junit.Assert.assertEquals(0, dis.readInt()) // Color mode data = 0
+    val imgResLen = dis.readInt()
+    org.junit.Assert.assertEquals(28, imgResLen)
+    org.junit.Assert.assertEquals("8BIM", ByteArray(4).also { dis.readFully(it) }.toString(Charsets.US_ASCII))
+    org.junit.Assert.assertEquals(0x03ED, dis.readUnsignedShort()) // 1005 ResolutionInfo
+    org.junit.Assert.assertEquals(0, dis.readUnsignedShort()) // empty Pascal name
+    org.junit.Assert.assertEquals(16, dis.readInt())
+    org.junit.Assert.assertEquals(72 shl 16, dis.readInt()) // hRes 72 PPI
+    dis.skipBytes(4)
+    org.junit.Assert.assertEquals(72 shl 16, dis.readInt()) // vRes 72 PPI
+    dis.skipBytes(4)
+
+    val layerMaskLen = dis.readInt()
+    org.junit.Assert.assertEquals(0, layerMaskLen % 2)
+    val layerInfoLen = dis.readInt()
+    org.junit.Assert.assertEquals(0, layerInfoLen % 4)
+    val layerCount = kotlin.math.abs(dis.readShort().toInt())
+    org.junit.Assert.assertEquals(3, layerCount) // divider + child + group header
+
+    // Verify no Layer Record uses "pass" directly (Photoshop requires "norm" in Layer Record)
+    for (i in 0 until layerCount) {
+      dis.skipBytes(16) // bounds
+      val chCount = dis.readUnsignedShort()
+      dis.skipBytes(chCount * 6) // channel id + length
+      val bSig = ByteArray(4).also { dis.readFully(it) }.toString(Charsets.US_ASCII)
+      val bKey = ByteArray(4).also { dis.readFully(it) }.toString(Charsets.US_ASCII)
+      org.junit.Assert.assertEquals("8BIM", bSig)
+      org.junit.Assert.assertNotEquals("Layer record must not use 'pass' directly", "pass", bKey)
+      dis.skipBytes(4) // opacity, clipping, flags, filler
+      val extraLen = dis.readInt()
+      org.junit.Assert.assertEquals(0, extraLen % 2)
+      dis.skipBytes(extraLen)
+    }
+
+    // 2. Verify all other export writers produce valid magic headers
+    val png = java.io.ByteArrayOutputStream().also {
+      assertTrue(com.example.engine.export.PsdExporter.writePng(merged, it))
+    }.toByteArray()
+    org.junit.Assert.assertEquals(0x89, png[0].toInt() and 0xFF)
+    org.junit.Assert.assertEquals('P'.code, png[1].toInt() and 0xFF)
+
+    val jpg = java.io.ByteArrayOutputStream().also {
+      assertTrue(com.example.engine.export.PsdExporter.writeJpg(merged, it))
+    }.toByteArray()
+    org.junit.Assert.assertEquals(0xFF, jpg[0].toInt() and 0xFF)
+    org.junit.Assert.assertEquals(0xD8, jpg[1].toInt() and 0xFF)
+
+    val webp = java.io.ByteArrayOutputStream().also {
+      assertTrue(com.example.engine.export.PsdExporter.writeWebp(merged, it))
+    }.toByteArray()
+    // Robolectric ShadowBitmap emits PNG fallback bytes for WebP; verify non-empty encoded payload
+    assertTrue("WebP output should be non-empty", webp.isNotEmpty())
+
+    val gif = java.io.ByteArrayOutputStream().also {
+      assertTrue(com.example.engine.export.PsdExporter.writeGif(merged, it))
+    }.toByteArray()
+    org.junit.Assert.assertEquals("GIF89a", gif.copyOfRange(0, 6).toString(Charsets.US_ASCII))
+
+    val pdf = java.io.ByteArrayOutputStream().also {
+      assertTrue(com.example.engine.export.PsdExporter.writePdf(merged, it))
+    }.toByteArray()
+    org.junit.Assert.assertEquals("%PDF-", pdf.copyOfRange(0, 5).toString(Charsets.US_ASCII))
+
+    val basicPsd = java.io.ByteArrayOutputStream().also {
+      com.example.engine.export.PsdExporter.writeBasicPsdV1(merged, it)
+    }.toByteArray()
+    org.junit.Assert.assertEquals("8BPS", basicPsd.copyOfRange(0, 4).toString(Charsets.US_ASCII))
+  }
+
+  @Test
+  fun `actionRunner executes comic cleaning selection CAF canvas and align ops`() {
+    val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(android.graphics.Color.rgb(40, 60, 80))
+    // Draw a white speech bubble rectangle in the center
+    for (y in 20..44) {
+      for (x in 20..44) {
+        bmp.setPixel(x, y, android.graphics.Color.WHITE)
+      }
+    }
+    val doc = com.example.engine.model.KromaDocument(
+      name = "ComicTest",
+      width = 64,
+      height = 64,
+      layers = listOf(
+        com.example.engine.model.LayerNode(
+          id = "bg",
+          name = "Background",
+          kind = com.example.engine.model.LayerKind.RASTER,
+          bitmap = bmp
+        )
+      )
+    )
+    val set = com.example.engine.model.ActionSet(
+      name = "Comic Ops",
+      steps = listOf(
+        com.example.engine.model.ActionStep(
+          name = "Color Range",
+          eventId = "ClrR",
+          tier = com.example.engine.model.CompatibilityTier.EMULATED,
+          op = com.example.engine.model.ActionOp.ColorRangeSelect(tone = "Hghl", limit = 200, fuzziness = 20)
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Expand",
+          eventId = "Expn",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.ModifySelection(deltaPx = 2f)
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Layer via Copy",
+          eventId = "CpTL",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.LayerViaCopy
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Align Center H",
+          eventId = "Algn",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.AlignLayer("AdCH")
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Select Background",
+          eventId = "slct",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.SelectLayerByName("Background", addToSelection = false)
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Fill Red",
+          eventId = "Fl  ",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.FillColor(android.graphics.Color.RED, 1f)
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Invert",
+          eventId = "Invs",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.InvertSelection
+        ),
+        com.example.engine.model.ActionStep(
+          name = "CAF",
+          eventId = "cafW",
+          tier = com.example.engine.model.CompatibilityTier.EMULATED,
+          op = com.example.engine.model.ActionOp.ContentAwareFill(sampleAllLayers = false)
+        ),
+        com.example.engine.model.ActionStep(
+          name = "Canvas Expand",
+          eventId = "CnvS",
+          tier = com.example.engine.model.CompatibilityTier.NATIVE_GPU,
+          op = com.example.engine.model.ActionOp.CanvasSizeAdjust(
+            deltaWidthPx = 16,
+            deltaHeightPx = 32,
+            relative = true,
+            extensionColor = android.graphics.Color.WHITE
+          )
+        )
+      )
+    )
+    val result = com.example.engine.shader.ActionRunner.executeSet(doc, set, activeLayerId = "bg")
+    org.junit.Assert.assertNull("Action set failed: ${result.report.failureReason}", result.report.failedStepName)
+    org.junit.Assert.assertEquals(80, result.document.width)
+    org.junit.Assert.assertEquals(96, result.document.height)
+    org.junit.Assert.assertEquals(2, result.document.layers.size)
+  }
+
+  @Test
+  fun `layerStyleRenderer renders multiFX and embedded pattern without crashing`() {
+    val pat = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+    pat.eraseColor(android.graphics.Color.rgb(20, 180, 220))
+    com.example.engine.shader.LayerStyleRenderer.registerEmbeddedPattern("test_pat_id", pat)
+    org.junit.Assert.assertNotNull(com.example.engine.shader.LayerStyleRenderer.getEmbeddedPattern("test_pat_id"))
+
+    val spec = com.example.engine.model.LayerStyleSpec(
+      dropShadowEnabled = true,
+      extraDropShadows = listOf(
+        com.example.engine.model.ExtraDropShadow(color = android.graphics.Color.RED, opacity = 0.6f, distancePx = 10f, blurPx = 6f)
+      ),
+      strokeEnabled = true,
+      strokeFillType = com.example.engine.model.StrokeFillType.GRADIENT,
+      strokeGradientColors = intArrayOf(android.graphics.Color.YELLOW, android.graphics.Color.MAGENTA),
+      strokeGradientAngleDeg = 45f,
+      strokeGradientReverse = true,
+      extraStrokes = listOf(
+        com.example.engine.model.ExtraStroke(widthPx = 6f, color = android.graphics.Color.BLACK, position = com.example.engine.model.StrokePosition.OUTSIDE),
+        com.example.engine.model.ExtraStroke(widthPx = 3f, color = android.graphics.Color.CYAN, position = com.example.engine.model.StrokePosition.INSIDE)
+      ),
+      gradientOverlayEnabled = true,
+      extraGradientOverlays = listOf(
+        com.example.engine.model.ExtraGradientOverlay(
+          colors = intArrayOf(android.graphics.Color.BLUE, android.graphics.Color.GREEN),
+          style = com.example.engine.model.GradientOverlayStyle.RADIAL,
+          opacity = 0.5f
+        )
+      ),
+      patternOverlayEnabled = true,
+      patternOverlayId = "test_pat_id",
+      patternOverlayName = "Test Pat"
+    )
+    assertTrue(spec.hasAnyActive())
+    val preview = com.example.engine.shader.LayerStyleRenderer.renderStylePreviewBitmap(spec, 64)
+    org.junit.Assert.assertEquals(64, preview.width)
+    org.junit.Assert.assertEquals(64, preview.height)
+    preview.recycle()
+  }
+
+  @Test
+  fun `real king_stl asl and SiiKomik atn parse cleanly when present`() {
+    val aslFile = java.io.File("/tmp/kroma_inspect/king_stl.asl")
+    if (aslFile.exists()) {
+      val styles = com.example.engine.parser.AslParser.parseLibrary("king stl.asl", aslFile.readBytes()).getOrThrow()
+      println("ASL parsed styles: ${styles.size}")
+      org.junit.Assert.assertEquals("Expected all 533 styles from king stl.asl", 533, styles.size)
+      val multiStroke = styles.count { it.spec.extraStrokes.isNotEmpty() }
+      val multiShadow = styles.count { it.spec.extraDropShadows.isNotEmpty() }
+      val multiGrad = styles.count { it.spec.extraGradientOverlays.isNotEmpty() }
+      val gradStroke = styles.count { it.spec.strokeEnabled && it.spec.strokeFillType == com.example.engine.model.StrokeFillType.GRADIENT }
+      val patStyles = styles.filter { it.spec.patternOverlayEnabled }
+      val patResolved = patStyles.count { com.example.engine.shader.LayerStyleRenderer.getEmbeddedPattern(it.spec.patternOverlayId) != null }
+      println("ASL multiStroke=$multiStroke multiShadow=$multiShadow multiGrad=$multiGrad gradStroke=$gradStroke patStyles=${patStyles.size} patResolved=$patResolved")
+      assertTrue("Expected extraStrokes from frameFXMulti", multiStroke > 0)
+      assertTrue("Expected extraDropShadows from dropShadowMulti", multiShadow > 0)
+      assertTrue("Expected extraGradientOverlays from gradientFillMulti", multiGrad > 0)
+      assertTrue("Expected gradient strokes", gradStroke > 0)
+      assertTrue("Expected embedded patterns registered for patternFill styles", patStyles.isNotEmpty() && patResolved > 0)
+      // Spot-check rendering the first 15 styles + multi-stroke + pattern styles
+      val samples = styles.take(15) + styles.filter { it.spec.extraStrokes.isNotEmpty() }.take(3) + patStyles.take(3)
+      for (s in samples) {
+        val bmp = com.example.engine.shader.LayerStyleRenderer.renderStylePreviewBitmap(s.spec, 64)
+        org.junit.Assert.assertEquals(64, bmp.width)
+        bmp.recycle()
+      }
+    }
+
+    val atnFile = java.io.File("/tmp/kroma_inspect/SiiKomik.atn")
+    if (atnFile.exists()) {
+      val sets = com.example.engine.parser.AtnParser.parseAll("SiiKomik.atn", atnFile.readBytes()).getOrThrow()
+      println("ATN parsed sets: ${sets.size} -> ${sets.map { "${it.name}(${it.steps.size})" }}")
+      org.junit.Assert.assertEquals("Expected all 15 actions from SiiKomik.atn", 15, sets.size)
+      val allOps = sets.flatMap { it.steps }.map { it.op }
+      assertTrue("Expected ColorRangeSelect", allOps.any { it is com.example.engine.model.ActionOp.ColorRangeSelect })
+      assertTrue("Expected ModifySelection", allOps.any { it is com.example.engine.model.ActionOp.ModifySelection })
+      assertTrue("Expected InvertSelection", allOps.any { it is com.example.engine.model.ActionOp.InvertSelection })
+      assertTrue("Expected ContentAwareFill", allOps.any { it is com.example.engine.model.ActionOp.ContentAwareFill })
+      assertTrue("Expected CanvasSizeAdjust", allOps.any { it is com.example.engine.model.ActionOp.CanvasSizeAdjust })
+      assertTrue("Expected MagicWandSelect", allOps.any { it is com.example.engine.model.ActionOp.MagicWandSelect })
+      assertTrue("Expected AlignLayer", allOps.any { it is com.example.engine.model.ActionOp.AlignLayer })
+      assertTrue("Expected SelectLayerByName", allOps.any { it is com.example.engine.model.ActionOp.SelectLayerByName })
+      assertTrue("Expected LayerViaCopy", allOps.any { it is com.example.engine.model.ActionOp.LayerViaCopy })
+
+      // Verify executing key SiiKomik actions against a sample comic page
+      val page = android.graphics.Bitmap.createBitmap(128, 192, android.graphics.Bitmap.Config.ARGB_8888)
+      page.eraseColor(android.graphics.Color.WHITE)
+      for (y in 40..150) for (x in 20..108) page.setPixel(x, y, android.graphics.Color.rgb(90, 90, 110))
+      for (y in 60..90) for (x in 35..90) page.setPixel(x, y, android.graphics.Color.WHITE)
+      val doc = com.example.engine.model.KromaDocument(
+        name = "Page1",
+        width = 128,
+        height = 192,
+        layers = listOf(
+          com.example.engine.model.LayerNode(id = "bg", name = "Background", kind = com.example.engine.model.LayerKind.RASTER, bitmap = page)
+        )
+      )
+      for (name in listOf("B. Balon Putih JPG White", "CAF", "First Banner")) {
+        val actionSet = sets.first { it.name.trim().endsWith(name, ignoreCase = true) }
+        val res = com.example.engine.shader.ActionRunner.executeSet(doc, actionSet, activeLayerId = "bg")
+        println("Executed '${actionSet.name}': executed=${res.report.executedSteps.size} skipped=${res.report.skippedSteps.size} fail=${res.report.failedStepName}:${res.report.failureReason}")
+        org.junit.Assert.assertNull("Action '$name' failed: ${res.report.failureReason}", res.report.failedStepName)
+      }
+    }
+  }
 }

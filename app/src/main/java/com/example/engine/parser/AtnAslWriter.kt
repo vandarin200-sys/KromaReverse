@@ -61,9 +61,11 @@ object AtnAslWriter {
                 out.writeByte(if (step.withDialog) 1 else 0) // dialogOptions
                 out.writeBytes("long")
                 out.writeBytes(encoded.eventId.padEnd(4, ' ').take(4))
-                writePascal(out, step.name.take(64).ifBlank { encoded.eventId })
+                val nameBytes = step.name.take(128).ifBlank { encoded.eventId }.toByteArray(Charsets.ISO_8859_1)
+                out.writeInt(nameBytes.size)
+                out.write(nameBytes)
                 if (encoded.descriptorBytes != null) {
-                    out.writeInt(1)
+                    out.writeInt(-1)
                     out.write(encoded.descriptorBytes)
                 } else {
                     out.writeInt(0)
@@ -265,7 +267,7 @@ object AtnAslWriter {
         return bos.toByteArray()
     }
 
-    /** Encodes a PSD `GdFl` (Gradient Fill) ActionDescriptor payload. */
+    /** Encodes a PSD `GdFl` (Gradient Fill) ActionDescriptor payload compliant with Adobe Photoshop. */
     fun encodeGradientFillBlock(colors: IntArray, angleDeg: Float): ByteArray {
         val bos = ByteArrayOutputStream()
         val o = DataOutputStream(bos)
@@ -274,10 +276,19 @@ object AtnAslWriter {
         writeUnicode(o, "")
         writeId(o, "gradientLayer")
         o.writeInt(3)
-        writeId(o, "Angl"); o.writeBytes("UntF"); o.writeBytes("#Ang"); o.writeDouble(angleDeg.toDouble())
+        writeAngle(o, "Angl", angleDeg.toDouble())
         writeEnum(o, "Type", "GrdT", "Lnr ")
-        writeId(o, "Grad"); o.writeBytes("Objc"); writeUnicode(o, "Custom"); writeId(o, "Grdn")
-        o.writeInt(1)
+        writeCompleteGradient(o, safeCols)
+        return bos.toByteArray()
+    }
+
+    private fun writeCompleteGradient(o: DataOutputStream, colors: IntArray) {
+        val safeCols = if (colors.size >= 2) colors else intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+        writeId(o, "Grad"); o.writeBytes("Objc"); writeUnicode(o, "Gradient"); writeId(o, "Grdn")
+        o.writeInt(5)
+        writeId(o, "Nm  "); o.writeBytes("TEXT"); writeUnicode(o, "Custom")
+        writeEnum(o, "GrdF", "GrdF", "CstS")
+        writeId(o, "Intr"); o.writeBytes("doub"); o.writeDouble(4096.0)
         writeId(o, "Clrs"); o.writeBytes("VlLs"); o.writeInt(safeCols.size)
         safeCols.forEachIndexed { idx, col ->
             o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "Clrt")
@@ -287,7 +298,19 @@ object AtnAslWriter {
             writeId(o, "Lctn"); o.writeBytes("long"); o.writeInt((idx * 4096) / (safeCols.size - 1).coerceAtLeast(1))
             writeId(o, "Mdpn"); o.writeBytes("long"); o.writeInt(50)
         }
-        return bos.toByteArray()
+        writeId(o, "Trns"); o.writeBytes("VlLs"); o.writeInt(2)
+        // Start transparency stop
+        o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "TrnS")
+        o.writeInt(3)
+        writePercent(o, "Opct", 100.0)
+        writeId(o, "Lctn"); o.writeBytes("long"); o.writeInt(0)
+        writeId(o, "Mdpn"); o.writeBytes("long"); o.writeInt(50)
+        // End transparency stop
+        o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "TrnS")
+        o.writeInt(3)
+        writePercent(o, "Opct", 100.0)
+        writeId(o, "Lctn"); o.writeBytes("long"); o.writeInt(4096)
+        writeId(o, "Mdpn"); o.writeBytes("long"); o.writeInt(50)
     }
 
     private fun writeLefxBody(d: DataOutputStream, spec: LayerStyleSpec, masterFxVisible: Boolean = true) {
@@ -297,107 +320,117 @@ object AtnAslWriter {
         val writers = mutableListOf<(DataOutputStream) -> Unit>()
         writers.add { o -> writePercent(o, "Scl ", 100.0) }
         writers.add { o -> writeBool(o, "masterFXSwitch", masterFxVisible) }
-        writers.add { o ->
-            writeId(o, "gagl"); o.writeBytes("doub"); o.writeDouble(spec.globalLightAngleDeg.toDouble())
-        }
+        writers.add { o -> writeAngle(o, "gagl", spec.globalLightAngleDeg.toDouble()) }
         if (spec.dropShadowEnabled) writers.add { o ->
             writeId(o, "DrSh"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "DrSh")
-            o.writeInt(8)
+            o.writeInt(10)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.dropShadowBlend))
+            writeRgb(o, "Clr ", spec.dropShadowColor)
             writePercent(o, "Opct", spec.dropShadowOpacity * 100.0)
-            writeDouble(o, "lagl", spec.dropShadowAngleDeg.toDouble())
+            writeBool(o, "uglg", false)
+            writeAngle(o, "lagl", spec.dropShadowAngleDeg.toDouble())
             writePixels(o, "Dstn", spec.dropShadowDistancePx.toDouble())
             writePercent(o, "Ckmt", spec.dropShadowSpread * 100.0)
             writePixels(o, "blur", spec.dropShadowBlurPx.toDouble())
-            writeRgb(o, "Clr ", spec.dropShadowColor)
         }
         if (spec.innerShadowEnabled) writers.add { o ->
             writeId(o, "IrSh"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "IrSh")
-            o.writeInt(7)
+            o.writeInt(9)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.innerShadowBlend))
+            writeRgb(o, "Clr ", spec.innerShadowColor)
             writePercent(o, "Opct", spec.innerShadowOpacity * 100.0)
-            writeDouble(o, "lagl", spec.innerShadowAngleDeg.toDouble())
+            writeBool(o, "uglg", false)
+            writeAngle(o, "lagl", spec.innerShadowAngleDeg.toDouble())
             writePixels(o, "Dstn", spec.innerShadowDistancePx.toDouble())
             writePixels(o, "blur", spec.innerShadowBlurPx.toDouble())
-            writeRgb(o, "Clr ", spec.innerShadowColor)
         }
         if (spec.outerGlowEnabled) writers.add { o ->
             writeId(o, "OrGl"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "OrGl")
-            o.writeInt(6)
+            o.writeInt(7)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.outerGlowBlend))
+            writeRgb(o, "Clr ", spec.outerGlowColor)
             writePercent(o, "Opct", spec.outerGlowOpacity * 100.0)
             writePercent(o, "Ckmt", spec.outerGlowSpread * 100.0)
             writePixels(o, "blur", spec.outerGlowBlurPx.toDouble())
-            writeRgb(o, "Clr ", spec.outerGlowColor)
         }
         if (spec.innerGlowEnabled) writers.add { o ->
             writeId(o, "IrGl"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "IrGl")
-            o.writeInt(5)
+            o.writeInt(6)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.innerGlowBlend))
+            writeRgb(o, "Clr ", spec.innerGlowColor)
             writePercent(o, "Opct", spec.innerGlowOpacity * 100.0)
             writePixels(o, "blur", spec.innerGlowBlurPx.toDouble())
-            writeRgb(o, "Clr ", spec.innerGlowColor)
         }
         if (spec.colorOverlayEnabled) writers.add { o ->
             writeId(o, "SoFi"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "SoFi")
-            o.writeInt(4)
+            o.writeInt(5)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.colorOverlayBlend))
-            writePercent(o, "Opct", spec.colorOverlayOpacity * 100.0)
             writeRgb(o, "Clr ", spec.colorOverlayColor)
+            writePercent(o, "Opct", spec.colorOverlayOpacity * 100.0)
         }
         if (spec.gradientOverlayEnabled) writers.add { o ->
             writeId(o, "GrFl"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "GrFl")
-            o.writeInt(5)
+            o.writeInt(7)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.gradientOverlayBlend))
             writePercent(o, "Opct", spec.gradientOverlayOpacity * 100.0)
-            writeDouble(o, "Angl", spec.gradientOverlayAngleDeg.toDouble())
-            writeId(o, "Grad"); o.writeBytes("Objc"); writeUnicode(o, "Custom"); writeId(o, "Grdn")
-            o.writeInt(1)
-            val cols = if (spec.gradientOverlayColorStops.size >= 2) spec.gradientOverlayColorStops.map { it.color }
-            else spec.gradientOverlayColors.toList()
-            writeId(o, "Clrs"); o.writeBytes("VlLs"); o.writeInt(cols.size)
-            cols.forEachIndexed { idx, col ->
-                o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "Clrt")
-                o.writeInt(2)
-                writeRgb(o, "Clr ", col)
-                writeId(o, "Lctn"); o.writeBytes("long"); o.writeInt((idx * 4096) / (cols.size - 1).coerceAtLeast(1))
-            }
+            writeEnum(o, "Type", "GrdT", "Lnr ")
+            writeAngle(o, "Angl", spec.gradientOverlayAngleDeg.toDouble())
+            val cols = if (spec.gradientOverlayColorStops.size >= 2) spec.gradientOverlayColorStops.map { it.color }.toIntArray()
+            else spec.gradientOverlayColors
+            writeCompleteGradient(o, cols)
         }
         if (spec.satinEnabled) writers.add { o ->
             writeId(o, "ChFX"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "ChFX")
-            o.writeInt(6)
+            o.writeInt(7)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.satinBlend))
-            writePercent(o, "Opct", spec.satinOpacity * 100.0)
-            writeDouble(o, "lagl", spec.satinAngleDeg.toDouble())
-            writePixels(o, "Dstn", spec.satinDistancePx.toDouble())
             writeRgb(o, "Clr ", spec.satinColor)
+            writePercent(o, "Opct", spec.satinOpacity * 100.0)
+            writeAngle(o, "lagl", spec.satinAngleDeg.toDouble())
+            writePixels(o, "Dstn", spec.satinDistancePx.toDouble())
         }
         if (spec.strokeEnabled) writers.add { o ->
             writeId(o, "FrFX"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "FrFX")
-            o.writeInt(6)
+            o.writeInt(9)
             writeBool(o, "enab", true)
-            writePixels(o, "Sz  ", spec.strokeWidthPx.toDouble())
+            writeBool(o, "present", true)
             writeEnum(o, "Styl", "FStl", spec.strokePosition.id)
+            writeEnum(o, "PntT", "FrFl", "SClr")
             writeEnum(o, "Md  ", "BlnM", adobeBlendEnum(spec.strokeBlend))
             writePercent(o, "Opct", spec.strokeOpacity * 100.0)
+            writePixels(o, "Sz  ", spec.strokeWidthPx.toDouble())
             writeRgb(o, "Clr ", spec.strokeColor)
+            writeBool(o, "overprint", false)
         }
         if (spec.bevelEmbossDeclared) writers.add { o ->
             writeId(o, "ebbl"); o.writeBytes("Objc"); writeUnicode(o, ""); writeId(o, "ebbl")
-            o.writeInt(6)
+            o.writeInt(13)
             writeBool(o, "enab", true)
+            writeBool(o, "present", true)
+            writeEnum(o, "hglM", "BlnM", "Scrn")
+            writeRgb(o, "hglC", 0xFFFFFFFF.toInt())
+            writePercent(o, "hglO", spec.bevelHighlightOpacity * 100.0)
+            writeEnum(o, "sdwM", "BlnM", "Mltp")
+            writeRgb(o, "sdwC", 0xFF000000.toInt())
+            writePercent(o, "sdwO", spec.bevelShadowOpacity * 100.0)
+            writeEnum(o, "bvlT", "bvlT", "SfBL")
+            writeEnum(o, "bvlS", "BESl", "InrB")
             writePercent(o, "dpth", spec.bevelDepth * 200.0)
             writePixels(o, "blur", spec.bevelSizePx.toDouble())
-            writeDouble(o, "lagl", spec.bevelAngleDeg.toDouble())
-            writePercent(o, "hglO", spec.bevelHighlightOpacity * 100.0)
-            writePercent(o, "sdwO", spec.bevelShadowOpacity * 100.0)
+            writeAngle(o, "lagl", spec.bevelAngleDeg.toDouble())
         }
 
         d.writeInt(writers.size)
@@ -414,8 +447,10 @@ object AtnAslWriter {
     }
 
     private fun writeUnicode(out: DataOutputStream, s: String) {
-        out.writeInt(s.length)
+        // Adobe Photoshop descriptors use null-terminated UTF-16BE Unicode strings
+        out.writeInt(s.length + 1)
         for (ch in s) out.writeChar(ch.code)
+        out.writeChar(0)
     }
 
     private fun writePascal(out: DataOutputStream, s: String) {
@@ -451,6 +486,10 @@ object AtnAslWriter {
         writeId(out, key); out.writeBytes("UntF"); out.writeBytes("#Pxl"); out.writeDouble(value)
     }
 
+    private fun writeAngle(out: DataOutputStream, key: String, degrees: Double) {
+        writeId(out, key); out.writeBytes("UntF"); out.writeBytes("#Ang"); out.writeDouble(degrees)
+    }
+
     private fun writeDouble(out: DataOutputStream, key: String, value: Double) {
         writeId(out, key); out.writeBytes("doub"); out.writeDouble(value)
     }
@@ -472,24 +511,24 @@ object AtnAslWriter {
         BlendMode.DARKEN -> "Drkn"
         BlendMode.MULTIPLY -> "Mltp"
         BlendMode.COLOR_BURN -> "CBrn"
-        BlendMode.LINEAR_BURN -> "lbrn"
-        BlendMode.DARKER_COLOR -> "dkCl"
+        BlendMode.LINEAR_BURN -> "linearBurn"
+        BlendMode.DARKER_COLOR -> "darkerColor"
         BlendMode.LIGHTEN -> "Lghn"
         BlendMode.SCREEN -> "Scrn"
         BlendMode.COLOR_DODGE -> "CDdg"
-        BlendMode.LINEAR_DODGE -> "lddg"
-        BlendMode.LIGHTER_COLOR -> "lgCl"
+        BlendMode.LINEAR_DODGE -> "linearDodge"
+        BlendMode.LIGHTER_COLOR -> "lighterColor"
         BlendMode.OVERLAY -> "Ovrl"
         BlendMode.SOFT_LIGHT -> "SftL"
         BlendMode.HARD_LIGHT -> "HrdL"
-        BlendMode.VIVID_LIGHT -> "vLit"
-        BlendMode.LINEAR_LIGHT -> "lLit"
-        BlendMode.PIN_LIGHT -> "pLit"
-        BlendMode.HARD_MIX -> "hMix"
+        BlendMode.VIVID_LIGHT -> "vividLight"
+        BlendMode.LINEAR_LIGHT -> "linearLight"
+        BlendMode.PIN_LIGHT -> "pinLight"
+        BlendMode.HARD_MIX -> "hardMix"
         BlendMode.DIFFERENCE -> "Dfrn"
         BlendMode.EXCLUSION -> "Xclu"
-        BlendMode.SUBTRACT -> "fsub"
-        BlendMode.DIVIDE -> "fdiv"
+        BlendMode.SUBTRACT -> "blendSubtraction"
+        BlendMode.DIVIDE -> "blendDivide"
         BlendMode.HUE -> "H   "
         BlendMode.SATURATION -> "Strt"
         BlendMode.COLOR -> "Clr "

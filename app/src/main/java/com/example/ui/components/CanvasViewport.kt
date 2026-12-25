@@ -162,6 +162,7 @@ fun CanvasViewport(
     onStrokeEnd: () -> Unit = {},
     onCancelStrokeForLoupe: () -> Unit = {},
     onBeginRemoveStroke: () -> Unit = {},
+    onCancelRemoveStroke: () -> Unit = {},
     onPaintRemove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEndCloneStroke: () -> Unit = {},
@@ -251,6 +252,7 @@ fun CanvasViewport(
     val latestOnStrokeEnd by rememberUpdatedState(onStrokeEnd)
     val latestOnCancelStrokeForLoupe by rememberUpdatedState(onCancelStrokeForLoupe)
     val latestOnBeginRemoveStroke by rememberUpdatedState(onBeginRemoveStroke)
+    val latestOnCancelRemoveStroke by rememberUpdatedState(onCancelRemoveStroke)
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnEndCloneStroke by rememberUpdatedState(onEndCloneStroke)
@@ -478,6 +480,9 @@ fun CanvasViewport(
                         (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
                     var pickedCloneSourceThisGesture = false
+                    var retouchStrokeStarted = false
+                    var pendingRetouchStartNorm: Pair<Float, Float>? = null
+                    val retouchSlopPx = max(viewConfiguration.touchSlop * 0.65f, with(density) { 8.dp.toPx() })
                     if (!isDraggingSplit && (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL)) {
                         screenToNorm(down.position)?.let { (nx, ny) ->
                             lassoNormPoints = listOf(nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))
@@ -498,23 +503,22 @@ fun CanvasViewport(
                             latestOnStrokeStart(downNorm.first, downNorm.second)
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
+                        // Defer Remove mask dot until single-finger intent is confirmed so 2-finger
+                        // rotate/pinch/pan never stamps accidental mask strokes.
                         activeCursorScreen = down.position
                         screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) {
-                                latestOnBeginRemoveStroke()
-                                latestOnPaintRemove(nx, ny)
-                            }
+                            if (nx in 0f..1f && ny in 0f..1f) pendingRetouchStartNorm = nx to ny
                         }
                     } else if (!isDraggingSplit && toolAtDown == CanvasTool.CLONE) {
                         activeCursorScreen = down.position
                         pickedCloneSourceThisGesture = latestCloneSettingSource
                         screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
+                            if (nx in 0f..1f && ny in 0f..1f) pendingRetouchStartNorm = nx to ny
                         }
                     } else if (!isDraggingSplit && (toolAtDown == CanvasTool.DODGE || toolAtDown == CanvasTool.BURN || toolAtDown == CanvasTool.SPONGE)) {
                         activeCursorScreen = down.position
                         screenToNorm(down.position, snap = false)?.let { (nx, ny) ->
-                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
+                            if (nx in 0f..1f && ny in 0f..1f) pendingRetouchStartNorm = nx to ny
                         }
                     }
 
@@ -614,7 +618,19 @@ fun CanvasViewport(
                                 activeCursorScreen = null
                                 latestOnStrokeEnd()
                             }
+                            if (retouchStrokeStarted && !strokeCancelledForMultitouch) {
+                                activeCursorScreen = null
+                                when (toolAtDown) {
+                                    CanvasTool.REMOVE -> latestOnCancelRemoveStroke()
+                                    CanvasTool.CLONE -> latestOnEndCloneStroke()
+                                    CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> latestOnEndToneRetouch()
+                                    else -> Unit
+                                }
+                                retouchStrokeStarted = false
+                            }
                             // Always cancel single-finger stroke & delta tracking once multitouch begins
+                            pendingRetouchStartNorm = null
+                            activeCursorScreen = null
                             strokeCancelledForMultitouch = true
                             dragRectStartNorm = null
                             dragRectEndNorm = null
@@ -728,14 +744,29 @@ fun CanvasViewport(
                                     CanvasTool.REMOVE -> {
                                         ch.consume()
                                         activeCursorScreen = ch.position
-                                        screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
-                                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
+                                        if (retouchStrokeStarted || totalMoved >= retouchSlopPx) {
+                                            if (!retouchStrokeStarted) {
+                                                retouchStrokeStarted = true
+                                                latestOnBeginRemoveStroke()
+                                                pendingRetouchStartNorm?.let { (sx, sy) ->
+                                                    latestOnPaintRemove(sx, sy)
+                                                }
+                                            }
+                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
+                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintRemove(nx, ny)
+                                            }
                                         }
                                     }
                                     CanvasTool.CLONE -> {
                                         ch.consume()
                                         activeCursorScreen = ch.position
-                                        if (!pickedCloneSourceThisGesture && !latestCloneSettingSource) {
+                                        if (!pickedCloneSourceThisGesture && !latestCloneSettingSource && (retouchStrokeStarted || totalMoved >= retouchSlopPx)) {
+                                            if (!retouchStrokeStarted) {
+                                                retouchStrokeStarted = true
+                                                pendingRetouchStartNorm?.let { (sx, sy) ->
+                                                    latestOnPaintClone(sx, sy)
+                                                }
+                                            }
                                             screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
                                                 if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
                                             }
@@ -744,8 +775,16 @@ fun CanvasViewport(
                                     CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> {
                                         ch.consume()
                                         activeCursorScreen = ch.position
-                                        screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
-                                            if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
+                                        if (retouchStrokeStarted || totalMoved >= retouchSlopPx) {
+                                            if (!retouchStrokeStarted) {
+                                                retouchStrokeStarted = true
+                                                pendingRetouchStartNorm?.let { (sx, sy) ->
+                                                    latestOnPaintToneRetouch(sx, sy)
+                                                }
+                                            }
+                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
+                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
+                                            }
                                         }
                                     }
                                     CanvasTool.LOUPE -> {
@@ -796,11 +835,30 @@ fun CanvasViewport(
                     } else if (strokeStarted && !strokeCancelledForMultitouch) {
                         latestOnStrokeEnd()
                     }
-                    if (toolAtDown == CanvasTool.CLONE) {
-                        latestOnEndCloneStroke()
-                    }
-                    if (toolAtDown == CanvasTool.DODGE || toolAtDown == CanvasTool.BURN || toolAtDown == CanvasTool.SPONGE) {
-                        latestOnEndToneRetouch()
+                    if (maxPointers == 1 && !strokeCancelledForMultitouch && !retouchStrokeStarted && pendingRetouchStartNorm != null && totalMoved < retouchSlopPx) {
+                        val (sx, sy) = pendingRetouchStartNorm!!
+                        when (toolAtDown) {
+                            CanvasTool.REMOVE -> {
+                                latestOnBeginRemoveStroke()
+                                latestOnPaintRemove(sx, sy)
+                            }
+                            CanvasTool.CLONE -> {
+                                latestOnPaintClone(sx, sy)
+                                latestOnEndCloneStroke()
+                            }
+                            CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> {
+                                latestOnPaintToneRetouch(sx, sy)
+                                latestOnEndToneRetouch()
+                            }
+                            else -> Unit
+                        }
+                    } else if (retouchStrokeStarted && !strokeCancelledForMultitouch) {
+                        if (toolAtDown == CanvasTool.CLONE) {
+                            latestOnEndCloneStroke()
+                        }
+                        if (toolAtDown == CanvasTool.DODGE || toolAtDown == CanvasTool.BURN || toolAtDown == CanvasTool.SPONGE) {
+                            latestOnEndToneRetouch()
+                        }
                     }
                     activeCursorScreen = null
                     rotationSnapped = false

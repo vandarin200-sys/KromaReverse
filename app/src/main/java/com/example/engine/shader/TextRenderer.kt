@@ -8,8 +8,13 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
@@ -100,10 +105,13 @@ object TextRenderer {
                 listOf(displayText)
             }
 
+            var globalOffset = 0
             val layouts = paragraphs.map { para ->
                 val safePara = para.ifEmpty { " " }
+                val styled = buildStyledCharSequence(safePara, state, globalOffset, strokePass = false)
+                globalOffset += para.length + 1
                 StaticLayout.Builder
-                    .obtain(safePara, 0, safePara.length, paint, wrapW)
+                    .obtain(styled, 0, styled.length, paint, wrapW)
                     .setAlignment(layoutAlignFor(state.align))
                     .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                     .setIncludePad(false)
@@ -130,9 +138,10 @@ object TextRenderer {
             // Rebuild single-width aligned layout matching tightContentW so LEFT/CENTER/RIGHT align cleanly inside the tight box
             val alignedW = tightContentW.roundToInt().coerceAtLeast(1)
             val alignedLayouts = if (layouts.size == 1 && layouts[0].lineCount == 1) {
+                val styledFull = buildStyledCharSequence(displayText, state, 0, strokePass = false)
                 listOf(
                     StaticLayout.Builder
-                        .obtain(displayText, 0, displayText.length, paint, alignedW)
+                        .obtain(styledFull, 0, styledFull.length, paint, alignedW)
                         .setAlignment(layoutAlignFor(state.align))
                         .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                         .setIncludePad(false)
@@ -141,10 +150,13 @@ object TextRenderer {
             } else {
                 // Multi-line: keep wrapW when user aligns left/center/right across lines, but measure tight box width
                 val tightW = maxLineW.roundToInt().coerceAtLeast(1)
+                var offsetCursor = 0
                 paragraphs.map { para ->
                     val safePara = para.ifEmpty { " " }
+                    val styled = buildStyledCharSequence(safePara, state, offsetCursor, strokePass = false)
+                    offsetCursor += para.length + 1
                     StaticLayout.Builder
-                        .obtain(safePara, 0, safePara.length, paint, tightW)
+                        .obtain(styled, 0, styled.length, paint, tightW)
                         .setAlignment(layoutAlignFor(state.align))
                         .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                         .setIncludePad(false)
@@ -205,7 +217,7 @@ object TextRenderer {
         )
 
         canvas.save()
-        canvas.translate(centerX, centerY)
+        canvas.translate(centerX, centerY + state.baselineShiftPx * scale)
         canvas.rotate(state.rotationDeg)
         canvas.scale(state.scaleX, state.scaleY)
 
@@ -352,13 +364,15 @@ object TextRenderer {
             canvas.save()
             canvas.translate(drawLeft, drawTop)
             var yCursor = 0f
+            var offsetCursor = 0
             measured.paragraphLayouts.forEachIndexed { idx, paraLayout ->
                 val rawPara = paragraphs.getOrElse(idx) { "" }.ifEmpty { " " }
+                val styledStroke = buildStyledCharSequence(rawPara, state, offsetCursor, strokePass = true)
                 canvas.save()
                 canvas.translate(0f, yCursor)
                 if (shadowPaint != null) {
                     val sLayout = StaticLayout.Builder
-                        .obtain(rawPara, 0, rawPara.length, shadowPaint, paraLayout.width)
+                        .obtain(styledStroke, 0, styledStroke.length, shadowPaint, paraLayout.width)
                         .setAlignment(layoutAlignFor(state.align))
                         .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                         .setIncludePad(false)
@@ -367,7 +381,7 @@ object TextRenderer {
                 }
                 if (strokePaint != null) {
                     val stLayout = StaticLayout.Builder
-                        .obtain(rawPara, 0, rawPara.length, strokePaint, paraLayout.width)
+                        .obtain(styledStroke, 0, styledStroke.length, strokePaint, paraLayout.width)
                         .setAlignment(layoutAlignFor(state.align))
                         .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                         .setIncludePad(false)
@@ -377,6 +391,7 @@ object TextRenderer {
                 paraLayout.draw(canvas)
                 canvas.restore()
                 yCursor += paraLayout.height.toFloat() + measured.paragraphGapPx
+                offsetCursor += rawPara.length + 1
             }
             canvas.restore()
         } else {
@@ -450,15 +465,53 @@ object TextRenderer {
         return out
     }
 
+    private fun buildStyledCharSequence(
+        segment: String,
+        state: TextBoxState,
+        globalOffset: Int,
+        strokePass: Boolean
+    ): CharSequence {
+        if (state.styledSpans.isEmpty() || segment.isEmpty()) return segment
+        val ss = SpannableString(segment)
+        for (sp in state.styledSpans) {
+            val localStart = (sp.start - globalOffset).coerceIn(0, segment.length)
+            val localEnd = (sp.end - globalOffset).coerceIn(0, segment.length)
+            if (localEnd <= localStart) continue
+            val wantBold = sp.bold == true
+            val wantItalic = sp.italic == true
+            val styleFlag = when {
+                wantBold && wantItalic -> Typeface.BOLD_ITALIC
+                wantBold -> Typeface.BOLD
+                wantItalic -> Typeface.ITALIC
+                else -> -1
+            }
+            if (styleFlag >= 0) {
+                ss.setSpan(StyleSpan(styleFlag), localStart, localEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (sp.fontSizeScale != 1f && sp.fontSizeScale in 0.4f..2.5f) {
+                ss.setSpan(RelativeSizeSpan(sp.fontSizeScale), localStart, localEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (!strokePass && sp.textColor != null) {
+                ss.setSpan(ForegroundColorSpan(sp.textColor), localStart, localEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        return ss
+    }
+
     private fun createTextPaint(
         state: TextBoxState,
         fontSize: Float,
         strokePass: Boolean,
         strokeW: Float = 0f
-    ): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    ): TextPaint = TextPaint(if (state.antiAlias) Paint.ANTI_ALIAS_FLAG else 0).apply {
+        isAntiAlias = state.antiAlias
         typeface = typefaceForState(state)
         textSize = fontSize
-        letterSpacing = state.letterSpacing.coerceIn(-0.1f, 0.8f)
+        letterSpacing = (state.letterSpacing + state.kerning).coerceIn(-0.12f, 0.9f)
+        fontFeatureSettings = buildString {
+            append(if (state.ligatures) "'liga' 1, 'clig' 1" else "'liga' 0, 'clig' 0")
+            if (state.kerning != 0f) append(", 'kern' 1")
+        }
         isUnderlineText = state.underline && !strokePass
         isStrikeThruText = state.strikethrough && !strokePass
         if (strokePass) {

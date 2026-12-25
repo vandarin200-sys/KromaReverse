@@ -342,7 +342,9 @@ object ActionStyleLibraryRepository {
         put("stOn", s.strokeEnabled); put("stClr", s.strokeColor); put("stW", s.strokeWidthPx)
         put("stOp", s.strokeOpacity); put("stPos", s.strokePosition.name); put("stBm", s.strokeBlend.name)
         put("stFill", s.strokeFillType.name); put("stGC", JSONArray(s.strokeGradientColors.toList()))
+        put("stGAng", s.strokeGradientAngleDeg); put("stGRev", s.strokeGradientReverse)
         put("stPat", s.strokePatternKind.name)
+        put("poName", s.patternOverlayName)
 
         put("bvOn", s.bevelEmbossDeclared); put("bvStyle", s.bevelStyle.name); put("bvTech", s.bevelTechnique.name)
         put("bvDir", s.bevelDirection.name); put("bvDepth", s.bevelDepth); put("bvSize", s.bevelSizePx)
@@ -352,6 +354,39 @@ object ActionStyleLibraryRepository {
         put("bvSMode", s.bevelShadowMode.name); put("bvSClr", s.bevelShadowColor); put("bvSOp", s.bevelShadowOpacity)
         put("bvCOn", s.bevelContourEnabled); put("bvTOn", s.bevelTextureEnabled)
         put("bvTKind", s.bevelTextureKind.name); put("bvTDepth", s.bevelTextureDepth)
+        put("bvTPatId", s.bevelTexturePatternId)
+        if (s.extraDropShadows.isNotEmpty()) {
+            put("exDS", JSONArray().apply {
+                s.extraDropShadows.forEach { d ->
+                    put(JSONObject().apply {
+                        put("c", d.color); put("op", d.opacity); put("bm", d.blend.name)
+                        put("ang", d.angleDeg); put("dist", d.distancePx); put("spr", d.spread); put("blur", d.blurPx)
+                    })
+                }
+            })
+        }
+        if (s.extraStrokes.isNotEmpty()) {
+            put("exST", JSONArray().apply {
+                s.extraStrokes.forEach { st ->
+                    put(JSONObject().apply {
+                        put("c", st.color); put("w", st.widthPx); put("op", st.opacity)
+                        put("pos", st.position.name); put("bm", st.blend.name); put("fill", st.fillType.name)
+                        put("gc", JSONArray(st.gradientColors.toList())); put("ang", st.gradientAngleDeg); put("rev", st.gradientReverse)
+                    })
+                }
+            })
+        }
+        if (s.extraGradientOverlays.isNotEmpty()) {
+            put("exGR", JSONArray().apply {
+                s.extraGradientOverlays.forEach { g ->
+                    put(JSONObject().apply {
+                        put("gc", JSONArray(g.colors.toList())); put("style", g.style.name)
+                        put("op", g.opacity); put("ang", g.angleDeg); put("sc", g.scale)
+                        put("rev", g.reverse); put("bm", g.blend.name)
+                    })
+                }
+            })
+        }
     }
 
     fun styleSpecFromJson(o: JSONObject): LayerStyleSpec {
@@ -484,7 +519,10 @@ object ActionStyleLibraryRepository {
             strokeBlend = bm("stBm", BlendMode.NORMAL),
             strokeFillType = runCatching { StrokeFillType.valueOf(o.optString("stFill")) }.getOrDefault(StrokeFillType.COLOR),
             strokeGradientColors = intArr("stGC", intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())),
+            strokeGradientAngleDeg = o.optDouble("stGAng", 90.0).toFloat(),
+            strokeGradientReverse = o.optBoolean("stGRev", false),
             strokePatternKind = pat("stPat", PatternStyleKind.HALFTONE),
+            patternOverlayName = o.optString("poName", ""),
 
             bevelEmbossDeclared = o.optBoolean("bvOn", false),
             bevelStyle = runCatching { BevelStyle.valueOf(o.optString("bvStyle")) }.getOrDefault(BevelStyle.INNER_BEVEL),
@@ -507,7 +545,56 @@ object ActionStyleLibraryRepository {
             bevelContourEnabled = o.optBoolean("bvCOn", false),
             bevelTextureEnabled = o.optBoolean("bvTOn", false),
             bevelTextureKind = pat("bvTKind", PatternStyleKind.FILM_GRAIN),
-            bevelTextureDepth = o.optDouble("bvTDepth", 0.35).toFloat()
+            bevelTextureDepth = o.optDouble("bvTDepth", 0.35).toFloat(),
+            bevelTexturePatternId = o.optString("bvTPatId", ""),
+            extraDropShadows = o.optJSONArray("exDS")?.let { a ->
+                List(a.length()) { i ->
+                    val d = a.optJSONObject(i) ?: JSONObject()
+                    com.example.engine.model.ExtraDropShadow(
+                        color = d.optInt("c", 0xFF000000.toInt()),
+                        opacity = d.optDouble("op", 0.5).toFloat(),
+                        blend = runCatching { BlendMode.valueOf(d.optString("bm")) }.getOrDefault(BlendMode.MULTIPLY),
+                        angleDeg = d.optDouble("ang", 135.0).toFloat(),
+                        distancePx = d.optDouble("dist", 8.0).toFloat(),
+                        spread = d.optDouble("spr", 0.0).toFloat(),
+                        blurPx = d.optDouble("blur", 12.0).toFloat()
+                    )
+                }
+            }.orEmpty(),
+            extraStrokes = o.optJSONArray("exST")?.let { a ->
+                List(a.length()) { i ->
+                    val st = a.optJSONObject(i) ?: JSONObject()
+                    val gc = st.optJSONArray("gc")?.let { ga -> IntArray(ga.length()) { ga.optInt(it) } }?.takeIf { it.size >= 2 }
+                        ?: intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())
+                    com.example.engine.model.ExtraStroke(
+                        color = st.optInt("c", 0xFFFFFFFF.toInt()),
+                        widthPx = st.optDouble("w", 2.0).toFloat(),
+                        opacity = st.optDouble("op", 1.0).toFloat(),
+                        position = runCatching { StrokePosition.valueOf(st.optString("pos")) }.getOrDefault(StrokePosition.OUTSIDE),
+                        blend = runCatching { BlendMode.valueOf(st.optString("bm")) }.getOrDefault(BlendMode.NORMAL),
+                        fillType = runCatching { StrokeFillType.valueOf(st.optString("fill")) }.getOrDefault(StrokeFillType.COLOR),
+                        gradientColors = gc,
+                        gradientAngleDeg = st.optDouble("ang", 90.0).toFloat(),
+                        gradientReverse = st.optBoolean("rev", false)
+                    )
+                }
+            }.orEmpty(),
+            extraGradientOverlays = o.optJSONArray("exGR")?.let { a ->
+                List(a.length()) { i ->
+                    val g = a.optJSONObject(i) ?: JSONObject()
+                    val gc = g.optJSONArray("gc")?.let { ga -> IntArray(ga.length()) { ga.optInt(it) } }?.takeIf { it.size >= 2 }
+                        ?: intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+                    com.example.engine.model.ExtraGradientOverlay(
+                        colors = gc,
+                        style = runCatching { GradientOverlayStyle.valueOf(g.optString("style")) }.getOrDefault(GradientOverlayStyle.LINEAR),
+                        opacity = g.optDouble("op", 1.0).toFloat(),
+                        angleDeg = g.optDouble("ang", 90.0).toFloat(),
+                        scale = g.optDouble("sc", 1.0).toFloat(),
+                        reverse = g.optBoolean("rev", false),
+                        blend = runCatching { BlendMode.valueOf(g.optString("bm")) }.getOrDefault(BlendMode.NORMAL)
+                    )
+                }
+            }.orEmpty()
         )
     }
 
@@ -620,6 +707,16 @@ object ActionStyleLibraryRepository {
             is ActionOp.FillColor -> { put("t", "Fill"); put("c", op.color); put("op", op.opacity) }
             is ActionOp.SelectOp -> { put("t", "Sel"); put("sh", op.shape.name); put("clr", op.clear) }
             is ActionOp.AddTextOp -> { put("t", "Text"); put("tx", op.text); put("sz", op.fontSizePx); put("c", op.color) }
+            is ActionOp.ColorRangeSelect -> { put("t", "ClrR"); put("tn", op.tone); put("lm", op.limit); put("fz", op.fuzziness) }
+            is ActionOp.ModifySelection -> { put("t", "ModSel"); put("d", op.deltaPx) }
+            is ActionOp.InvertSelection -> { put("t", "InvSel") }
+            is ActionOp.MagicWandSelect -> { put("t", "Wand"); put("x", op.xPx); put("y", op.yPx); put("tl", op.tolerance) }
+            is ActionOp.DeleteSelectionOrLayer -> { put("t", "DelSel") }
+            is ActionOp.ContentAwareFill -> { put("t", "CAF"); put("all", op.sampleAllLayers) }
+            is ActionOp.CanvasSizeAdjust -> { put("t", "CnvS"); put("dw", op.deltaWidthPx); put("dh", op.deltaHeightPx); put("rel", op.relative); put("c", op.extensionColor) }
+            is ActionOp.SelectLayerByName -> { put("t", "SelLyr"); put("nm", op.layerName); put("add", op.addToSelection) }
+            is ActionOp.LayerViaCopy -> { put("t", "CpLyr") }
+            is ActionOp.AlignLayer -> { put("t", "Algn"); put("a", op.alignment) }
             is ActionOp.UnsupportedAdobeStep -> { put("t", "Unsup"); put("ev", op.eventId); put("rs", op.reason) }
         }
     }
@@ -673,6 +770,16 @@ object ActionStyleLibraryRepository {
         "Fill" -> ActionOp.FillColor(o.optInt("c", 0xFF000000.toInt()), o.optDouble("op", 1.0).toFloat())
         "Sel" -> ActionOp.SelectOp(runCatching { SelectionShape.valueOf(o.optString("sh")) }.getOrDefault(SelectionShape.ALL), o.optBoolean("clr", false))
         "Text" -> ActionOp.AddTextOp(o.optString("tx", "Teks"), o.optDouble("sz", 64.0).toFloat(), o.optInt("c", 0xFF111214.toInt()))
+        "ClrR" -> ActionOp.ColorRangeSelect(o.optString("tn", "Hghl"), o.optInt("lm", 200), o.optInt("fz", 20))
+        "ModSel" -> ActionOp.ModifySelection(o.optDouble("d", 2.0).toFloat())
+        "InvSel" -> ActionOp.InvertSelection
+        "Wand" -> ActionOp.MagicWandSelect(o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optInt("tl", 16))
+        "DelSel" -> ActionOp.DeleteSelectionOrLayer
+        "CAF" -> ActionOp.ContentAwareFill(o.optBoolean("all", false))
+        "CnvS" -> ActionOp.CanvasSizeAdjust(o.optInt("dw", 0), o.optInt("dh", 0), o.optBoolean("rel", true), o.optInt("c", 0))
+        "SelLyr" -> ActionOp.SelectLayerByName(o.optString("nm", ""), o.optBoolean("add", false))
+        "CpLyr" -> ActionOp.LayerViaCopy
+        "Algn" -> ActionOp.AlignLayer(o.optString("a", "AdCH"))
         else -> ActionOp.UnsupportedAdobeStep(o.optString("ev", "raw "), o.optString("rs", "Operasi tidak didukung"))
     }
 

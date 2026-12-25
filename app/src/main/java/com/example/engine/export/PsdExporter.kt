@@ -17,6 +17,7 @@ import com.example.engine.parser.AtnAslWriter
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.TextRenderer
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.OutputStream
@@ -80,66 +81,155 @@ object PsdExporter {
         val textState: TextBoxState? = null
     )
 
+    private fun isValidBitmap(bitmap: Bitmap): Boolean =
+        !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0
+
     fun writePng(bitmap: Bitmap, out: OutputStream): Boolean {
-        return bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        if (!isValidBitmap(bitmap)) return false
+        val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        out.flush()
+        return ok
     }
 
     @Suppress("DEPRECATION")
     fun writeWebp(bitmap: Bitmap, out: OutputStream, quality: Int = 92): Boolean {
+        if (!isValidBitmap(bitmap)) return false
         val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            Bitmap.CompressFormat.WEBP_LOSSY
+            if (bitmap.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
         } else {
             Bitmap.CompressFormat.WEBP
         }
-        return bitmap.compress(format, quality.coerceIn(10, 100), out)
-    }
-
-    fun writePdf(bitmap: Bitmap, out: OutputStream): Boolean {
-        val pdf = android.graphics.pdf.PdfDocument()
-        return try {
-            val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(
-                bitmap.width.coerceAtLeast(1),
-                bitmap.height.coerceAtLeast(1),
-                1
-            ).create()
-            val page = pdf.startPage(pageInfo)
-            page.canvas.drawBitmap(bitmap, 0f, 0f, null)
-            pdf.finishPage(page)
-            pdf.writeTo(out)
-            true
-        } catch (_: Throwable) {
-            false
-        } finally {
-            pdf.close()
-        }
-    }
-
-    fun writeGif(bitmap: Bitmap, out: OutputStream): Boolean {
-        return GifEncoder.writeBitmapGif(bitmap, out)
-    }
-
-    fun writeJpg(bitmap: Bitmap, out: OutputStream, quality: Int = 92): Boolean {
-        val opaque = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(opaque)
-        canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(bitmap, 0f, 0f, null)
-        val ok = opaque.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), out)
-        opaque.recycle()
+        val ok = bitmap.compress(format, quality.coerceIn(10, 100), out)
+        out.flush()
         return ok
     }
 
+    fun writePdf(bitmap: Bitmap, out: OutputStream): Boolean {
+        if (!isValidBitmap(bitmap)) return false
+        val buf = ByteArrayOutputStream()
+        val nativeOk = runCatching {
+            val pdf = android.graphics.pdf.PdfDocument()
+            try {
+                val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(
+                    bitmap.width.coerceAtLeast(1),
+                    bitmap.height.coerceAtLeast(1),
+                    1
+                ).create()
+                val page = pdf.startPage(pageInfo)
+                page.canvas.drawColor(Color.WHITE)
+                page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                pdf.finishPage(page)
+                pdf.writeTo(buf)
+                buf.size() > 0
+            } finally {
+                runCatching { pdf.close() }
+            }
+        }.getOrDefault(false)
+        if (nativeOk) {
+            out.write(buf.toByteArray())
+            out.flush()
+            return true
+        }
+        return writePdf14Fallback(bitmap, out)
+    }
+
+    /** Self-contained PDF 1.4 single-page RGB image writer (DCTDecode JPEG XObject). */
+    private fun writePdf14Fallback(bitmap: Bitmap, out: OutputStream): Boolean {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val jpgBos = ByteArrayOutputStream()
+        if (!writeJpg(bitmap, jpgBos, quality = 94)) return false
+        val jpgBytes = jpgBos.toByteArray()
+        if (jpgBytes.isEmpty()) return false
+
+        val pdf = ByteArrayOutputStream()
+        val offsets = IntArray(6) // 1-based objects 1..5
+        fun writeAscii(s: String) = pdf.write(s.toByteArray(Charsets.US_ASCII))
+
+        writeAscii("%PDF-1.4\n%")
+        pdf.write(byteArrayOf(0xE2.toByte(), 0xE3.toByte(), 0xCF.toByte(), 0xD3.toByte(), '\n'.code.toByte()))
+
+        offsets[1] = pdf.size()
+        writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+        offsets[2] = pdf.size()
+        writeAscii("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+
+        offsets[3] = pdf.size()
+        writeAscii(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
+                "/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+        )
+
+        offsets[4] = pdf.size()
+        writeAscii(
+            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width $w /Height $h " +
+                "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgBytes.size} >>\nstream\n"
+        )
+        pdf.write(jpgBytes)
+        writeAscii("\nendstream\nendobj\n")
+
+        val contentStream = "q\n$w 0 0 $h 0 0 cm\n/Im0 Do\nQ\n".toByteArray(Charsets.US_ASCII)
+        offsets[5] = pdf.size()
+        writeAscii("5 0 obj\n<< /Length ${contentStream.size} >>\nstream\n")
+        pdf.write(contentStream)
+        writeAscii("endstream\nendobj\n")
+
+        val xrefOffset = pdf.size()
+        writeAscii("xref\n0 6\n0000000000 65535 f \n")
+        for (i in 1..5) {
+            writeAscii(String.format(java.util.Locale.US, "%010d 00000 n \n", offsets[i]))
+        }
+        writeAscii("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
+        out.write(pdf.toByteArray())
+        out.flush()
+        return true
+    }
+
+    fun writeGif(bitmap: Bitmap, out: OutputStream): Boolean {
+        if (!isValidBitmap(bitmap)) return false
+        val ok = GifEncoder.writeBitmapGif(bitmap, out)
+        out.flush()
+        return ok
+    }
+
+    fun writeJpg(bitmap: Bitmap, out: OutputStream, quality: Int = 94): Boolean {
+        if (!isValidBitmap(bitmap)) return false
+        val opaque = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(opaque)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(bitmap, 0f, 0f, null)
+            val ok = opaque.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), out)
+            out.flush()
+            ok
+        } finally {
+            opaque.recycle()
+        }
+    }
+
     fun writeBasicPsdV1(bitmap: Bitmap, out: OutputStream) {
-        val w = bitmap.width
-        val h = bitmap.height
+        if (!isValidBitmap(bitmap)) return
+        val w = bitmap.width.coerceIn(1, 30000)
+        val h = bitmap.height.coerceIn(1, 30000)
+        val src = if (bitmap.width != w || bitmap.height != h) {
+            Bitmap.createScaledBitmap(bitmap, w, h, true)
+        } else {
+            bitmap
+        }
         val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        try {
+            src.getPixels(pixels, 0, w, 0, 0, w, h)
+        } finally {
+            if (src !== bitmap) src.recycle()
+        }
 
-        val baos = ByteArrayOutputStream()
-        val dos = DataOutputStream(baos)
-
+        val dos = DataOutputStream(BufferedOutputStream(out))
         writeHeader(dos, w, h, channels = 4)
         dos.writeInt(0) // Color Mode Data Section
-        dos.writeInt(0) // Image Resources Section
+        val resBytes = encodeResolutionInfoResource(dpi = 72)
+        dos.writeInt(resBytes.size) // Image Resources Section
+        dos.write(resBytes)
         dos.writeInt(0) // Layer & Mask Information Section
 
         dos.writeShort(0) // Compression 0: Raw planar
@@ -159,50 +249,50 @@ object PsdExporter {
         dos.write(bPlane)
         dos.write(aPlane)
         dos.flush()
-
-        out.write(baos.toByteArray())
-        out.flush()
     }
 
     /**
      * Writes a layered PSD v1 compatible with Adobe Photoshop and lossless inside KromaReverse.
      */
     fun writeLayeredPsdV1(doc: KromaDocument, mergedBitmap: Bitmap, out: OutputStream) {
-        val docW = doc.width.coerceAtLeast(1)
-        val docH = doc.height.coerceAtLeast(1)
+        val docW = doc.width.coerceIn(1, 30000)
+        val docH = doc.height.coerceIn(1, 30000)
         val entries = buildPsdEntries(doc, docW, docH)
 
-        val baos = ByteArrayOutputStream()
-        val dos = DataOutputStream(baos)
+        val dos = DataOutputStream(BufferedOutputStream(out))
 
         // File Header (26 bytes)
         writeHeader(dos, docW, docH, channels = 4)
         // Color Mode Data Section
         dos.writeInt(0)
-        // Image Resources Section
-        dos.writeInt(0)
+        // Image Resources Section (standard 1005 ResolutionInfo 72x72 PPI)
+        val resBytes = encodeResolutionInfoResource(dpi = 72)
+        dos.writeInt(resBytes.size)
+        dos.write(resBytes)
 
-        // Layer & Mask Information Section
+        // Layer & Mask Information Section (streamed after computing exact layerInfo length)
         val layerInfoBytes = encodeLayerInfo(entries)
-        val layerMaskBos = ByteArrayOutputStream()
-        val layerMaskOut = DataOutputStream(layerMaskBos)
-        layerMaskOut.writeInt(layerInfoBytes.size)
-        layerMaskOut.write(layerInfoBytes)
-        layerMaskOut.writeInt(0) // Global layer mask info length
-        layerMaskOut.flush()
-        val layerMaskBytes = layerMaskBos.toByteArray()
-        dos.writeInt(layerMaskBytes.size)
-        dos.write(layerMaskBytes)
+        val layerMaskSectionLen = 4 + layerInfoBytes.size + 4 // layerInfoLen + data + globalLayerMaskLen
+        dos.writeInt(layerMaskSectionLen)
+        dos.writeInt(layerInfoBytes.size)
+        dos.write(layerInfoBytes)
+        dos.writeInt(0) // Global layer mask info length
 
         // Merged Image Data Section (PackBits RLE planar R, G, B, A matching docW x docH)
-        val scaledMerged = if (mergedBitmap.width != docW || mergedBitmap.height != docH) {
+        // White-matte RGB when alpha < 255 so Photoshop/Finder previews have clean edges without dark halos
+        val scaledMerged = if (!isValidBitmap(mergedBitmap)) {
+            Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+        } else if (mergedBitmap.width != docW || mergedBitmap.height != docH) {
             Bitmap.createScaledBitmap(mergedBitmap, docW, docH, true)
         } else {
             mergedBitmap
         }
         val mergedPixels = IntArray(docW * docH)
-        scaledMerged.getPixels(mergedPixels, 0, docW, 0, 0, docW, docH)
-        if (scaledMerged !== mergedBitmap) scaledMerged.recycle()
+        try {
+            scaledMerged.getPixels(mergedPixels, 0, docW, 0, 0, docW, docH)
+        } finally {
+            if (scaledMerged !== mergedBitmap) scaledMerged.recycle()
+        }
 
         val rPlane = ByteArray(mergedPixels.size)
         val gPlane = ByteArray(mergedPixels.size)
@@ -210,16 +300,43 @@ object PsdExporter {
         val aPlane = ByteArray(mergedPixels.size)
         for (i in mergedPixels.indices) {
             val c = mergedPixels[i]
-            rPlane[i] = Color.red(c).toByte()
-            gPlane[i] = Color.green(c).toByte()
-            bPlane[i] = Color.blue(c).toByte()
-            aPlane[i] = Color.alpha(c).toByte()
+            val a = (c ushr 24) and 0xFF
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            if (a < 255) {
+                val invA = 255 - a
+                rPlane[i] = ((r * a + 255 * invA + 127) / 255).toByte()
+                gPlane[i] = ((g * a + 255 * invA + 127) / 255).toByte()
+                bPlane[i] = ((b * a + 255 * invA + 127) / 255).toByte()
+            } else {
+                rPlane[i] = r.toByte()
+                gPlane[i] = g.toByte()
+                bPlane[i] = b.toByte()
+            }
+            aPlane[i] = a.toByte()
         }
         writePackBitsMergedImage(dos, listOf(rPlane, gPlane, bPlane, aPlane), docW, docH)
         dos.flush()
+    }
 
-        out.write(baos.toByteArray())
-        out.flush()
+    /** Encodes Photoshop Image Resource 1005 (0x03ED ResolutionInfo, fixed 16.16 PPI). */
+    private fun encodeResolutionInfoResource(dpi: Int = 72): ByteArray {
+        val bos = ByteArrayOutputStream(28)
+        val dos = DataOutputStream(bos)
+        val fixedDpi = dpi.coerceIn(1, 10000) shl 16
+        dos.writeBytes("8BIM")
+        dos.writeShort(0x03ED) // 1005: ResolutionInfo
+        dos.writeShort(0)      // Empty Pascal name padded to even (2 bytes)
+        dos.writeInt(16)       // Payload size
+        dos.writeInt(fixedDpi) // hRes (fixed 16.16)
+        dos.writeShort(1)      // hResUnit: pixels per inch
+        dos.writeShort(1)      // widthUnit: inches
+        dos.writeInt(fixedDpi) // vRes (fixed 16.16)
+        dos.writeShort(1)      // vResUnit: pixels per inch
+        dos.writeShort(1)      // heightUnit: inches
+        dos.flush()
+        return bos.toByteArray()
     }
 
     private fun writeHeader(dos: DataOutputStream, width: Int, height: Int, channels: Int) {
@@ -489,7 +606,9 @@ object PsdExporter {
                 out.writeInt(payload.size)
             }
             out.writeBytes("8BIM")
-            out.writeBytes(entry.blendMode.psdKey.padEnd(4, ' ').take(4))
+            // Adobe Photoshop requires "norm" in the Layer Record itself; "pass" belongs only inside lsct
+            val recordBlendKey = if (entry.blendMode == BlendMode.PASS_THROUGH) "norm" else entry.blendMode.psdKey
+            out.writeBytes(recordBlendKey.padEnd(4, ' ').take(4))
             out.writeByte((entry.opacity.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255))
             out.writeByte(if (entry.clipped) 1 else 0)
             out.writeByte(entry.flags)
@@ -507,9 +626,10 @@ object PsdExporter {
             }
         }
 
-        // Pad Layer Info section to even length
-        if (bos.size() % 2 != 0) {
-            out.writeByte(0)
+        // Pad Layer Info section to 4-byte boundary (satisfies both 2-byte and 4-byte PSD alignment rules)
+        val alignPad = (4 - (bos.size() % 4)) % 4
+        if (alignPad > 0) {
+            out.write(ByteArray(alignPad))
         }
         out.flush()
         return bos.toByteArray()
@@ -538,8 +658,11 @@ object PsdExporter {
         // Layer Blending Ranges (empty)
         out.writeInt(0)
 
-        // Pascal layer name padded to multiple of 4 bytes
-        val asciiName = entry.name.take(255).toByteArray(Charsets.ISO_8859_1)
+        // Pascal layer name (sanitized printable ASCII) padded to multiple of 4 bytes; full Unicode is in luni
+        val sanitized = entry.name.take(255).map { ch ->
+            if (ch.code in 0x20..0x7E) ch else '?'
+        }.joinToString("")
+        val asciiName = sanitized.toByteArray(Charsets.US_ASCII)
         out.writeByte(asciiName.size)
         out.write(asciiName)
         val totalNameBytes = 1 + asciiName.size
@@ -635,36 +758,69 @@ object PsdExporter {
     private fun encodePackBitsPlane(plane: ByteArray, width: Int, height: Int): ByteArray {
         val bos = ByteArrayOutputStream()
         val out = DataOutputStream(bos)
-        out.writeShort(1) // PackBits RLE
+        if (width <= 0 || height <= 0 || plane.isEmpty()) {
+            out.writeShort(0)
+            out.flush()
+            return bos.toByteArray()
+        }
         val encodedRows = ArrayList<ByteArray>(height)
+        var overflow = false
         for (y in 0 until height) {
             val row = plane.copyOfRange(y * width, (y + 1) * width)
-            encodedRows.add(encodePackBitsScanline(row))
+            val enc = encodePackBitsScanline(row)
+            if (enc.size > 0xFFFF) {
+                overflow = true
+                break
+            }
+            encodedRows.add(enc)
         }
-        for (row in encodedRows) {
-            out.writeShort(row.size)
-        }
-        for (row in encodedRows) {
-            out.write(row)
+        if (overflow) {
+            out.writeShort(0) // Fall back to Raw uncompressed when a scanline exceeds 16-bit byte count
+            out.write(plane)
+        } else {
+            out.writeShort(1) // PackBits RLE
+            for (row in encodedRows) {
+                out.writeShort(row.size)
+            }
+            for (row in encodedRows) {
+                out.write(row)
+            }
         }
         out.flush()
         return bos.toByteArray()
     }
 
     private fun writePackBitsMergedImage(out: DataOutputStream, planes: List<ByteArray>, width: Int, height: Int) {
-        out.writeShort(1) // PackBits RLE
+        if (width <= 0 || height <= 0 || planes.isEmpty()) {
+            out.writeShort(0)
+            return
+        }
         val allRows = ArrayList<ByteArray>(planes.size * height)
-        for (plane in planes) {
+        var overflow = false
+        outer@ for (plane in planes) {
             for (y in 0 until height) {
                 val row = plane.copyOfRange(y * width, (y + 1) * width)
-                allRows.add(encodePackBitsScanline(row))
+                val enc = encodePackBitsScanline(row)
+                if (enc.size > 0xFFFF) {
+                    overflow = true
+                    break@outer
+                }
+                allRows.add(enc)
             }
         }
-        for (row in allRows) {
-            out.writeShort(row.size)
-        }
-        for (row in allRows) {
-            out.write(row)
+        if (overflow) {
+            out.writeShort(0) // Fall back to Raw uncompressed when a scanline exceeds 16-bit byte count
+            for (plane in planes) {
+                out.write(plane)
+            }
+        } else {
+            out.writeShort(1) // PackBits RLE
+            for (row in allRows) {
+                out.writeShort(row.size)
+            }
+            for (row in allRows) {
+                out.write(row)
+            }
         }
     }
 

@@ -215,6 +215,9 @@ data class LayerStyleSpec(
     val strokeBlend: BlendMode = BlendMode.NORMAL,
     val strokeFillType: StrokeFillType = StrokeFillType.COLOR,
     val strokeGradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
+    val strokeGradientStops: List<GradientColorStop> = emptyList(),
+    val strokeGradientAngleDeg: Float = 90f,
+    val strokeGradientReverse: Boolean = false,
     val strokePatternKind: PatternStyleKind = PatternStyleKind.HALFTONE,
 
     // --- Bevel & Emboss ---
@@ -240,6 +243,13 @@ data class LayerStyleSpec(
     val bevelTextureEnabled: Boolean = false,
     val bevelTextureKind: PatternStyleKind = PatternStyleKind.FILM_GRAIN,
     val bevelTextureDepth: Float = 0.35f,
+    val bevelTexturePatternId: String = "",
+
+    // --- Multi-FX stacks (Photoshop CC frameFXMulti / dropShadowMulti / gradientFillMulti) ---
+    val patternOverlayName: String = "",
+    val extraDropShadows: List<ExtraDropShadow> = emptyList(),
+    val extraStrokes: List<ExtraStroke> = emptyList(),
+    val extraGradientOverlays: List<ExtraGradientOverlay> = emptyList(),
 
     val globalLightAngleDeg: Float = 120f
 ) {
@@ -250,32 +260,34 @@ data class LayerStyleSpec(
     fun hasAnyActive(): Boolean =
         dropShadowEnabled || innerShadowEnabled || outerGlowEnabled || innerGlowEnabled ||
             colorOverlayEnabled || gradientOverlayEnabled || patternOverlayEnabled ||
-            satinEnabled || strokeEnabled || bevelEmbossDeclared || hasBlendIfActive()
+            satinEnabled || strokeEnabled || bevelEmbossDeclared || hasBlendIfActive() ||
+            extraDropShadows.isNotEmpty() || extraStrokes.isNotEmpty() || extraGradientOverlays.isNotEmpty()
 
     fun activeCount(): Int = listOf(
         dropShadowEnabled, innerShadowEnabled, outerGlowEnabled, innerGlowEnabled,
         colorOverlayEnabled, gradientOverlayEnabled, patternOverlayEnabled,
         satinEnabled, strokeEnabled, bevelEmbossDeclared, hasBlendIfActive()
-    ).count { it }
+    ).count { it } + extraDropShadows.size + extraStrokes.size + extraGradientOverlays.size
 
     fun activeTier(): CompatibilityTier = when {
         bevelEmbossDeclared || satinEnabled || patternOverlayEnabled -> CompatibilityTier.EMULATED
-        innerShadowEnabled || innerGlowEnabled || outerGlowEnabled || gradientOverlayEnabled || hasBlendIfActive() -> CompatibilityTier.EMULATED
+        innerShadowEnabled || innerGlowEnabled || outerGlowEnabled || gradientOverlayEnabled ||
+            extraGradientOverlays.isNotEmpty() || hasBlendIfActive() -> CompatibilityTier.EMULATED
         else -> CompatibilityTier.NATIVE_GPU
     }
 
     fun summaryLabels(): List<String> = buildList {
         if (hasBlendIfActive()) add("Blend If")
-        if (dropShadowEnabled) add("Drop Shadow")
+        if (dropShadowEnabled) add(if (extraDropShadows.isNotEmpty()) "Drop Shadow ×${1 + extraDropShadows.size}" else "Drop Shadow")
         if (innerShadowEnabled) add("Inner Shadow")
         if (outerGlowEnabled) add("Outer Glow")
         if (innerGlowEnabled) add("Inner Glow")
         if (bevelEmbossDeclared) add("Bevel")
         if (satinEnabled) add("Satin")
         if (colorOverlayEnabled) add("Color Overlay")
-        if (gradientOverlayEnabled) add("Gradient")
-        if (patternOverlayEnabled) add("Pattern")
-        if (strokeEnabled) add("Stroke ${strokeWidthPx.toInt()}px")
+        if (gradientOverlayEnabled) add(if (extraGradientOverlays.isNotEmpty()) "Gradient ×${1 + extraGradientOverlays.size}" else "Gradient")
+        if (patternOverlayEnabled) add(if (patternOverlayName.isNotBlank()) "Pattern: $patternOverlayName" else "Pattern")
+        if (strokeEnabled) add(if (extraStrokes.isNotEmpty()) "Stroke ×${1 + extraStrokes.size}" else "Stroke ${strokeWidthPx.toInt()}px")
     }
 
     fun activeEffectItems(): List<LayerEffectChild> = buildList {
@@ -302,6 +314,40 @@ data class LayerEffectChild(
     val label: String,
     val detail: String,
     val colorArgb: Int? = null
+)
+
+data class ExtraDropShadow(
+    val color: Int = 0xFF000000.toInt(),
+    val opacity: Float = 0.5f,
+    val blend: BlendMode = BlendMode.MULTIPLY,
+    val angleDeg: Float = 135f,
+    val distancePx: Float = 8f,
+    val spread: Float = 0f,
+    val blurPx: Float = 12f
+)
+
+data class ExtraStroke(
+    val color: Int = 0xFFFFFFFF.toInt(),
+    val widthPx: Float = 2f,
+    val opacity: Float = 1f,
+    val position: StrokePosition = StrokePosition.OUTSIDE,
+    val blend: BlendMode = BlendMode.NORMAL,
+    val fillType: StrokeFillType = StrokeFillType.COLOR,
+    val gradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
+    val gradientStops: List<GradientColorStop> = emptyList(),
+    val gradientAngleDeg: Float = 90f,
+    val gradientReverse: Boolean = false
+)
+
+data class ExtraGradientOverlay(
+    val colors: IntArray = intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt()),
+    val colorStops: List<GradientColorStop> = emptyList(),
+    val style: GradientOverlayStyle = GradientOverlayStyle.LINEAR,
+    val opacity: Float = 1f,
+    val angleDeg: Float = 90f,
+    val scale: Float = 1f,
+    val reverse: Boolean = false,
+    val blend: BlendMode = BlendMode.NORMAL
 )
 
 data class ImportedLayerStyle(
@@ -369,12 +415,18 @@ enum class TextWarpStyle(val label: String) {
 
 enum class TextPanelTab(val label: String) {
     TEXT("Teks"),
+    FULL_TEXT("Teks Lengkap"),
+    QUEUE("Text Queue"),
+    SCRIPT("Script"),
+    PREFIX("Prefix"),
+    TEXT_STYLES("Text Styles"),
     SIZE("Ukuran"),
     STYLE("Gaya"),
     WARP("Warp"),
     BACKGROUND("Latar Belakang"),
     SPACING("Jarak Spasi"),
-    ORDER("Urut")
+    ORDER("Urut"),
+    SETTINGS("Pengaturan")
 }
 
 data class TextBoxState(
@@ -424,7 +476,15 @@ data class TextBoxState(
     val warpBend: Float = 0.45f,              // -1f..1f
     val warpHorizontalDistort: Float = 0f,    // -1f..1f
     val warpVerticalDistort: Float = 0f,      // -1f..1f
-    val activeTab: TextPanelTab = TextPanelTab.TEXT
+    val activeTab: TextPanelTab = TextPanelTab.TEXT,
+    // Advanced TypeR-compatible typography & inline conditional formatting
+    val kerning: Float = 0f,
+    val baselineShiftPx: Float = 0f,
+    val antiAlias: Boolean = true,
+    val ligatures: Boolean = true,
+    val styledSpans: List<com.example.engine.text.TextConditionalSpan> = emptyList(),
+    val sourceQueueLineIndex: Int? = null,
+    val detectedPrefixLabel: String? = null
 ) {
     fun buildTransformMatrix(docRectLeft: Float, docRectTop: Float, docRectW: Float, docRectH: Float): TextTransformMatrix =
         TextTransformMatrix(
@@ -654,6 +714,22 @@ sealed interface ActionOp {
     data class FillColor(val color: Int, val opacity: Float = 1f) : ActionOp
     data class SelectOp(val shape: SelectionShape = SelectionShape.ALL, val clear: Boolean = false) : ActionOp
     data class AddTextOp(val text: String, val fontSizePx: Float = 64f, val color: Int = 0xFF111214.toInt()) : ActionOp
+    // Comic/webtoon cleaning & automation ops (full SiiKomik.atn compatibility)
+    data class ColorRangeSelect(val tone: String = "Hghl", val limit: Int = 200, val fuzziness: Int = 20) : ActionOp
+    data class ModifySelection(val deltaPx: Float) : ActionOp // + = expand, - = contract
+    data object InvertSelection : ActionOp
+    data class MagicWandSelect(val xPx: Float = 0f, val yPx: Float = 0f, val tolerance: Int = 16) : ActionOp
+    data object DeleteSelectionOrLayer : ActionOp
+    data class ContentAwareFill(val sampleAllLayers: Boolean = false) : ActionOp
+    data class CanvasSizeAdjust(
+        val deltaWidthPx: Int = 0,
+        val deltaHeightPx: Int = 0,
+        val relative: Boolean = true,
+        val extensionColor: Int = 0x00000000
+    ) : ActionOp
+    data class SelectLayerByName(val layerName: String, val addToSelection: Boolean = false) : ActionOp
+    data object LayerViaCopy : ActionOp
+    data class AlignLayer(val alignment: String = "AdCH") : ActionOp // AdLf, AdRg, AdCH, AdTp, AdBt, AdCV
     data class UnsupportedAdobeStep(val eventId: String, val reason: String) : ActionOp
 }
 

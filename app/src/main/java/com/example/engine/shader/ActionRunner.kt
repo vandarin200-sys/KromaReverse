@@ -20,9 +20,15 @@ import com.example.engine.model.FallbackNotice
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerNode
+import com.example.engine.model.SelectionShape
 import com.example.engine.model.TextBoxState
+import com.example.engine.retouch.PatchRemoveEngine
+import java.util.ArrayDeque
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Deterministic Photoshop Action (.atn) execution engine.
@@ -66,10 +72,11 @@ object ActionRunner {
         var failName: String? = null
         var failReason: String? = null
         var totalMs = 0L
+        val ctx = ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name)
 
         val updatedSteps = set.steps.map { step ->
             if (step.id != stepId) step else {
-                val res = runStepSafe(currentDoc, step, activeLayerId)
+                val res = runStepSafe(currentDoc, step, activeLayerId, ctx)
                 currentDoc = res.doc
                 totalMs += res.step.lastDurationMs
                 if (res.selectionChanged) {
@@ -125,6 +132,7 @@ object ActionRunner {
         var failReason: String? = null
         var stoppedEarly = false
         var totalMs = 0L
+        val ctx = ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name)
 
         val updatedSteps = set.steps.mapIndexed { idx, step ->
             when {
@@ -141,7 +149,7 @@ object ActionRunner {
                 }
                 else -> {
                     onProgress?.invoke(idx + 1, set.steps.size, step.name)
-                    val res = runStepSafe(currentDoc, step, activeLayerId)
+                    val res = runStepSafe(currentDoc, step, activeLayerId, ctx)
                     currentDoc = res.doc
                     totalMs += res.step.lastDurationMs
                     if (res.selectionChanged) {
@@ -181,6 +189,47 @@ object ActionRunner {
         )
     }
 
+    private class ExecutionContext(
+        var activeLayerName: String? = null,
+        val selectedLayerNames: MutableSet<String> = mutableSetOf(),
+        var mask: BooleanArray? = null,
+        var maskW: Int = 0,
+        var maskH: Int = 0
+    ) {
+        fun clearMask() {
+            mask = null
+            maskW = 0
+            maskH = 0
+        }
+
+        fun hasMaskSelection(): Boolean = mask?.any { it } == true
+
+        fun sampleAt(docX: Int, docY: Int, docW: Int, docH: Int): Boolean {
+            val m = mask ?: return false
+            if (maskW <= 0 || maskH <= 0 || docW <= 0 || docH <= 0) return false
+            val mx = (docX.toLong() * maskW / docW).toInt().coerceIn(0, maskW - 1)
+            val my = (docY.toLong() * maskH / docH).toInt().coerceIn(0, maskH - 1)
+            return m[my * maskW + mx]
+        }
+
+        fun toFullMask(targetW: Int, targetH: Int): BooleanArray? {
+            val m = mask ?: return null
+            if (maskW <= 0 || maskH <= 0) return null
+            if (maskW == targetW && maskH == targetH) return m.copyOf()
+            val out = BooleanArray(targetW * targetH)
+            for (y in 0 until targetH) {
+                val my = (y.toLong() * maskH / targetH).toInt().coerceIn(0, maskH - 1)
+                val srcRow = my * maskW
+                val dstRow = y * targetW
+                for (x in 0 until targetW) {
+                    val mx = (x.toLong() * maskW / targetW).toInt().coerceIn(0, maskW - 1)
+                    out[dstRow + x] = m[srcRow + mx]
+                }
+            }
+            return out
+        }
+    }
+
     private data class StepExecutionResult(
         val doc: KromaDocument,
         val step: ActionStep,
@@ -188,10 +237,15 @@ object ActionRunner {
         val selectionChanged: Boolean = false
     )
 
-    private fun runStepSafe(doc: KromaDocument, step: ActionStep, activeLayerId: String?): StepExecutionResult {
+    private fun runStepSafe(
+        doc: KromaDocument,
+        step: ActionStep,
+        activeLayerId: String?,
+        ctx: ExecutionContext
+    ): StepExecutionResult {
         val startNs = System.nanoTime()
         return try {
-            runStepInternal(doc, step, activeLayerId, startNs)
+            runStepInternal(doc, step, activeLayerId, ctx, startNs)
         } catch (t: Throwable) {
             StepExecutionResult(
                 doc = doc,
@@ -204,10 +258,21 @@ object ActionRunner {
         }
     }
 
-    private fun resolveTargetIndex(doc: KromaDocument, step: ActionStep, activeLayerId: String?, preferRaster: Boolean = false): Int {
+    private fun resolveTargetIndex(
+        doc: KromaDocument,
+        step: ActionStep,
+        activeLayerId: String?,
+        ctx: ExecutionContext? = null,
+        preferRaster: Boolean = false
+    ): Int {
         if (!step.targetLayerName.isNullOrBlank()) {
             val byName = doc.layers.indexOfLast { it.name.equals(step.targetLayerName, ignoreCase = true) }
             if (byName >= 0) return byName
+        }
+        val ctxName = ctx?.activeLayerName
+        if (!ctxName.isNullOrBlank()) {
+            val byCtx = doc.layers.indexOfLast { it.name.equals(ctxName, ignoreCase = true) }
+            if (byCtx >= 0 && (!preferRaster || doc.layers[byCtx].kind == LayerKind.RASTER)) return byCtx
         }
         if (activeLayerId != null) {
             val byId = doc.layers.indexOfFirst { it.id == activeLayerId && (!preferRaster || it.kind == LayerKind.RASTER) }
@@ -218,7 +283,13 @@ object ActionRunner {
             ?: doc.layers.lastIndex
     }
 
-    private fun runStepInternal(doc: KromaDocument, step: ActionStep, activeLayerId: String?, startNs: Long): StepExecutionResult {
+    private fun runStepInternal(
+        doc: KromaDocument,
+        step: ActionStep,
+        activeLayerId: String?,
+        ctx: ExecutionContext,
+        startNs: Long
+    ): StepExecutionResult {
         return when (val op = step.op) {
             is ActionOp.UnsupportedAdobeStep -> {
                 val notice = FallbackNotice(
@@ -330,6 +401,9 @@ object ActionRunner {
             is ActionOp.AddBlankLayer -> {
                 val bmp = runCatching { Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888) }.getOrNull()
                 val added = LayerNode(name = op.name, kind = LayerKind.RASTER, bitmap = bmp)
+                ctx.activeLayerName = added.name
+                ctx.selectedLayerNames.clear()
+                ctx.selectedLayerNames.add(added.name)
                 StepExecutionResult(doc.copy(layers = doc.layers + added), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
@@ -402,21 +476,54 @@ object ActionRunner {
 
             is ActionOp.MergeDown -> {
                 if (doc.layers.size < 2) return errorResult(doc, step, startNs, "Butuh minimal 2 layer untuk Merge Down.")
-                val top = doc.layers.last()
-                val bottom = doc.layers[doc.layers.lastIndex - 1]
-                val tb = top.bitmap?.takeIf { !it.isRecycled }
-                val bb = bottom.bitmap?.takeIf { !it.isRecycled }
-                if (tb == null || bb == null) return errorResult(doc, step, startNs, "Salah satu layer bukan bitmap raster.")
-                val merged = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
-                val c = Canvas(merged)
-                val rect = Rect(0, 0, doc.width, doc.height)
-                c.drawBitmap(bb, null, rect, null)
-                val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    alpha = ((top.opacity * top.fill).coerceIn(0f, 1f) * 255f).toInt()
+                val selectedIndices = if (ctx.selectedLayerNames.size >= 2) {
+                    doc.layers.mapIndexedNotNull { i, l ->
+                        if (ctx.selectedLayerNames.any { n -> n.equals(l.name, ignoreCase = true) }) i else null
+                    }.sorted()
+                } else emptyList()
+
+                if (selectedIndices.size >= 2) {
+                    val merged = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(merged)
+                    val rect = Rect(0, 0, doc.width, doc.height)
+                    for (i in selectedIndices) {
+                        val layer = doc.layers[i]
+                        val b = layer.bitmap?.takeIf { !it.isRecycled } ?: continue
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                            alpha = ((layer.opacity * layer.fill).coerceIn(0f, 1f) * 255f).toInt()
+                        }
+                        c.drawBitmap(b, null, rect, p)
+                    }
+                    val topLayer = doc.layers[selectedIndices.last()]
+                    val selectedSet = selectedIndices.toSet()
+                    val mergedNode = topLayer.copy(id = UUID.randomUUID().toString(), bitmap = merged, opacity = 1f, fill = 1f)
+                    val nextList = mutableListOf<LayerNode>()
+                    for (i in doc.layers.indices) {
+                        if (i == selectedIndices.last()) nextList.add(mergedNode)
+                        else if (i !in selectedSet) nextList.add(doc.layers[i])
+                    }
+                    ctx.activeLayerName = mergedNode.name
+                    ctx.selectedLayerNames.clear()
+                    ctx.selectedLayerNames.add(mergedNode.name)
+                    StepExecutionResult(doc.copy(layers = nextList), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+                } else {
+                    val top = doc.layers.last()
+                    val bottom = doc.layers[doc.layers.lastIndex - 1]
+                    val tb = top.bitmap?.takeIf { !it.isRecycled }
+                    val bb = bottom.bitmap?.takeIf { !it.isRecycled }
+                    if (tb == null || bb == null) return errorResult(doc, step, startNs, "Salah satu layer bukan bitmap raster.")
+                    val merged = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(merged)
+                    val rect = Rect(0, 0, doc.width, doc.height)
+                    c.drawBitmap(bb, null, rect, null)
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = ((top.opacity * top.fill).coerceIn(0f, 1f) * 255f).toInt()
+                    }
+                    c.drawBitmap(tb, null, rect, p)
+                    val list = doc.layers.dropLast(2) + bottom.copy(bitmap = merged)
+                    ctx.activeLayerName = bottom.name
+                    StepExecutionResult(doc.copy(layers = list), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
                 }
-                c.drawBitmap(tb, null, rect, p)
-                val list = doc.layers.dropLast(2) + bottom.copy(bitmap = merged)
-                StepExecutionResult(doc.copy(layers = list), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
             is ActionOp.ResizeDocument -> {
@@ -489,7 +596,7 @@ object ActionRunner {
             }
 
             is ActionOp.FillColor -> {
-                val idx = resolveTargetIndex(doc, step, activeLayerId, preferRaster = true)
+                val idx = resolveTargetIndex(doc, step, activeLayerId, ctx, preferRaster = true)
                 val layer = doc.layers.getOrNull(idx)
                 val src = layer?.bitmap?.takeIf { !it.isRecycled }
                 if (layer == null || src == null) {
@@ -497,23 +604,62 @@ object ActionRunner {
                     return StepExecutionResult(doc.copy(layers = doc.layers + solid), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
                 }
                 val copy = src.copy(Bitmap.Config.ARGB_8888, true)
-                val c = Canvas(copy)
-                val p = Paint().apply {
-                    color = Color.argb((op.opacity.coerceIn(0f, 1f) * 255).toInt(), Color.red(op.color), Color.green(op.color), Color.blue(op.color))
+                val opAlpha = op.opacity.coerceIn(0f, 1f)
+                val fillRgb = op.color
+                val m = ctx.mask
+                if (m != null && ctx.maskW > 0 && ctx.maskH > 0) {
+                    val w = copy.width
+                    val h = copy.height
+                    val px = IntArray(w * h)
+                    copy.getPixels(px, 0, w, 0, 0, w, h)
+                    val sr = Color.red(fillRgb)
+                    val sg = Color.green(fillRgb)
+                    val sb = Color.blue(fillRgb)
+                    for (y in 0 until h) {
+                        val row = y * w
+                        for (x in 0 until w) {
+                            if (!ctx.sampleAt(x, y, w, h)) continue
+                            val dst = px[row + x]
+                            val da = Color.alpha(dst) / 255f
+                            val outA = opAlpha + da * (1f - opAlpha)
+                            if (outA <= 1e-4f) {
+                                px[row + x] = Color.TRANSPARENT
+                            } else {
+                                val r = ((sr * opAlpha + Color.red(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                val g = ((sg * opAlpha + Color.green(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                val b = ((sb * opAlpha + Color.blue(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                px[row + x] = Color.argb((outA * 255f).roundToInt().coerceIn(0, 255), r, g, b)
+                            }
+                        }
+                    }
+                    copy.setPixels(px, 0, w, 0, 0, w, h)
+                } else {
+                    val c = Canvas(copy)
+                    val p = Paint().apply {
+                        color = Color.argb((opAlpha * 255).toInt(), Color.red(fillRgb), Color.green(fillRgb), Color.blue(fillRgb))
+                    }
+                    c.drawRect(0f, 0f, copy.width.toFloat(), copy.height.toFloat(), p)
                 }
-                c.drawRect(0f, 0f, copy.width.toFloat(), copy.height.toFloat(), p)
                 val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = copy) else l })
                 StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
             is ActionOp.SelectOp -> {
+                if (op.clear) {
+                    ctx.clearMask()
+                } else if (op.shape == SelectionShape.ALL) {
+                    val (mw, mh) = workingMaskSize(doc.width, doc.height)
+                    ctx.maskW = mw
+                    ctx.maskH = mh
+                    ctx.mask = BooleanArray(mw * mh) { true }
+                }
                 val nextSel = if (op.clear) null else CanvasSelection(shape = op.shape)
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = nextSel, selectionChanged = true)
             }
 
             is ActionOp.AddTextOp -> {
                 val ts = TextBoxState(text = op.text, fontSizePx = op.fontSizePx, textColor = op.color)
-                val layerId = java.util.UUID.randomUUID().toString()
+                val layerId = UUID.randomUUID().toString()
                 val textLayer = LayerNode(
                     id = layerId,
                     name = ts.layerDisplayName("Teks"),
@@ -521,9 +667,381 @@ object ActionRunner {
                     bitmap = null,
                     textState = ts.copy(editingLayerId = layerId)
                 )
+                ctx.activeLayerName = textLayer.name
                 StepExecutionResult(doc.copy(layers = doc.layers + textLayer), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
+
+            is ActionOp.ColorRangeSelect -> {
+                val (mw, mh) = workingMaskSize(doc.width, doc.height)
+                val sampleBmp = renderCompositeSample(doc, mw, mh, activeLayerId, ctx, preferActive = false)
+                val px = IntArray(mw * mh)
+                sampleBmp.getPixels(px, 0, mw, 0, 0, mw, mh)
+                sampleBmp.recycle()
+                val mask = BooleanArray(mw * mh)
+                val limit = op.limit.coerceIn(0, 255)
+                val fuzz = op.fuzziness.coerceIn(0, 128)
+                var hitCount = 0
+                for (i in px.indices) {
+                    val c = px[i]
+                    val a = Color.alpha(c)
+                    val luma = if (a < 8) 255 else (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)).roundToInt()
+                    val hit = when (op.tone) {
+                        "Shdw" -> luma <= (limit + fuzz).coerceAtMost(255)
+                        "Mdtn" -> abs(luma - 128) <= (limit / 2 + fuzz)
+                        else -> luma >= (limit - fuzz).coerceAtLeast(0)
+                    }
+                    if (hit) {
+                        mask[i] = true
+                        hitCount++
+                    }
+                }
+                ctx.mask = mask
+                ctx.maskW = mw
+                ctx.maskH = mh
+                val sel = if (hitCount > 0) CanvasSelection(shape = SelectionShape.ALL) else null
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = sel, selectionChanged = true)
+            }
+
+            is ActionOp.ModifySelection -> {
+                val srcMask = ctx.mask
+                if (srcMask == null || ctx.maskW <= 0 || ctx.maskH <= 0) {
+                    return StepExecutionResult(
+                        doc,
+                        step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Belum ada seleksi aktif.")
+                    )
+                }
+                val mw = ctx.maskW
+                val mh = ctx.maskH
+                val scale = mw.toFloat() / doc.width.coerceAtLeast(1)
+                val radius = max(1, (abs(op.deltaPx) * scale).roundToInt()).coerceAtMost(32)
+                val isExpand = op.deltaPx >= 0f
+                ctx.mask = morphMask(srcMask, mw, mh, radius, dilate = isExpand)
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.InvertSelection -> {
+                val srcMask = ctx.mask
+                if (srcMask != null && ctx.maskW > 0 && ctx.maskH > 0) {
+                    val inv = BooleanArray(srcMask.size) { !srcMask[it] }
+                    ctx.mask = inv
+                } else {
+                    val (mw, mh) = workingMaskSize(doc.width, doc.height)
+                    ctx.maskW = mw
+                    ctx.maskH = mh
+                    ctx.mask = BooleanArray(mw * mh) { true }
+                }
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.MagicWandSelect -> {
+                val (mw, mh) = workingMaskSize(doc.width, doc.height)
+                val sampleBmp = renderCompositeSample(doc, mw, mh, activeLayerId, ctx, preferActive = true)
+                val px = IntArray(mw * mh)
+                sampleBmp.getPixels(px, 0, mw, 0, 0, mw, mh)
+                sampleBmp.recycle()
+                val sx = (op.xPx * mw / doc.width.coerceAtLeast(1)).roundToInt().coerceIn(0, mw - 1)
+                val sy = (op.yPx * mh / doc.height.coerceAtLeast(1)).roundToInt().coerceIn(0, mh - 1)
+                val seed = px[sy * mw + sx]
+                val sr = Color.red(seed)
+                val sg = Color.green(seed)
+                val sb = Color.blue(seed)
+                val sa = Color.alpha(seed)
+                val tol = op.tolerance.coerceIn(0, 255)
+
+                val visited = BooleanArray(mw * mh)
+                val queue = ArrayDeque<Int>(1024)
+                val startIdx = sy * mw + sx
+                visited[startIdx] = true
+                queue.add(startIdx)
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    val cx = cur % mw
+                    val cy = cur / mw
+                    val neighbors = intArrayOf(
+                        if (cx > 0) cur - 1 else -1,
+                        if (cx + 1 < mw) cur + 1 else -1,
+                        if (cy > 0) cur - mw else -1,
+                        if (cy + 1 < mh) cur + mw else -1
+                    )
+                    for (nb in neighbors) {
+                        if (nb < 0 || visited[nb]) continue
+                        val c = px[nb]
+                        val match = if (sa < 16) {
+                            Color.alpha(c) <= 16 + tol
+                        } else {
+                            abs(Color.red(c) - sr) <= tol &&
+                                abs(Color.green(c) - sg) <= tol &&
+                                abs(Color.blue(c) - sb) <= tol &&
+                                abs(Color.alpha(c) - sa) <= tol.coerceAtLeast(32)
+                        }
+                        if (match) {
+                            visited[nb] = true
+                            queue.add(nb)
+                        }
+                    }
+                }
+                ctx.mask = visited
+                ctx.maskW = mw
+                ctx.maskH = mh
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = CanvasSelection(shape = SelectionShape.ALL), selectionChanged = true)
+            }
+
+            is ActionOp.DeleteSelectionOrLayer -> {
+                if (ctx.hasMaskSelection()) {
+                    val idx = resolveTargetIndex(doc, step, activeLayerId, ctx, preferRaster = true)
+                    val layer = doc.layers.getOrNull(idx)
+                    val src = layer?.bitmap?.takeIf { !it.isRecycled }
+                    if (layer == null || src == null) {
+                        return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Tidak ada layer raster untuk menghapus seleksi."))
+                    }
+                    val copy = src.copy(Bitmap.Config.ARGB_8888, true)
+                    val w = copy.width
+                    val h = copy.height
+                    val px = IntArray(w * h)
+                    copy.getPixels(px, 0, w, 0, 0, w, h)
+                    for (y in 0 until h) {
+                        val row = y * w
+                        for (x in 0 until w) {
+                            if (ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                        }
+                    }
+                    copy.setPixels(px, 0, w, 0, 0, w, h)
+                    val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = copy) else l })
+                    StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+                } else {
+                    if (doc.layers.size <= 1) return errorResult(doc, step, startNs, "Tidak bisa menghapus layer terakhir.")
+                    val idx = resolveTargetIndex(doc, step, activeLayerId, ctx)
+                    if (idx < 0) return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
+                    val layers = doc.layers.filterIndexed { i, _ -> i != idx }
+                    ctx.activeLayerName = layers.lastOrNull()?.name
+                    StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+                }
+            }
+
+            is ActionOp.ContentAwareFill -> {
+                if (!ctx.hasMaskSelection()) {
+                    return StepExecutionResult(
+                        doc,
+                        step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Belum ada area seleksi untuk Content-Aware Fill.")
+                    )
+                }
+                val idx = resolveTargetIndex(doc, step, activeLayerId, ctx, preferRaster = true)
+                val layer = doc.layers.getOrNull(idx)
+                val src = layer?.bitmap?.takeIf { !it.isRecycled }
+                    ?: return errorResult(doc, step, startNs, "Tidak ada layer raster untuk Content-Aware Fill.")
+                val fullMask = ctx.toFullMask(src.width, src.height)
+                    ?: return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Masker seleksi kosong."))
+                val ctxRef = if (op.sampleAllLayers) {
+                    renderCompositeSample(doc, src.width, src.height, activeLayerId, ctx, preferActive = false)
+                } else null
+                val out = PatchRemoveEngine.removeMaskArrayWithReport(
+                    source = src,
+                    mask = fullMask,
+                    featherPx = 2,
+                    contextReference = ctxRef
+                )
+                ctxRef?.recycle()
+                val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = out.bitmap) else l })
+                StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.CanvasSizeAdjust -> {
+                val newW = (if (op.relative) doc.width + op.deltaWidthPx else if (op.deltaWidthPx > 0) op.deltaWidthPx else doc.width).coerceIn(32, 8192)
+                val newH = (if (op.relative) doc.height + op.deltaHeightPx else if (op.deltaHeightPx > 0) op.deltaHeightPx else doc.height).coerceIn(32, 8192)
+                val nextLayers = doc.layers.mapIndexed { idx, l ->
+                    val src = l.bitmap?.takeIf { !it.isRecycled } ?: return@mapIndexed l
+                    val canvasBmp = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(canvasBmp)
+                    if (idx == 0 && Color.alpha(op.extensionColor) > 0) {
+                        c.drawColor(op.extensionColor)
+                    }
+                    c.drawBitmap(src, (newW - src.width) * 0.5f, (newH - src.height) * 0.5f, null)
+                    l.copy(bitmap = canvasBmp)
+                }
+                if (newW != doc.width || newH != doc.height) {
+                    ctx.clearMask()
+                }
+                StepExecutionResult(doc.copy(width = newW, height = newH, layers = nextLayers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.SelectLayerByName -> {
+                val idx = doc.layers.indexOfLast { it.name.equals(op.layerName, ignoreCase = true) }
+                    .takeIf { it >= 0 }
+                    ?: if (op.layerName.equals("Background", ignoreCase = true)) 0.takeIf { doc.layers.isNotEmpty() } ?: -1 else -1
+                if (idx >= 0) {
+                    val foundName = doc.layers[idx].name
+                    if (!op.addToSelection) {
+                        ctx.selectedLayerNames.clear()
+                    }
+                    ctx.selectedLayerNames.add(foundName)
+                    ctx.activeLayerName = foundName
+                    StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+                } else {
+                    StepExecutionResult(
+                        doc,
+                        step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Layer '${op.layerName}' tidak ditemukan.")
+                    )
+                }
+            }
+
+            is ActionOp.LayerViaCopy -> {
+                val idx = resolveTargetIndex(doc, step, activeLayerId, ctx, preferRaster = true)
+                val target = doc.layers.getOrNull(idx)
+                    ?: return errorResult(doc, step, startNs, "Tidak ada layer sumber untuk Layer via Copy.")
+                val src = target.bitmap?.takeIf { !it.isRecycled }
+                val newBmp = if (src != null && ctx.hasMaskSelection()) {
+                    val w = src.width
+                    val h = src.height
+                    val px = IntArray(w * h)
+                    src.getPixels(px, 0, w, 0, 0, w, h)
+                    for (y in 0 until h) {
+                        val row = y * w
+                        for (x in 0 until w) {
+                            if (!ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                        }
+                    }
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, w, 0, 0, w, h) }
+                } else {
+                    src?.copy(Bitmap.Config.ARGB_8888, true)
+                }
+                val copied = target.copy(
+                    id = UUID.randomUUID().toString(),
+                    name = "${target.name} Copy",
+                    bitmap = newBmp
+                )
+                val list = doc.layers.toMutableList()
+                list.add((idx + 1).coerceAtMost(list.size), copied)
+                ctx.activeLayerName = copied.name
+                ctx.selectedLayerNames.clear()
+                ctx.selectedLayerNames.add(copied.name)
+                StepExecutionResult(doc.copy(layers = list), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.AlignLayer -> {
+                val idx = resolveTargetIndex(doc, step, activeLayerId, ctx)
+                val layer = doc.layers.getOrNull(idx)
+                    ?: return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
+                val bounds = computeOpaqueBounds(layer.bitmap, doc.width, doc.height)
+                var nextOffX = layer.offsetX
+                var nextOffY = layer.offsetY
+                val contentW = (bounds.right - bounds.left).coerceAtLeast(1)
+                val contentH = (bounds.bottom - bounds.top).coerceAtLeast(1)
+                when (op.alignment) {
+                    "AdLf" -> nextOffX = -bounds.left
+                    "AdRg" -> nextOffX = doc.width - bounds.right
+                    "AdCH" -> nextOffX = (doc.width - contentW) / 2 - bounds.left
+                    "AdTp" -> nextOffY = -bounds.top
+                    "AdBt" -> nextOffY = doc.height - bounds.bottom
+                    "AdCV" -> nextOffY = (doc.height - contentH) / 2 - bounds.top
+                }
+                val layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(offsetX = nextOffX, offsetY = nextOffY) else l }
+                StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
         }
+    }
+
+    private fun workingMaskSize(docW: Int, docH: Int): Pair<Int, Int> {
+        val w = docW.coerceAtLeast(1)
+        val h = docH.coerceAtLeast(1)
+        val maxDim = max(w, h)
+        return if (maxDim <= 1280) w to h
+        else {
+            val s = 1280f / maxDim
+            max(1, (w * s).roundToInt()) to max(1, (h * s).roundToInt())
+        }
+    }
+
+    private fun renderCompositeSample(
+        doc: KromaDocument,
+        targetW: Int,
+        targetH: Int,
+        activeLayerId: String?,
+        ctx: ExecutionContext,
+        preferActive: Boolean
+    ): Bitmap {
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val rect = Rect(0, 0, targetW, targetH)
+        if (preferActive) {
+            val idx = resolveTargetIndex(doc, ActionStep(name = "", eventId = "", tier = CompatibilityTier.NATIVE_GPU, op = ActionOp.InvertSelection), activeLayerId, ctx, preferRaster = true)
+            val bmp = doc.layers.getOrNull(idx)?.bitmap?.takeIf { !it.isRecycled }
+            if (bmp != null) {
+                c.drawBitmap(bmp, null, rect, Paint(Paint.FILTER_BITMAP_FLAG))
+                return out
+            }
+        }
+        c.drawColor(Color.WHITE)
+        for (layer in doc.layers) {
+            if (!layer.visible) continue
+            val bmp = layer.bitmap?.takeIf { !it.isRecycled } ?: continue
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = ((layer.opacity * layer.fill).coerceIn(0f, 1f) * 255f).toInt()
+            }
+            c.drawBitmap(bmp, null, rect, p)
+        }
+        return out
+    }
+
+    private fun morphMask(src: BooleanArray, w: Int, h: Int, radius: Int, dilate: Boolean): BooleanArray {
+        val r = radius.coerceIn(1, 32)
+        val tmp = BooleanArray(w * h)
+        val out = BooleanArray(w * h)
+        // Separable horizontal pass
+        for (y in 0 until h) {
+            val row = y * w
+            var count = 0
+            for (x in 0 until min(w, r)) {
+                if (src[row + x]) count++
+            }
+            for (x in 0 until w) {
+                val addIdx = x + r
+                if (addIdx < w && src[row + addIdx]) count++
+                val subIdx = x - r - 1
+                if (subIdx >= 0 && src[row + subIdx]) count--
+                val winLen = min(w - 1, x + r) - max(0, x - r) + 1
+                tmp[row + x] = if (dilate) count > 0 else count == winLen
+            }
+        }
+        // Separable vertical pass
+        for (x in 0 until w) {
+            var count = 0
+            for (y in 0 until min(h, r)) {
+                if (tmp[y * w + x]) count++
+            }
+            for (y in 0 until h) {
+                val addIdx = y + r
+                if (addIdx < h && tmp[addIdx * w + x]) count++
+                val subIdx = y - r - 1
+                if (subIdx >= 0 && tmp[subIdx * w + x]) count--
+                val winLen = min(h - 1, y + r) - max(0, y - r) + 1
+                out[y * w + x] = if (dilate) count > 0 else count == winLen
+            }
+        }
+        return out
+    }
+
+    private fun computeOpaqueBounds(bmp: Bitmap?, docW: Int, docH: Int): Rect {
+        if (bmp == null || bmp.isRecycled) return Rect(0, 0, docW, docH)
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if ((px[row + x] ushr 24) > 8) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        return if (maxX < minX) Rect(0, 0, w, h) else Rect(minX, minY, maxX + 1, maxY + 1)
     }
 
     private fun errorResult(doc: KromaDocument, step: ActionStep, startNs: Long, reason: String): StepExecutionResult =

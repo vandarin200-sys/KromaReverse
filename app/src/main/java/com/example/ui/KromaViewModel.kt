@@ -2067,8 +2067,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val report = AbrWriter.exportAbr(targets)
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
-                }.isSuccess
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        it.write(report.bytes)
+                        it.flush()
+                        true
+                    } ?: false
+                }.getOrDefault(false)
             }
             showHud(
                 when {
@@ -2094,8 +2098,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val raw = ActionStyleLibraryRepository.serializeBrushesJson(targets)
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(raw.toByteArray(Charsets.UTF_8)) }
-                }.isSuccess
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        it.write(raw.toByteArray(Charsets.UTF_8))
+                        it.flush()
+                        true
+                    } ?: false
+                }.getOrDefault(false)
             }
             showHud(if (ok) "Ekspor .json · ${targets.size} kuas lengkap" else "Gagal mengekspor .json")
         }
@@ -3627,28 +3635,33 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val lutMap = state.luts.associateBy { it.id }
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val full = CompositorEngine.composite(doc, lutMap, maxDim = 1440, showFallbackWireframe = false)
-                    val saved = context.contentResolver.openOutputStream(uri)?.use { out ->
-                        when (format) {
-                            ExportFormat.PNG -> PsdExporter.writePng(full, out)
-                            ExportFormat.JPG -> PsdExporter.writeJpg(full, out)
-                            ExportFormat.WEBP -> PsdExporter.writeWebp(full, out)
-                            ExportFormat.PDF -> PsdExporter.writePdf(full, out)
-                            ExportFormat.GIF -> PsdExporter.writeGif(full, out)
-                            ExportFormat.PSD -> {
-                                PsdExporter.writeLayeredPsdV1(doc, full, out)
-                                true
+                    val exportMaxDim = maxOf(doc.width, doc.height).coerceIn(1, 4096)
+                    val full = CompositorEngine.composite(doc, lutMap, maxDim = exportMaxDim, showFallbackWireframe = false)
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            val wrote = when (format) {
+                                ExportFormat.PNG -> PsdExporter.writePng(full, out)
+                                ExportFormat.JPG -> PsdExporter.writeJpg(full, out)
+                                ExportFormat.WEBP -> PsdExporter.writeWebp(full, out)
+                                ExportFormat.PDF -> PsdExporter.writePdf(full, out)
+                                ExportFormat.GIF -> PsdExporter.writeGif(full, out)
+                                ExportFormat.PSD -> {
+                                    PsdExporter.writeLayeredPsdV1(doc, full, out)
+                                    true
+                                }
                             }
-                        }
-                    } ?: false
-                    full.recycle()
-                    saved
+                            out.flush()
+                            wrote
+                        } ?: false
+                    } finally {
+                        if (!full.isRecycled) full.recycle()
+                    }
                 }.getOrDefault(false)
             }
             if (ok) {
                 _uiState.update { s -> s.copy(dirtyFlags = s.dirtyFlags + (doc.id to false)) }
             }
-            showHud(if (ok) "Tersimpan sebagai ${format.label}" else "Gagal menyimpan")
+            showHud(if (ok) "Tersimpan sebagai ${format.label}" else "Gagal menyimpan ${format.label}")
         }
     }
 
@@ -4935,7 +4948,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val targets = if (setId != null) state.actionSets.filter { it.id == setId } else state.actionSets
             val report = AtnAslWriter.exportAtn("KromaReverse", targets)
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(report.bytes)
+                    it.flush()
+                } ?: error("Tidak dapat membuka file tujuan")
             }.onSuccess {
                 val msg = if (report.skippedItems.isNotEmpty()) {
                     "Ekspor .atn · ${report.exportedCount} langkah (${report.skippedItems.size} dilewati)"
@@ -4951,7 +4967,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val raw = ActionStyleLibraryRepository.serializeActionsJson(_uiState.value.actionSets)
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(raw.toByteArray(Charsets.UTF_8)) }
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(raw.toByteArray(Charsets.UTF_8))
+                    it.flush()
+                } ?: error("Tidak dapat membuka file tujuan")
             }.onSuccess {
                 withContext(Dispatchers.Main) { showHud("Action Library disimpan (.json)") }
             }.onFailure { err ->
@@ -5123,7 +5142,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             else state.importedStyles
             val report = AtnAslWriter.exportAsl(targets)
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(report.bytes) }
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(report.bytes)
+                    it.flush()
+                } ?: error("Tidak dapat membuka file tujuan")
             }.onSuccess {
                 withContext(Dispatchers.Main) { showHud("Ekspor .asl berhasil (${report.exportedCount} gaya)") }
             }.onFailure { err ->
