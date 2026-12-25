@@ -429,23 +429,23 @@ fn run_patchmatch_level(
                 }
 
                 let mut best = nnf[idx];
-                let mut try_cand = |csx: isize, csy: isize| {
+                let try_cand = |best: &mut NnfCell, csx: isize, csy: isize| {
                     let csx = csx.clamp(min_x, max_x);
                     let csy = csy.clamp(min_y, max_y);
                     let e = patch_ssd(img, &grad, &invalid_donor, hole, x, y, csx, csy, hp, grad_weight);
                     if e < best.err {
-                        best = NnfCell { sx: csx, sy: csy, err: e };
+                        *best = NnfCell { sx: csx, sy: csy, err: e };
                     }
                 };
 
                 // Spatial neighbor propagation
                 if x - step >= 0 && x - step < w_i {
                     let nb = nnf[(y * w_i + (x - step)) as usize];
-                    try_cand(nb.sx + step, nb.sy);
+                    try_cand(&mut best, nb.sx + step, nb.sy);
                 }
                 if y - step >= 0 && y - step < h_i {
                     let nb = nnf[((y - step) * w_i + x) as usize];
-                    try_cand(nb.sx, nb.sy + step);
+                    try_cand(&mut best, nb.sx, nb.sy + step);
                 }
 
                 // Exponentially shrinking random search
@@ -454,7 +454,9 @@ fn run_patchmatch_level(
                     let span = (2 * rad + 1) as u32;
                     let dx = (splitmix32(&mut rng) % span) as isize - rad;
                     let dy = (splitmix32(&mut rng) % span) as isize - rad;
-                    try_cand(best.sx + dx, best.sy + dy);
+                    let cx = best.sx + dx;
+                    let cy = best.sy + dy;
+                    try_cand(&mut best, cx, cy);
                     rad /= 2;
                 }
 
