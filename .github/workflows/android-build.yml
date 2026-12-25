@@ -38,36 +38,64 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
+      - name: Resolve Android SDK & NDK paths
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_DIR=""
+          if [ -d "${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" ]; then
+            NDK_DIR="${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+          elif [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "${ANDROID_NDK_ROOT}" ]; then
+            NDK_DIR="${ANDROID_NDK_ROOT}"
+          elif [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_NDK_HOME}" ]; then
+            NDK_DIR="${ANDROID_NDK_HOME}"
+          fi
+
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          if [ -n "${NDK_DIR}" ]; then
+            RESOLVED_NDK_VER="$(basename "${NDK_DIR}")"
+            echo "ANDROID_NDK_VERSION=${RESOLVED_NDK_VER}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "Using pre-installed NDK ${RESOLVED_NDK_VER} at ${NDK_DIR}"
+          else
+            NDK_DIR="${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "Will install NDK ${ANDROID_NDK_VERSION} at ${NDK_DIR}"
+          fi
+
       - name: Cache Android SDK packages
         uses: actions/cache@v4
         with:
           path: |
             ~/.android/build-cache
             ${{ env.ANDROID_HOME }}/platforms/android-${{ env.ANDROID_COMPILE_SDK }}
-            ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
           key: android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-ndk${{ env.ANDROID_NDK_VERSION }}
           restore-keys: |
             android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-
             android-sdk-${{ runner.os }}-
 
-      - name: Ensure Android SDK platform & NDK are installed
+      - name: Ensure Android SDK platform, CMake & NDK are installed
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           { yes || true; } | "${SDKMANAGER}" --licenses > /dev/null 2>&1 || true
-          if ! "${SDKMANAGER}" \
-            "platform-tools" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" \
-            "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "ndk;${ANDROID_NDK_VERSION}" \
-            "cmake;3.22.1"; then
-            echo "::notice::Mencoba ulang instalasi SDK melalui channel preview (channel=3)..."
-            "${SDKMANAGER}" --channel=3 \
-              "platform-tools" \
-              "build-tools;${ANDROID_BUILD_TOOLS}" \
-              "platforms;android-${ANDROID_COMPILE_SDK}" \
-              "ndk;${ANDROID_NDK_VERSION}" \
-              "cmake;3.22.1"
+          PACKAGES=(
+            "platform-tools"
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+            "platforms;android-${ANDROID_COMPILE_SDK}"
+            "cmake;3.22.1"
+          )
+          if [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            PACKAGES+=("ndk;${ANDROID_NDK_VERSION}")
           fi
+          if ! "${SDKMANAGER}" "${PACKAGES[@]}"; then
+            echo "::notice::Mencoba ulang instalasi SDK melalui channel preview (channel=3)..."
+            "${SDKMANAGER}" --channel=3 "${PACKAGES[@]}"
+          fi
+          test -d "${ANDROID_NDK_HOME}"
 
       - name: Restore debug keystore (matches app/build.gradle.kts debugConfig)
         run: |
@@ -117,9 +145,9 @@ jobs:
 
       - name: Build Rust native Remove Engine (libkroma_remove_rs.so)
         working-directory: native/kroma_remove_rs
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
         run: |
+          echo "Building with ANDROID_NDK_HOME=${ANDROID_NDK_HOME} (ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT})"
+          test -d "${ANDROID_NDK_HOME}"
           mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
           cargo ndk \
             -t arm64-v8a \

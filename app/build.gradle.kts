@@ -72,7 +72,7 @@ android {
   val buildNativeCpp = forceNativeCpp || hasSdkNdk
 
   if (buildNativeCpp) {
-    ndkVersion = "27.2.12479018"
+    ndkVersion = System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "27.2.12479018"
     defaultConfig {
       externalNativeBuild {
         cmake {
