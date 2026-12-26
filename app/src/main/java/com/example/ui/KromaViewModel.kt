@@ -662,7 +662,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         mergedBuiltIns + customBrushes
                     } else it.brushes,
-                    textManagement = savedTextManagement
+                    textManagement = if (it.textManagement.fullScriptText.isNotEmpty()) it.textManagement else savedTextManagement
                 )
             }
         }

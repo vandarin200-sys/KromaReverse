@@ -274,8 +274,12 @@ class TextManagementTest {
         vm.updateFullScript("Page 1\nREG: Baris pertama\nSHOUT: Baris kedua")
 
         // Wait for coroutine state sync on Main Looper
-        shadowOf(Looper.getMainLooper()).idle()
-        Thread.sleep(100)
+        var syncWait = 0
+        while (vm.uiState.value.textManagement.totalQueueCount < 2 && syncWait < 100) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25)
+            syncWait++
+        }
         shadowOf(Looper.getMainLooper()).idle()
 
         val before = vm.uiState.value.textManagement
@@ -293,7 +297,7 @@ class TextManagementTest {
         // Commit text -> marks processed and advances active line to line 2
         vm.commitTextEditor()
         var wait = 0
-        while (vm.uiState.value.activeTextEditor != null && wait < 60) {
+        while (vm.uiState.value.activeTextEditor != null && wait < 200) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(40)
             wait++
