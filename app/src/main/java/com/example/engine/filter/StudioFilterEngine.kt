@@ -73,6 +73,17 @@ object StudioFilterEngine {
         val p2 = params.secondary.coerceIn(0f, 1f)
         val p3 = params.tertiary.coerceIn(0f, 1f)
 
+        com.example.engine.core.NativeRustCore.applyFilter(
+            src = src,
+            width = width,
+            height = height,
+            kindOrdinal = kind.ordinal,
+            p1 = p1,
+            p2 = p2,
+            p3 = p3,
+            selectionMask = selectionMask
+        )?.let { return it }
+
         val filtered = when (kind) {
             StudioFilterKind.GAUSSIAN_BLUR -> {
                 val radius = (1f + p1 * 39f).roundToInt().coerceIn(1, 40)

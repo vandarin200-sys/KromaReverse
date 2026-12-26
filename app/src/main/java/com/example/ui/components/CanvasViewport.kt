@@ -1023,7 +1023,7 @@ fun CanvasViewport(
                 }
             }) {
 
-            val filterQuality = if (isInteracting) FilterQuality.Low else FilterQuality.Medium
+            val filterQuality = if (isInteracting) FilterQuality.Medium else FilterQuality.High
 
             clipPath(clipRectPath) {
                 if (visRight > visLeft && visBottom > visTop) {
@@ -1120,7 +1120,7 @@ fun CanvasViewport(
                         dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
                         dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
                         alpha = 0.85f,
-                        filterQuality = FilterQuality.None
+                        filterQuality = FilterQuality.Medium
                     )
                 }
 

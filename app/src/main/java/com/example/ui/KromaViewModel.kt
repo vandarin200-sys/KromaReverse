@@ -23,6 +23,16 @@ import com.example.engine.data.ProjectRecord
 import com.example.engine.data.ProjectRepository
 import com.example.engine.data.SamplePlate
 import com.example.engine.data.StudioPresets
+import com.example.engine.data.TextManagementRepository
+import com.example.engine.text.ScriptQueueFilter
+import com.example.engine.text.TextManagementState
+import com.example.engine.text.TextScriptEngine
+import com.example.engine.text.TextScriptLine
+import com.example.engine.text.TextScriptPage
+import com.example.engine.text.TextScriptPrefix
+import com.example.engine.text.TextScriptSettings
+import com.example.engine.text.TextStyleFolder
+import com.example.engine.text.TextStylePreset
 import com.example.engine.export.ExportFormat
 import com.example.engine.export.GifEncoder
 import com.example.engine.export.PsdExporter
@@ -301,7 +311,9 @@ data class KromaUiState(
     val showReferenceWindow: Boolean = false,
     val referenceBitmap: Bitmap? = null,
     val showTimelapseSheet: Boolean = false,
-    val timelapseFrames: List<Bitmap> = emptyList()
+    val timelapseFrames: List<Bitmap> = emptyList(),
+    // TypeR-inspired Text Management System (Full Text, Prefix, Script, Queue, Styles, Settings)
+    val textManagement: TextManagementState = TextManagementRepository.defaultState()
 )
 
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
@@ -311,6 +323,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
+    private val textQueueUndoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
+    private val textQueueRedoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
+    private var pendingCommitQueueLineIndex: Int? = null
     private val sessionDocCache = mutableMapOf<String, KromaDocument>()
     private val warmProxyCache = mutableMapOf<String, Bitmap>()
     private val docFocusTicks = mutableMapOf<String, Long>()
@@ -356,6 +371,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private fun redoStackFor(docId: String): ArrayDeque<KromaDocument> =
         redoStacks.getOrPut(docId) { ArrayDeque() }
 
+    private fun undoQueueMetaFor(docId: String): ArrayDeque<Int?> =
+        textQueueUndoMeta.getOrPut(docId) { ArrayDeque() }
+
+    private fun redoQueueMetaFor(docId: String): ArrayDeque<Int?> =
+        textQueueRedoMeta.getOrPut(docId) { ArrayDeque() }
+
     private fun computeResidencyMap(
         docs: List<KromaDocument>,
         activeId: String?,
@@ -386,6 +407,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 state.openDocuments.filter { it.id != activeId }.forEach {
                     undoStacks[it.id]?.clear()
                     redoStacks[it.id]?.clear()
+                    textQueueUndoMeta[it.id]?.clear()
+                    textQueueRedoMeta[it.id]?.clear()
                 }
                 _uiState.update { s ->
                     s.copy(
@@ -406,7 +429,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 // RUNNING_MODERATE: trim history stacks on COLD docs
                 state.openDocuments.filter { state.residencyTiers[it.id] == DocResidencyTier.COLD }.forEach { d ->
                     val u = undoStacks[d.id]
-                    while (u != null && u.size > 4) u.removeFirst()
+                    val q = textQueueUndoMeta[d.id]
+                    while (u != null && u.size > 4) {
+                        u.removeFirst()
+                        if (q != null && q.isNotEmpty()) q.removeFirst()
+                    }
                 }
             }
         }
@@ -422,6 +449,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (resetHistory) {
             undoStackFor(doc.id).clear()
             redoStackFor(doc.id).clear()
+            undoQueueMetaFor(doc.id).clear()
+            redoQueueMetaFor(doc.id).clear()
         }
         val uStack = undoStackFor(doc.id)
         val rStack = redoStackFor(doc.id)
@@ -487,6 +516,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val savedGroups = withContext(Dispatchers.IO) { ProjectRepository.loadGroups(ctx) }
+            val savedTextManagement = withContext(Dispatchers.IO) { TextManagementRepository.load(ctx) }
             val prefs = ctx.getSharedPreferences(TEXT_PREFS_NAME, Context.MODE_PRIVATE)
             val savedOptionName = prefs.getString(PREF_FONT_OPTION, com.example.engine.model.TextFontOption.SANS_BOLD.name)
             val savedOption = runCatching {
@@ -577,7 +607,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             } else def
                         }
                         mergedBuiltIns + customBrushes
-                    } else it.brushes
+                    } else it.brushes,
+                    textManagement = savedTextManagement
                 )
             }
         }
@@ -907,13 +938,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private fun pushHistory(previous: KromaDocument, label: String = "Perubahan") {
         val uStack = undoStackFor(previous.id)
         val rStack = redoStackFor(previous.id)
+        val qUndo = undoQueueMetaFor(previous.id)
+        val qRedo = redoQueueMetaFor(previous.id)
         val labels = historyLabelsFor(previous.id)
         if (uStack.size >= 24) {
             uStack.removeFirst()
+            if (qUndo.isNotEmpty()) qUndo.removeFirst()
             if (labels.size > 1) labels.removeAt(1)
         }
         uStack.addLast(previous)
+        qUndo.addLast(pendingCommitQueueLineIndex)
+        pendingCommitQueueLineIndex = null
         rStack.clear()
+        qRedo.clear()
         // Trim any redo history labels beyond current index
         while (labels.size > uStack.size) labels.removeAt(labels.lastIndex)
         labels.add(HistoryEntry(label = label))
@@ -960,6 +997,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val prev = uStack.removeLast()
         rStack.addLast(current)
+        val qUndo = undoQueueMetaFor(current.id)
+        val qRedo = redoQueueMetaFor(current.id)
+        val restoredQueueLineIdx = if (qUndo.isNotEmpty()) qUndo.removeLast() else null
+        qRedo.addLast(restoredQueueLineIdx)
         val labels = historyLabelsFor(current.id)
         syncDocInState(prev, markDirty = true) {
             it.copy(
@@ -969,8 +1010,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 historyIndex = uStack.size.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
             )
         }
+        if (restoredQueueLineIdx != null) {
+            restoreQueueLineOnUndo(restoredQueueLineIdx)
+        }
         scheduleRender(prev, immediate = true)
-        showHud("Undo · ${uStack.size} tersisa")
+        showHud(
+            if (restoredQueueLineIdx != null) "Undo · baris dikembalikan ke antrean"
+            else "Undo · ${uStack.size} tersisa"
+        )
         return true
     }
 
@@ -984,6 +1031,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val next = rStack.removeLast()
         uStack.addLast(current)
+        val qUndo = undoQueueMetaFor(current.id)
+        val qRedo = redoQueueMetaFor(current.id)
+        val reapplyQueueLineIdx = if (qRedo.isNotEmpty()) qRedo.removeLast() else null
+        qUndo.addLast(reapplyQueueLineIdx)
         val labels = historyLabelsFor(current.id)
         syncDocInState(next, markDirty = true) {
             it.copy(
@@ -992,6 +1043,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 historyEntries = labels.toList(),
                 historyIndex = uStack.size.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
             )
+        }
+        if (reapplyQueueLineIdx != null) {
+            markQueueLineProcessedAndAdvance(reapplyQueueLineIdx, advance = _uiState.value.textManagement.settings.autoAdvance)
         }
         scheduleRender(next, immediate = true)
         showHud("Redo · ${rStack.size} di depan")
@@ -1053,8 +1107,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     curState.activeTextEditor?.editingLayerId,
                     curState.transformingTextLayerId
                 )
-                val targetMaxDim = if (isLivePreview) 640 else 960
-                val targetMaxPixels = if (isLivePreview) 550_000L else 1_600_000L
+                val targetMaxDim = if (isLivePreview) 1024 else 1920
+                val targetMaxPixels = if (isLivePreview) 1_500_000L else 4_000_000L
                 val result = withContext(Dispatchers.Default) {
                     val t0 = System.nanoTime()
                     val bmp = CompositorEngine.composite(
@@ -2427,12 +2481,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val validCustom = state.lastUsedCustomFontId?.let { cid ->
                 state.customFonts.firstOrNull { it.id == cid }
             }
-            val initial = TextBoxState(
+            val tm = state.textManagement
+            val base = TextBoxState(
                 id = UUID.randomUUID().toString(),
                 editingLayerId = null,
                 text = "",
-                centerNormX = normX.coerceIn(0.08f, 0.92f),
-                centerNormY = normY.coerceIn(0.08f, 0.92f),
+                centerNormX = TextScriptEngine.safeNormCenter(normX),
+                centerNormY = TextScriptEngine.safeNormCenter(normY),
+                align = tm.settings.defaultAlign,
                 textColor = state.activeBrushColor,
                 fontOption = state.lastUsedFontOption,
                 customFontId = validCustom?.id,
@@ -2442,14 +2498,33 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 italic = state.lastUsedItalic,
                 activeTab = TextPanelTab.TEXT
             )
+
+            // Smart Text Insertion when Auto Text Insertion is enabled and an unprocessed queue line exists
+            val smartLine = if (tm.settings.autoTextInsertion) pickActiveQueueLineForInsertion(tm) else null
+            val initial = if (smartLine != null) {
+                buildSmartTextStateForLine(base, smartLine, tm, docW)
+            } else {
+                base
+            }
+
             _uiState.update {
                 it.copy(
                     activeTextEditor = initial,
+                    textManagement = if (smartLine != null && smartLine.index != it.textManagement.activeLineIndex) {
+                        it.textManagement.copy(
+                            activeLineIndex = smartLine.index,
+                            activePageNumber = smartLine.pageNumber
+                        )
+                    } else it.textManagement,
                     drawerExpanded = false,
                     toolPopoverOpen = false,
                     colorPickerOpen = false,
                     activeInspector = ActiveInspector.NONE
                 )
+            }
+            if (smartLine != null) {
+                val pfx = smartLine.matchedPrefixText?.let { "$it → " } ?: ""
+                showHud("Teks antrean dimasukkan · $pfx${smartLine.cleanText.take(20)}")
             }
         }
     }
@@ -2608,14 +2683,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = nextDoc,
                         lutCatalog = lutMap,
-                        maxDim = 680,
+                        maxDim = 1920,
                         showFallbackWireframe = wireframe,
                         excludedLayerIds = emptySet(),
-                        maxPixels = 1_600_000L
+                        maxPixels = 4_000_000L
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
 
+                val newlyCompletedQueueLine = editor.sourceQueueLineIndex?.takeIf { idx ->
+                    state.textManagement.lines.any { it.index == idx && !it.processed }
+                }
+                pendingCommitQueueLineIndex = newlyCompletedQueueLine
                 pushHistory(prevSnapshot, historyLabel)
                 warmProxyCache[nextDoc.id] = composed
                 syncDocInState(nextDoc, markDirty = true) { s ->
@@ -2634,6 +2713,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         isRendering = false
                     )
                 }
+                if (newlyCompletedQueueLine != null) {
+                    markQueueLineProcessedAndAdvance(
+                        lineIndex = newlyCompletedQueueLine,
+                        advance = state.textManagement.settings.autoAdvance
+                    )
+                }
                 persistLastUsedFont(
                     editor.fontOption,
                     editor.customFontId,
@@ -2644,8 +2729,703 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 showHud(hudText)
             } finally {
+                pendingCommitQueueLineIndex = null
                 isCommittingText = false
             }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // TypeR-inspired Text Management System (Full Text, Prefix, Script, Queue, Styles, Settings)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun updateTextManagement(
+        persist: Boolean = true,
+        transform: (TextManagementState) -> TextManagementState
+    ) {
+        var snapshotToSave: TextManagementState? = null
+        _uiState.update { s ->
+            val next = transform(s.textManagement)
+            if (persist && next.settings.autoSaveProgress) snapshotToSave = next
+            s.copy(textManagement = next)
+        }
+        snapshotToSave?.let { toSave ->
+            runCatching { TextManagementRepository.save(getApplication(), toSave) }
+        }
+    }
+
+    private fun recomputePages(lines: List<TextScriptLine>): List<TextScriptPage> {
+        val pageMap = linkedMapOf<Int, Pair<String, MutableList<TextScriptLine>>>()
+        for (l in lines) {
+            val entry = pageMap.getOrPut(l.pageNumber) { l.pageLabel to mutableListOf() }
+            if (!l.isPageHeader) entry.second.add(l)
+        }
+        return pageMap.entries.sortedBy { it.key }.map { (num, pair) ->
+            val q = pair.second.filter { !it.isBlank && !it.isIgnored }
+            TextScriptPage(
+                pageNumber = num,
+                label = pair.first,
+                lineCount = q.size,
+                processedCount = q.count { it.processed }
+            )
+        }
+    }
+
+    private fun reparseTextManagement(
+        current: TextManagementState,
+        rawScript: String = current.fullScriptText,
+        prefixes: List<TextScriptPrefix> = current.prefixes,
+        styles: List<TextStylePreset> = current.stylePresets,
+        settings: TextScriptSettings = current.settings,
+        preservePageNumber: Int? = current.activePageNumber,
+        preserveLineIndex: Int? = current.activeLineIndex
+    ): TextManagementState {
+        val prevProcessed = current.lines.associate { it.index to (it.rawText to it.processed) }
+        val (lines, pages, activePair) = TextScriptEngine.parseScript(
+            rawScript = rawScript,
+            prefixes = prefixes,
+            styles = styles,
+            settings = settings,
+            previousProcessedRawByIdx = prevProcessed,
+            preservePageNumber = preservePageNumber,
+            preserveLineIndex = preserveLineIndex
+        )
+        return current.copy(
+            fullScriptText = rawScript,
+            lines = lines,
+            pages = pages,
+            activePageNumber = activePair.first,
+            activeLineIndex = activePair.second,
+            prefixes = prefixes,
+            stylePresets = styles,
+            settings = settings
+        )
+    }
+
+    private fun pickActiveQueueLineForInsertion(tm: TextManagementState): TextScriptLine? {
+        val current = tm.activeLine
+        if (current != null && !current.isPageHeader && !current.isBlank && !current.isIgnored && !current.processed) {
+            return current
+        }
+        val samePageNext = TextScriptEngine.findNextQueueLineIndex(
+            lines = tm.lines,
+            pageNumber = tm.activePageNumber,
+            fromIndexExclusive = (current?.index ?: -1) - 1,
+            preferUnprocessed = true
+        )
+        if (samePageNext != null) {
+            return tm.lines.firstOrNull { it.index == samePageNext }
+        }
+        return tm.queueableLines.firstOrNull { !it.processed }
+    }
+
+    private fun buildSmartTextStateForLine(
+        base: TextBoxState,
+        line: TextScriptLine,
+        tm: TextManagementState,
+        docWidthPx: Float,
+        targetWidthNorm: Float = 0.72f,
+        targetHeightNorm: Float = 0.36f
+    ): TextBoxState {
+        val matchedPreset = if (tm.settings.autoStyleSelection) {
+            line.matchedStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
+                ?: tm.settings.defaultStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
+        } else {
+            tm.settings.defaultStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
+        }
+
+        val styled = if (matchedPreset != null) {
+            TextScriptEngine.applyPresetToTextState(
+                base = base,
+                preset = matchedPreset,
+                textOverride = line.cleanText,
+                spansOverride = line.spans
+            )
+        } else {
+            base.copy(
+                text = line.cleanText,
+                align = tm.settings.defaultAlign,
+                styledSpans = line.spans
+            )
+        }
+
+        val fittedSize = if (tm.settings.autoResize) {
+            TextScriptEngine.computeAutoFitFontSize(
+                state = styled,
+                refWidthPx = docWidthPx.coerceAtLeast(320f),
+                targetWidthNorm = targetWidthNorm,
+                targetHeightNorm = targetHeightNorm,
+                minFontScale = tm.settings.minFontScale
+            )
+        } else styled.fontSizePx
+
+        return styled.copy(
+            fontSizePx = fittedSize,
+            boxWidthNorm = targetWidthNorm,
+            sourceQueueLineIndex = line.index,
+            detectedPrefixLabel = line.matchedPrefixText
+        )
+    }
+
+    private fun restoreQueueLineOnUndo(lineIndex: Int) {
+        updateTextManagement { tm ->
+            val target = tm.lines.firstOrNull { it.index == lineIndex } ?: return@updateTextManagement tm
+            val nextLines = tm.lines.map { l ->
+                if (l.index == lineIndex) l.copy(processed = false) else l
+            }
+            tm.copy(
+                lines = nextLines,
+                pages = recomputePages(nextLines),
+                activePageNumber = target.pageNumber,
+                activeLineIndex = lineIndex
+            )
+        }
+    }
+
+    private fun markQueueLineProcessedAndAdvance(lineIndex: Int, advance: Boolean) {
+        updateTextManagement { tm ->
+            if (tm.lines.none { it.index == lineIndex }) return@updateTextManagement tm
+            val nextLines = tm.lines.map { l ->
+                if (l.index == lineIndex) l.copy(processed = true) else l
+            }
+            val nextPages = recomputePages(nextLines)
+            var nextPage = tm.activePageNumber
+            var nextActive = tm.activeLineIndex
+            if (advance) {
+                val samePage = TextScriptEngine.findNextQueueLineIndex(
+                    lines = nextLines,
+                    pageNumber = tm.activePageNumber,
+                    fromIndexExclusive = lineIndex,
+                    preferUnprocessed = true
+                )
+                if (samePage != null) {
+                    nextActive = samePage
+                } else {
+                    val otherUnprocessed = nextLines.firstOrNull { !it.isPageHeader && !it.isBlank && !it.isIgnored && !it.processed }
+                    if (otherUnprocessed != null) {
+                        nextPage = otherUnprocessed.pageNumber
+                        nextActive = otherUnprocessed.index
+                    }
+                }
+            }
+            tm.copy(
+                lines = nextLines,
+                pages = nextPages,
+                activePageNumber = nextPage,
+                activeLineIndex = nextActive
+            )
+        }
+    }
+
+    fun updateFullScript(rawScript: String) {
+        updateTextManagement { tm ->
+            reparseTextManagement(tm, rawScript = rawScript)
+        }
+    }
+
+    fun pasteFullScript(rawScript: String) {
+        updateTextManagement { tm ->
+            reparseTextManagement(tm, rawScript = rawScript)
+        }
+        val (lineCount, charCount) = TextScriptEngine.scriptStats(rawScript)
+        showHud("Naskah dimuat · $lineCount baris, $charCount karakter")
+    }
+
+    fun setScriptSearchQuery(search: String, replace: String? = null) {
+        updateTextManagement(persist = false) { tm ->
+            tm.copy(
+                searchQuery = search,
+                replaceQuery = replace ?: tm.replaceQuery
+            )
+        }
+    }
+
+    fun replaceAllInFullScript(caseSensitive: Boolean = false) {
+        val tm = _uiState.value.textManagement
+        if (tm.searchQuery.isEmpty()) {
+            showHud("Masukkan kata yang ingin dicari")
+            return
+        }
+        val (updated, count) = TextScriptEngine.findAndReplace(
+            fullScript = tm.fullScriptText,
+            query = tm.searchQuery,
+            replacement = tm.replaceQuery,
+            caseSensitive = caseSensitive
+        )
+        if (count > 0) {
+            updateTextManagement { cur -> reparseTextManagement(cur, rawScript = updated) }
+            showHud("$count teks berhasil diganti")
+        } else {
+            showHud("Kata tidak ditemukan")
+        }
+    }
+
+    fun setScriptQueueFilter(filter: ScriptQueueFilter) {
+        updateTextManagement(persist = false) { it.copy(queueFilter = filter) }
+    }
+
+    fun toggleTextPanelExpanded() {
+        updateTextManagement(persist = false) { it.copy(panelExpanded = !it.panelExpanded) }
+    }
+
+    fun setTextPanelExpanded(expanded: Boolean) {
+        updateTextManagement(persist = false) { it.copy(panelExpanded = expanded) }
+    }
+
+    fun selectScriptPage(pageNumber: Int) {
+        updateTextManagement { tm ->
+            val firstIdx = TextScriptEngine.findNextQueueLineIndex(
+                lines = tm.lines,
+                pageNumber = pageNumber,
+                fromIndexExclusive = -1,
+                preferUnprocessed = true
+            ) ?: tm.lines.firstOrNull { it.pageNumber == pageNumber && !it.isPageHeader && !it.isBlank && !it.isIgnored }?.index
+                ?: tm.activeLineIndex
+            tm.copy(activePageNumber = pageNumber, activeLineIndex = firstIdx)
+        }
+    }
+
+    fun selectScriptLine(lineIndex: Int, loadIntoEditor: Boolean = false) {
+        val tm = _uiState.value.textManagement
+        val line = tm.lines.firstOrNull { it.index == lineIndex } ?: return
+        updateTextManagement { cur ->
+            cur.copy(activePageNumber = line.pageNumber, activeLineIndex = line.index)
+        }
+        if (loadIntoEditor && !line.isPageHeader && !line.isBlank) {
+            loadQueueLineIntoEditor(line.index)
+        }
+    }
+
+    fun stepQueueNext() {
+        val tm = _uiState.value.textManagement
+        val nextSamePage = TextScriptEngine.findNextQueueLineIndex(
+            lines = tm.lines,
+            pageNumber = tm.activePageNumber,
+            fromIndexExclusive = tm.activeLineIndex,
+            preferUnprocessed = false
+        )
+        if (nextSamePage != null) {
+            selectScriptLine(nextSamePage, loadIntoEditor = _uiState.value.activeTextEditor != null)
+            return
+        }
+        // Jump to next page with queueable lines
+        val nextPageLine = tm.queueableLines.firstOrNull { it.pageNumber > tm.activePageNumber }
+        if (nextPageLine != null) {
+            selectScriptLine(nextPageLine.index, loadIntoEditor = _uiState.value.activeTextEditor != null)
+            showHud("Pindah ke ${nextPageLine.pageLabel}")
+        } else {
+            showHud("Sudah di akhir antrean")
+        }
+    }
+
+    fun stepQueuePrev() {
+        val tm = _uiState.value.textManagement
+        val prevSamePage = TextScriptEngine.findPrevQueueLineIndex(
+            lines = tm.lines,
+            pageNumber = tm.activePageNumber,
+            fromIndexExclusive = tm.activeLineIndex
+        )
+        if (prevSamePage != null) {
+            selectScriptLine(prevSamePage, loadIntoEditor = _uiState.value.activeTextEditor != null)
+            return
+        }
+        val prevPageLine = tm.queueableLines.lastOrNull { it.pageNumber < tm.activePageNumber }
+        if (prevPageLine != null) {
+            selectScriptLine(prevPageLine.index, loadIntoEditor = _uiState.value.activeTextEditor != null)
+            showHud("Kembali ke ${prevPageLine.pageLabel}")
+        } else {
+            showHud("Sudah di awal antrean")
+        }
+    }
+
+    fun toggleQueueLineProcessed(lineIndex: Int) {
+        updateTextManagement { tm ->
+            val nextLines = tm.lines.map { l ->
+                if (l.index == lineIndex) l.copy(processed = !l.processed) else l
+            }
+            tm.copy(lines = nextLines, pages = recomputePages(nextLines))
+        }
+    }
+
+    fun resetQueueProgress() {
+        updateTextManagement { tm ->
+            val nextLines = tm.lines.map { it.copy(processed = false) }
+            val firstQueueIdx = nextLines.firstOrNull { !it.isPageHeader && !it.isBlank && !it.isIgnored }?.index ?: -1
+            val firstPage = nextLines.firstOrNull { it.index == firstQueueIdx }?.pageNumber ?: 1
+            tm.copy(
+                lines = nextLines,
+                pages = recomputePages(nextLines),
+                activePageNumber = firstPage,
+                activeLineIndex = firstQueueIdx
+            )
+        }
+        showHud("Progres antrean direset")
+    }
+
+    fun loadQueueLineIntoEditor(lineIndex: Int) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val tm = state.textManagement
+        val line = tm.lines.firstOrNull { it.index == lineIndex && !it.isPageHeader && !it.isBlank } ?: return
+        val docW = doc.width.toFloat().coerceAtLeast(320f)
+        val curEditor = state.activeTextEditor
+        if (curEditor != null) {
+            val nextEditor = buildSmartTextStateForLine(
+                base = curEditor.copy(activeTab = TextPanelTab.TEXT),
+                line = line,
+                tm = tm,
+                docWidthPx = docW
+            )
+            _uiState.update {
+                it.copy(
+                    activeTextEditor = nextEditor,
+                    textManagement = it.textManagement.copy(
+                        activeLineIndex = line.index,
+                        activePageNumber = line.pageNumber
+                    )
+                )
+            }
+        } else {
+            val validCustom = state.lastUsedCustomFontId?.let { cid ->
+                state.customFonts.firstOrNull { it.id == cid }
+            }
+            val base = TextBoxState(
+                id = UUID.randomUUID().toString(),
+                editingLayerId = null,
+                text = "",
+                centerNormX = 0.5f,
+                centerNormY = 0.5f,
+                align = tm.settings.defaultAlign,
+                textColor = state.activeBrushColor,
+                fontOption = state.lastUsedFontOption,
+                customFontId = validCustom?.id,
+                customFontName = validCustom?.name,
+                fontWeight = state.lastUsedFontWeight,
+                bold = state.lastUsedBold,
+                italic = state.lastUsedItalic,
+                activeTab = TextPanelTab.TEXT
+            )
+            val nextEditor = buildSmartTextStateForLine(base, line, tm, docW)
+            _uiState.update {
+                it.copy(
+                    activeTextEditor = nextEditor,
+                    textManagement = it.textManagement.copy(
+                        activeLineIndex = line.index,
+                        activePageNumber = line.pageNumber
+                    ),
+                    drawerExpanded = false,
+                    toolPopoverOpen = false,
+                    colorPickerOpen = false,
+                    activeInspector = ActiveInspector.NONE
+                )
+            }
+        }
+        val pfx = line.matchedPrefixText?.let { "$it → " } ?: ""
+        showHud("Dimuat · $pfx${line.cleanText.take(22)}")
+    }
+
+    fun smartInsertActiveLine() {
+        val tm = _uiState.value.textManagement
+        val target = pickActiveQueueLineForInsertion(tm)
+            ?: tm.activeLine?.takeIf { !it.isPageHeader && !it.isBlank }
+        if (target == null) {
+            showHud("Tidak ada baris teks dalam antrean")
+            return
+        }
+        loadQueueLineIntoEditor(target.index)
+    }
+
+    fun openTextManagementTab(tab: TextPanelTab) {
+        val state = _uiState.value
+        val doc = state.document
+        if (state.activeTextEditor != null) {
+            updateTextEditor { it.copy(activeTab = tab) }
+        } else if (doc != null) {
+            val validCustom = state.lastUsedCustomFontId?.let { cid ->
+                state.customFonts.firstOrNull { it.id == cid }
+            }
+            val editor = TextBoxState(
+                id = UUID.randomUUID().toString(),
+                text = "",
+                centerNormX = 0.5f,
+                centerNormY = 0.5f,
+                align = state.textManagement.settings.defaultAlign,
+                textColor = state.activeBrushColor,
+                fontOption = state.lastUsedFontOption,
+                customFontId = validCustom?.id,
+                customFontName = validCustom?.name,
+                fontWeight = state.lastUsedFontWeight,
+                bold = state.lastUsedBold,
+                italic = state.lastUsedItalic,
+                activeTab = tab
+            )
+            _uiState.update {
+                it.copy(
+                    activeTool = CanvasTool.TEXT,
+                    activeTextEditor = editor,
+                    drawerExpanded = false,
+                    toolPopoverOpen = false,
+                    colorPickerOpen = false,
+                    activeInspector = ActiveInspector.NONE
+                )
+            }
+        }
+    }
+
+    // --- Prefix CRUD ---
+
+    fun addScriptPrefix(prefix: TextScriptPrefix) {
+        if (prefix.prefix.isBlank()) return
+        updateTextManagement { tm ->
+            val next = tm.prefixes + prefix
+            reparseTextManagement(tm, prefixes = next)
+        }
+        showHud("Prefix '${prefix.prefix}' ditambahkan")
+    }
+
+    fun updateScriptPrefix(updated: TextScriptPrefix) {
+        updateTextManagement { tm ->
+            val next = tm.prefixes.map { if (it.id == updated.id) updated else it }
+            reparseTextManagement(tm, prefixes = next)
+        }
+    }
+
+    fun deleteScriptPrefix(prefixId: String) {
+        updateTextManagement { tm ->
+            val next = tm.prefixes.filterNot { it.id == prefixId }
+            reparseTextManagement(tm, prefixes = next)
+        }
+        showHud("Prefix dihapus")
+    }
+
+    fun toggleScriptPrefixEnabled(prefixId: String) {
+        updateTextManagement { tm ->
+            val next = tm.prefixes.map { if (it.id == prefixId) it.copy(enabled = !it.enabled) else it }
+            reparseTextManagement(tm, prefixes = next)
+        }
+    }
+
+    fun toggleScriptPrefixIgnored(prefixId: String) {
+        updateTextManagement { tm ->
+            val next = tm.prefixes.map { if (it.id == prefixId) it.copy(ignored = !it.ignored) else it }
+            reparseTextManagement(tm, prefixes = next)
+        }
+    }
+
+    // --- Style Folders & Presets CRUD ---
+
+    fun selectStyleFolder(folderId: String?) {
+        updateTextManagement(persist = false) { it.copy(selectedFolderId = folderId) }
+    }
+
+    fun addStyleFolder(name: String, parentId: String? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val folder = TextStyleFolder(
+            name = clean,
+            parentId = parentId,
+            sortOrder = _uiState.value.textManagement.styleFolders.size
+        )
+        updateTextManagement { tm ->
+            tm.copy(styleFolders = tm.styleFolders + folder, selectedFolderId = folder.id)
+        }
+        showHud("Folder '$clean' dibuat")
+    }
+
+    fun deleteStyleFolder(folderId: String) {
+        updateTextManagement { tm ->
+            val removeIds = mutableSetOf(folderId)
+            var changed = true
+            while (changed) {
+                changed = false
+                tm.styleFolders.forEach { f ->
+                    if (f.parentId in removeIds && removeIds.add(f.id)) changed = true
+                }
+            }
+            val nextFolders = tm.styleFolders.filterNot { it.id in removeIds }
+            val nextStyles = tm.stylePresets.map { s ->
+                if (s.folderId in removeIds) s.copy(folderId = null) else s
+            }
+            tm.copy(
+                styleFolders = nextFolders,
+                stylePresets = nextStyles,
+                selectedFolderId = if (tm.selectedFolderId in removeIds) null else tm.selectedFolderId
+            )
+        }
+        showHud("Folder dihapus")
+    }
+
+    fun createOrUpdateTextStyle(preset: TextStylePreset) {
+        updateTextManagement { tm ->
+            val exists = tm.stylePresets.any { it.id == preset.id }
+            val nextStyles = if (exists) {
+                tm.stylePresets.map { if (it.id == preset.id) preset else it }
+            } else {
+                tm.stylePresets + preset.copy(sortOrder = tm.stylePresets.size)
+            }
+            reparseTextManagement(tm, styles = nextStyles)
+        }
+    }
+
+    fun duplicateTextStyle(styleId: String) {
+        updateTextManagement { tm ->
+            val src = tm.stylePresets.firstOrNull { it.id == styleId } ?: return@updateTextManagement tm
+            val copy = src.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${src.name} Salinan",
+                sortOrder = tm.stylePresets.size
+            )
+            tm.copy(stylePresets = tm.stylePresets + copy)
+        }
+        showHud("Style diduplikasi")
+    }
+
+    fun renameTextStyle(styleId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        updateTextManagement { tm ->
+            tm.copy(stylePresets = tm.stylePresets.map { if (it.id == styleId) it.copy(name = clean) else it })
+        }
+    }
+
+    fun deleteTextStyle(styleId: String) {
+        updateTextManagement { tm ->
+            val nextStyles = tm.stylePresets.filterNot { it.id == styleId }
+            val nextPrefixes = tm.prefixes.map { p -> if (p.styleId == styleId) p.copy(styleId = null) else p }
+            val nextSettings = if (tm.settings.defaultStyleId == styleId) {
+                tm.settings.copy(defaultStyleId = nextStyles.firstOrNull()?.id)
+            } else tm.settings
+            reparseTextManagement(tm, prefixes = nextPrefixes, styles = nextStyles, settings = nextSettings)
+        }
+        showHud("Style dihapus")
+    }
+
+    fun reorderTextStyle(fromId: String, toId: String) {
+        if (fromId == toId) return
+        updateTextManagement { tm ->
+            val list = tm.stylePresets.sortedBy { it.sortOrder }.toMutableList()
+            val fromIdx = list.indexOfFirst { it.id == fromId }
+            val toIdx = list.indexOfFirst { it.id == toId }
+            if (fromIdx < 0 || toIdx < 0) return@updateTextManagement tm
+            val item = list.removeAt(fromIdx)
+            list.add(toIdx, item)
+            val reindexed = list.mapIndexed { idx, p -> p.copy(sortOrder = idx) }
+            tm.copy(stylePresets = reindexed)
+        }
+    }
+
+    fun copyStyleFromActiveText(name: String, folderId: String? = null) {
+        val editor = _uiState.value.activeTextEditor
+            ?: _uiState.value.document?.layers?.firstOrNull { it.id == _uiState.value.selectedLayerId }?.textState
+        if (editor == null) {
+            showHud("Pilih layer teks terlebih dahulu")
+            return
+        }
+        val cleanName = name.trim().ifBlank { "Style dari Canvas" }
+        val preset = TextScriptEngine.buildPresetFromTextState(
+            state = editor,
+            name = cleanName,
+            folderId = folderId ?: _uiState.value.textManagement.selectedFolderId
+        )
+        createOrUpdateTextStyle(preset)
+        showHud("Style '$cleanName' disimpan")
+    }
+
+    fun applyTextStylePreset(styleId: String) {
+        val preset = _uiState.value.textManagement.stylePresets.firstOrNull { it.id == styleId } ?: return
+        updateTextEditor { cur ->
+            TextScriptEngine.applyPresetToTextState(cur, preset)
+        }
+        showHud("Style diterapkan: ${preset.name}")
+    }
+
+    fun updateTextScriptSettings(transform: (TextScriptSettings) -> TextScriptSettings) {
+        updateTextManagement { tm ->
+            val nextSettings = transform(tm.settings)
+            reparseTextManagement(tm, settings = nextSettings)
+        }
+    }
+
+    // --- TXT Script & JSON Styles Import/Export (SAF) ---
+
+    fun importScriptTxtUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (content == null) {
+                showHud("Gagal membaca file TXT")
+                return@launch
+            }
+            pasteFullScript(content)
+        }
+    }
+
+    fun exportScriptTxtUri(context: Context, uri: Uri) {
+        val scriptText = _uiState.value.textManagement.fullScriptText
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(scriptText)
+                    } != null
+                }.getOrDefault(false)
+            }
+            showHud(if (ok) "Naskah TXT berhasil diekspor" else "Gagal mengekspor TXT")
+        }
+    }
+
+    fun importTextStylesJsonUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (raw.isNullOrBlank()) {
+                showHud("Gagal membaca file JSON")
+                return@launch
+            }
+            TextManagementRepository.importStylesJson(raw)
+                .onSuccess { (folders, styles, prefixes) ->
+                    updateTextManagement { tm ->
+                        val mergedFolders = (tm.styleFolders + folders).distinctBy { it.id }
+                        val mergedStyles = (tm.stylePresets.filterNot { ex -> styles.any { it.id == ex.id } } + styles)
+                        val mergedPrefixes = if (prefixes.isNotEmpty()) {
+                            tm.prefixes.filterNot { ex -> prefixes.any { it.id == ex.id } } + prefixes
+                        } else tm.prefixes
+                        reparseTextManagement(
+                            tm.copy(styleFolders = mergedFolders),
+                            prefixes = mergedPrefixes,
+                            styles = mergedStyles
+                        )
+                    }
+                    showHud("Impor berhasil · ${styles.size} style")
+                }
+                .onFailure {
+                    showHud("JSON tidak valid: ${it.message ?: "format salah"}")
+                }
+        }
+    }
+
+    fun exportTextStylesJsonUri(context: Context, uri: Uri) {
+        val tm = _uiState.value.textManagement
+        val json = TextManagementRepository.exportStylesJson(
+            folders = tm.styleFolders,
+            styles = tm.stylePresets,
+            prefixes = tm.prefixes
+        )
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(json)
+                    } != null
+                }.getOrDefault(false)
+            }
+            showHud(if (ok) "Text Styles JSON berhasil diekspor" else "Gagal mengekspor JSON")
         }
     }
 
@@ -2727,10 +3507,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = nextDoc,
                         lutCatalog = lutMap,
-                        maxDim = 960,
+                        maxDim = 1920,
                         showFallbackWireframe = wireframe,
                         excludedLayerIds = emptySet(),
-                        maxPixels = 1_600_000L
+                        maxPixels = 4_000_000L
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
@@ -2921,9 +3701,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = doc,
                         lutCatalog = lutMap,
-                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(960),
+                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(1440),
                         showFallbackWireframe = false,
-                        excludedLayerIds = setOf(targetLayer.id)
+                        excludedLayerIds = setOf(targetLayer.id),
+                        maxPixels = 4_000_000L
                     )
                 } else null
                 val output = com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
@@ -3137,8 +3918,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val processed = withContext(Dispatchers.IO) {
                 runCatching {
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inScaled = false
+                    }
                     val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                        BitmapFactory.decodeStream(stream, null, decodeOpts)
                     } ?: return@runCatching null
                     val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
                     if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
@@ -3265,8 +4050,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         var count = 0
         uris.forEachIndexed { idx, uri ->
             val processed = runCatching {
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inScaled = false
+                }
                 val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
                 } ?: return@runCatching null
                 val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
                 if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
@@ -3502,8 +4291,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val currentDoc = state.document ?: return@launch
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inScaled = false
+                    }
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                        BitmapFactory.decodeStream(stream, null, decodeOpts)
                     }
                 }.getOrNull()
             } ?: run {
@@ -3635,8 +4428,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val lutMap = state.luts.associateBy { it.id }
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val exportMaxDim = maxOf(doc.width, doc.height).coerceIn(1, 4096)
-                    val full = CompositorEngine.composite(doc, lutMap, maxDim = exportMaxDim, showFallbackWireframe = false)
+                    val exportMaxDim = maxOf(doc.width, doc.height).coerceIn(1, 8192)
+                    val full = CompositorEngine.composite(
+                        doc = doc,
+                        lutCatalog = lutMap,
+                        maxDim = exportMaxDim,
+                        showFallbackWireframe = false,
+                        maxPixels = Long.MAX_VALUE
+                    )
                     try {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             val wrote = when (format) {
@@ -4072,9 +4871,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 CompositorEngine.composite(
                     doc = doc,
                     lutCatalog = lutMap,
-                    maxDim = maxOf(doc.width, doc.height).coerceAtMost(960),
+                    maxDim = maxOf(doc.width, doc.height).coerceAtMost(1920),
                     showFallbackWireframe = false,
-                    excludedLayerIds = setOf(layer.id)
+                    excludedLayerIds = setOf(layer.id),
+                    maxPixels = 4_000_000L
                 )
             }
             _uiState.update { s ->
@@ -4325,7 +5125,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val lutMap = state.luts.associateBy { it.id }
             val merged = withContext(Dispatchers.Default) {
-                CompositorEngine.composite(doc, lutMap, maxDim = maxOf(doc.width, doc.height).coerceAtMost(2048), showFallbackWireframe = false)
+                CompositorEngine.composite(
+                    doc = doc,
+                    lutCatalog = lutMap,
+                    maxDim = maxOf(doc.width, doc.height).coerceAtLeast(1),
+                    showFallbackWireframe = false,
+                    maxPixels = Long.MAX_VALUE
+                )
             }
             pushHistory(doc, "Gabung visible")
             val hidden = doc.layers.filter { !it.visible && it.kind != LayerKind.GROUP }
@@ -4343,7 +5149,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val lutMap = state.luts.associateBy { it.id }
             val flat = withContext(Dispatchers.Default) {
-                CompositorEngine.composite(doc, lutMap, maxDim = maxOf(doc.width, doc.height).coerceAtMost(2048), showFallbackWireframe = false)
+                CompositorEngine.composite(
+                    doc = doc,
+                    lutCatalog = lutMap,
+                    maxDim = maxOf(doc.width, doc.height).coerceAtLeast(1),
+                    showFallbackWireframe = false,
+                    maxPixels = Long.MAX_VALUE
+                )
             }
             pushHistory(doc, "Flatten gambar")
             val flatNode = LayerNode(name = "Background", kind = LayerKind.RASTER, bitmap = flat)

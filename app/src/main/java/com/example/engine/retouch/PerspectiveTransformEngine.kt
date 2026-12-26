@@ -176,6 +176,15 @@ object PerspectiveTransformEngine {
      * Checks strict clockwise convexity so Matrix.setPolyToPoly never folds or degenerates.
      */
     fun isConvexQuad(q: QuadCornersNorm): Boolean {
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            val arr = floatArrayOf(
+                q.tl.first, q.tl.second,
+                q.tr.first, q.tr.second,
+                q.br.first, q.br.second,
+                q.bl.first, q.bl.second
+            )
+            com.example.engine.core.NativeRustCore.isConvexQuad(arr)?.let { return it }
+        }
         val pts = q.toPointList()
         var positiveCount = 0
         for (i in 0 until 4) {
@@ -194,6 +203,15 @@ object PerspectiveTransformEngine {
      * Bilinear point interpolation inside [q] for drawing crisp perspective preview grid lines.
      */
     fun interpolateQuad(q: QuadCornersNorm, u: Float, v: Float): Pair<Float, Float> {
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            val arr = floatArrayOf(
+                q.tl.first, q.tl.second,
+                q.tr.first, q.tr.second,
+                q.br.first, q.br.second,
+                q.bl.first, q.bl.second
+            )
+            com.example.engine.core.NativeRustCore.interpolateQuad(arr, u, v)?.let { return it }
+        }
         val topX = q.tl.first + (q.tr.first - q.tl.first) * u
         val topY = q.tl.second + (q.tr.second - q.tl.second) * u
         val botX = q.bl.first + (q.br.first - q.bl.first) * u

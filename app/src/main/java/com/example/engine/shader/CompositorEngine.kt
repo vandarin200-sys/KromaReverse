@@ -39,7 +39,7 @@ object CompositorEngine {
     fun composite(
         doc: KromaDocument,
         lutCatalog: Map<String, Lut3D>,
-        maxDim: Int = 720,
+        maxDim: Int = 1920,
         showFallbackWireframe: Boolean = true,
         excludedLayerIds: Set<String> = emptySet(),
         maxPixels: Long = 6_000_000L

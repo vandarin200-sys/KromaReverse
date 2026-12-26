@@ -33,11 +33,25 @@ object DiffValidator {
         scaledRef.getPixels(b, 0, w, 0, 0, w, h)
         if (scaledRef !== reference) scaledRef.recycle()
 
+        val heat = IntArray(n)
+        val rustMetrics = com.example.engine.core.NativeRustCore.compareImages(a, b, heat)
+        if (rustMetrics != null && rustMetrics.size >= 5) {
+            val heatmap = Bitmap.createBitmap(heat, w, h, Bitmap.Config.ARGB_8888)
+            return PixelDiffMetrics(
+                psnrDb = rustMetrics[0],
+                rmse = rustMetrics[1],
+                meanDeltaE = rustMetrics[2],
+                maxChannelDelta = rustMetrics[3].toInt(),
+                matchPercent = rustMetrics[4],
+                diffBitmap = heatmap,
+                referenceLabel = referenceLabel
+            )
+        }
+
         var sumSq = 0.0
         var sumDe = 0.0
         var maxDelta = 0
         var closePixels = 0
-        val heat = IntArray(n)
 
         for (i in 0 until n) {
             val dr = abs(Color.red(a[i]) - Color.red(b[i]))

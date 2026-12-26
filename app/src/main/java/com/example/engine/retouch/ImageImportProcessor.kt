@@ -26,8 +26,8 @@ object ImageImportProcessor {
      */
     fun boundBitmapPreservingAspect(
         source: Bitmap,
-        standardMaxDim: Int = 2048,
-        tallStripMaxPixels: Long = 6_000_000L,
+        standardMaxDim: Int = 2560,
+        tallStripMaxPixels: Long = 9_000_000L,
         maxAbsoluteSide: Int = 8192
     ): Bitmap {
         val w = source.width.coerceAtLeast(1)

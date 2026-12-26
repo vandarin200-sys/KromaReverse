@@ -56,6 +56,18 @@ class BrushStabilizer {
             return rawX to rawY
         }
 
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            val res = com.example.engine.core.NativeRustCore.advanceStabilizer(
+                anchorX, anchorY, traveledDist, rawX, rawY, config.strength, config.lazyStringNorm
+            ) ?: return null
+            if (res.size >= 3) {
+                anchorX = res[0]
+                anchorY = res[1]
+                traveledDist = res[2]
+                return anchorX to anchorY
+            }
+        }
+
         val dx = rawX - anchorX
         val dy = rawY - anchorY
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
@@ -94,6 +106,9 @@ class BrushStabilizer {
          * Returns a width/opacity multiplier in [0.18..1.0] for Force Fade start taper.
          */
         fun startFadeFactor(traveledNorm: Float, config: BrushStabilizerConfig): Float {
+            com.example.engine.core.NativeRustCore.startFadeFactor(
+                traveledNorm, config.forceFadeEnabled, config.forceFadeLength
+            )?.let { return it }
             if (!config.forceFadeEnabled) return 1f
             val ramp = (config.forceFadeLength.coerceIn(0.05f, 1f) * 0.14f).coerceAtLeast(0.008f)
             val t = (traveledNorm / ramp).coerceIn(0f, 1f)
@@ -106,6 +121,8 @@ class BrushStabilizer {
          * Returns a width/opacity multiplier in [0.18..1.0] for symmetric Force Fade along [0..1] progress.
          */
         fun symmetricFadeFactor(progress01: Float, fadeLength: Float): Float {
+            com.example.engine.core.NativeRustCore.symmetricFadeFactor(progress01, fadeLength)
+                ?.let { return it }
             val edge = (fadeLength.coerceIn(0.05f, 0.5f) * 0.5f).coerceAtLeast(0.01f)
             val p = progress01.coerceIn(0f, 1f)
             val d = min(p, 1f - p)

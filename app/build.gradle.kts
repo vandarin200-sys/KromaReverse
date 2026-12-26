@@ -64,12 +64,11 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
-  val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
-  val hasSdkNdk = sdkRoot != null &&
-    file("$sdkRoot/ndk").listFiles()?.any { it.isDirectory } == true &&
-    file("$sdkRoot/cmake").listFiles()?.any { it.isDirectory } == true
+  // Unified native runtime is now pure Rust (`libkroma_core_rs.so` + `libkroma_remove_rs.so`).
+  // Legacy C++20 (`src/main/cpp/kroma_native.cpp`) is disabled by default and only compiled
+  // if explicitly requested with `-PenableNativeCpp=true`.
   val forceNativeCpp = project.findProperty("enableNativeCpp")?.toString()?.equals("true", ignoreCase = true) == true
-  val buildNativeCpp = forceNativeCpp || hasSdkNdk
+  val buildNativeCpp = forceNativeCpp
 
   if (buildNativeCpp) {
     ndkVersion = System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "27.2.12479018"

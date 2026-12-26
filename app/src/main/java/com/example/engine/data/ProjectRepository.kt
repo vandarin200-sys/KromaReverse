@@ -431,7 +431,13 @@ object ProjectRepository {
                         val ts = o.optJSONObject("textState")?.let { textStateFromJson(it).copy(editingLayerId = id) }
                         val bmp = o.optString("bitmapFile", "").takeIf { it.isNotBlank() }?.let { fname ->
                             val f = File(dir, fname)
-                            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                            if (f.exists()) {
+                                val opts = BitmapFactory.Options().apply {
+                                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                                    inScaled = false
+                                }
+                                BitmapFactory.decodeFile(f.absolutePath, opts)
+                            } else null
                         }
                         val style = o.optJSONObject("style")?.let { ActionStyleLibraryRepository.styleSpecFromJson(it) }
                             ?: com.example.engine.model.LayerStyleSpec()
@@ -484,7 +490,11 @@ object ProjectRepository {
         }
         val imageFile = File(dir, "${record.id}_image.png")
         if (!imageFile.exists()) return null
-        val bmp = BitmapFactory.decodeFile(imageFile.absolutePath) ?: return null
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+        }
+        val bmp = BitmapFactory.decodeFile(imageFile.absolutePath, opts) ?: return null
         return KromaDocument(
             id = record.id,
             name = record.name,
@@ -523,7 +533,7 @@ object ProjectRepository {
 
     private fun saveThumbnail(source: Bitmap, outFile: File) {
         runCatching {
-            val maxSide = 440
+            val maxSide = 640
             val scale = if (maxOf(source.width, source.height) > maxSide) {
                 maxSide.toFloat() / maxOf(source.width, source.height).toFloat()
             } else 1f
@@ -531,7 +541,7 @@ object ProjectRepository {
             val th = (source.height * scale).toInt().coerceAtLeast(1)
             val thumb = if (scale < 0.99f) Bitmap.createScaledBitmap(source, tw, th, true) else source
             FileOutputStream(outFile).use { out ->
-                thumb.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                thumb.compress(Bitmap.CompressFormat.JPEG, 92, out)
             }
             if (thumb !== source) thumb.recycle()
         }

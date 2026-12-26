@@ -92,7 +92,7 @@ object PsdExporter {
     }
 
     @Suppress("DEPRECATION")
-    fun writeWebp(bitmap: Bitmap, out: OutputStream, quality: Int = 92): Boolean {
+    fun writeWebp(bitmap: Bitmap, out: OutputStream, quality: Int = 96): Boolean {
         if (!isValidBitmap(bitmap)) return false
         val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             if (bitmap.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
@@ -138,7 +138,7 @@ object PsdExporter {
         val w = bitmap.width.coerceAtLeast(1)
         val h = bitmap.height.coerceAtLeast(1)
         val jpgBos = ByteArrayOutputStream()
-        if (!writeJpg(bitmap, jpgBos, quality = 94)) return false
+        if (!writeJpg(bitmap, jpgBos, quality = 98)) return false
         val jpgBytes = jpgBos.toByteArray()
         if (jpgBytes.isEmpty()) return false
 
@@ -193,7 +193,7 @@ object PsdExporter {
         return ok
     }
 
-    fun writeJpg(bitmap: Bitmap, out: OutputStream, quality: Int = 94): Boolean {
+    fun writeJpg(bitmap: Bitmap, out: OutputStream, quality: Int = 98): Boolean {
         if (!isValidBitmap(bitmap)) return false
         val opaque = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
         return try {

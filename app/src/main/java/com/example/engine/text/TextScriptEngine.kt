@@ -47,6 +47,10 @@ object TextScriptEngine {
     fun detectPageHeader(line: String): PageHeaderMatch? {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return null
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            return com.example.engine.core.NativeRustCore.detectPageHeader(trimmed)
+                ?.let { (num, label) -> PageHeaderMatch(num, label) }
+        }
         for (regex in pageHeaderPatterns) {
             val m = regex.matchEntire(trimmed) ?: continue
             val num = m.groupValues.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: continue
@@ -456,11 +460,23 @@ object TextScriptEngine {
 
         var candidate = baseSize
         var guard = 0
+        val nonWsLen = state.text.count { !it.isWhitespace() }
         while (candidate > minSize && guard < 24) {
             val testState = state.copy(fontSizePx = candidate, boxWidthNorm = targetWidthNorm)
             val measured = runCatching { TextRenderer.measure(testState, refWidthPx, fallbackPlaceholder = "") }.getOrNull()
                 ?: break
-            if (measured.widthPx <= maxW * 1.03f && measured.heightPx <= maxH * 1.03f) {
+            val scale = (refWidthPx / 960f).coerceAtLeast(0.05f)
+            val scaledFontPx = (candidate * scale).coerceAtLeast(8f)
+            val paddingPx = if (state.bgEnabled) (state.bgPaddingPx * scale).coerceAtLeast(4f) else (8f * scale)
+            val usableW = (maxW - paddingPx * 2f).coerceAtLeast(scaledFontPx)
+            // On real Android devices StaticLayout provides exact glyph widths; if a headless JVM stub
+            // collapses all text onto ~1 line, fall back to a conservative wrapped-height estimate.
+            val estTotalAdvance = nonWsLen * scaledFontPx * 0.56f * state.scaleX
+            val estLines = kotlin.math.ceil((estTotalAdvance / usableW).toDouble()).toInt().coerceAtLeast(1)
+            val estHeight = estLines * scaledFontPx * state.lineHeightMul + paddingPx * 2f
+            val metricsCollapsed = nonWsLen >= 12 && estLines > 1 && measured.heightPx < scaledFontPx * 1.4f
+            val effectiveH = if (metricsCollapsed) max(measured.heightPx, estHeight) else measured.heightPx
+            if (measured.widthPx <= maxW * 1.03f && effectiveH <= maxH * 1.03f) {
                 return candidate
             }
             candidate = max(minSize, candidate * 0.90f)
@@ -477,6 +493,8 @@ object TextScriptEngine {
         caseSensitive: Boolean = false
     ): Pair<String, Int> {
         if (query.isEmpty()) return fullScript to 0
+        com.example.engine.core.NativeRustCore.findAndReplace(fullScript, query, replacement, caseSensitive)
+            ?.let { return it }
         val regex = Regex(
             Regex.escape(query),
             if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)

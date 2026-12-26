@@ -83,7 +83,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -104,6 +106,7 @@ import com.example.engine.model.DrawerTab
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.TextPanelTab
 import com.example.engine.retouch.ImageImportPreset
 import com.example.ui.AppScreen
 import com.example.ui.KromaUiState
@@ -141,6 +144,7 @@ import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
+import com.example.ui.components.TextManagementCallbacks
 import com.example.ui.components.EdgeFloatingToolsColumn
 import com.example.ui.components.TimelapseSheet
 import com.example.ui.components.ToolbarCallbacks
@@ -369,6 +373,30 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.importPatternUri(context, uri)
     }
 
+    val scriptTxtImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importScriptTxtUri(context, uri)
+    }
+
+    val scriptTxtExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) vm.exportScriptTxtUri(context, uri)
+    }
+
+    val textStylesJsonImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importTextStylesJsonUri(context, uri)
+    }
+
+    val textStylesJsonExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) vm.exportTextStylesJsonUri(context, uri)
+    }
+
     val launchExportForDoc: (String?, ExportFormat) -> Unit = { docId, format ->
         val targetDoc = if (docId != null) {
             state.openDocuments.firstOrNull { it.id == docId } ?: state.document
@@ -475,6 +503,10 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     onAddImagesToActiveGroup = {
                         groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
+                    onImportScriptTxt = { scriptTxtImporter.launch(arrayOf("text/plain", "*/*")) },
+                    onExportScriptTxt = { scriptTxtExporter.launch("kroma_script.txt") },
+                    onImportTextStylesJson = { textStylesJsonImporter.launch(arrayOf("application/json", "*/*")) },
+                    onExportTextStylesJson = { textStylesJsonExporter.launch("kroma_text_styles.json") },
                     onBackToHome = vm::returnToHome
                 )
             }
@@ -617,6 +649,10 @@ private fun KromaStudioScreen(
     onPickReferencePhoto: () -> Unit,
     onExportTimelapseGif: (Int) -> Unit,
     onAddImagesToActiveGroup: () -> Unit,
+    onImportScriptTxt: () -> Unit,
+    onExportScriptTxt: () -> Unit,
+    onImportTextStylesJson: () -> Unit,
+    onExportTextStylesJson: () -> Unit,
     onBackToHome: () -> Unit
 ) {
     val context = LocalContext.current
@@ -724,8 +760,15 @@ private fun KromaStudioScreen(
             .fillMaxSize()
             .background(StudioBackdrop)
             .onPreviewKeyEvent { event ->
-                if (state.activeTextEditor != null || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val sc = state.textManagement.settings.shortcuts
                 when {
+                    matchesShortcutBinding(event, sc.nextLine) -> { vm.stepQueueNext(); true }
+                    matchesShortcutBinding(event, sc.prevLine) -> { vm.stepQueuePrev(); true }
+                    matchesShortcutBinding(event, sc.insertActiveLine) -> { vm.smartInsertActiveLine(); true }
+                    matchesShortcutBinding(event, sc.toggleQueueTab) -> { vm.openTextManagementTab(TextPanelTab.QUEUE); true }
+                    matchesShortcutBinding(event, sc.openFullTextTab) -> { vm.openTextManagementTab(TextPanelTab.FULL_TEXT); true }
+                    state.activeTextEditor != null -> false
                     event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z -> { vm.redo(); true }
                     event.isCtrlPressed && event.key == Key.Z -> { vm.undo(); true }
                     event.isCtrlPressed && event.key == Key.A -> { vm.selectAll(); true }
@@ -1642,6 +1685,44 @@ private fun KromaStudioScreen(
         // leaving the header, document tabs, canvas frame, and BottomToolBar completely anchored.
         val activeText = state.activeTextEditor
         if (activeText != null) {
+            val tmCallbacks = remember(vm, onImportScriptTxt, onExportScriptTxt, onImportTextStylesJson, onExportTextStylesJson) {
+                TextManagementCallbacks(
+                    onUpdateFullScript = vm::updateFullScript,
+                    onPasteFullScript = vm::pasteFullScript,
+                    onSetSearch = vm::setScriptSearchQuery,
+                    onReplaceAll = vm::replaceAllInFullScript,
+                    onImportScriptTxt = onImportScriptTxt,
+                    onExportScriptTxt = onExportScriptTxt,
+                    onSelectPage = vm::selectScriptPage,
+                    onSelectLine = vm::selectScriptLine,
+                    onQueueNext = vm::stepQueueNext,
+                    onQueuePrev = vm::stepQueuePrev,
+                    onSmartInsertActive = vm::smartInsertActiveLine,
+                    onToggleLineProcessed = vm::toggleQueueLineProcessed,
+                    onResetQueue = vm::resetQueueProgress,
+                    onSetQueueFilter = vm::setScriptQueueFilter,
+                    onTogglePanelExpanded = vm::toggleTextPanelExpanded,
+                    onSetPanelExpanded = vm::setTextPanelExpanded,
+                    onAddPrefix = vm::addScriptPrefix,
+                    onUpdatePrefix = vm::updateScriptPrefix,
+                    onDeletePrefix = vm::deleteScriptPrefix,
+                    onTogglePrefixEnabled = vm::toggleScriptPrefixEnabled,
+                    onTogglePrefixIgnored = vm::toggleScriptPrefixIgnored,
+                    onSelectFolder = vm::selectStyleFolder,
+                    onAddFolder = vm::addStyleFolder,
+                    onDeleteFolder = vm::deleteStyleFolder,
+                    onUpsertStyle = vm::createOrUpdateTextStyle,
+                    onDuplicateStyle = vm::duplicateTextStyle,
+                    onRenameStyle = vm::renameTextStyle,
+                    onDeleteStyle = vm::deleteTextStyle,
+                    onReorderStyle = vm::reorderTextStyle,
+                    onCopyStyleFromCanvas = vm::copyStyleFromActiveText,
+                    onApplyStyle = vm::applyTextStylePreset,
+                    onImportStylesJson = onImportTextStylesJson,
+                    onExportStylesJson = onExportTextStylesJson,
+                    onUpdateSettings = vm::updateTextScriptSettings
+                )
+            }
             TextEditorPanel(
                 state = activeText,
                 customFonts = state.customFonts,
@@ -1658,9 +1739,11 @@ private fun KromaStudioScreen(
                 googleFontError = state.googleFontError,
                 onSearchGoogleFonts = vm::searchGoogleFonts,
                 onInstallGoogleFont = { fam -> vm.installGoogleFont(context, fam) },
+                textManagement = state.textManagement,
+                tmCallbacks = tmCallbacks,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 620.dp)
             )
         }
     }
@@ -2061,3 +2144,52 @@ private fun DrawerContent(
         }
     }
 }
+
+private fun matchesShortcutBinding(event: KeyEvent, bindingRaw: String): Boolean {
+    val cleaned = bindingRaw.trim()
+    if (cleaned.isEmpty()) return false
+    val parts = cleaned.split('+').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return false
+    val needCtrl = "ctrl" in parts || "control" in parts
+    val needShift = "shift" in parts
+    val needAlt = "alt" in parts
+    if (event.isCtrlPressed != needCtrl) return false
+    if (event.isShiftPressed != needShift) return false
+    if (event.isAltPressed != needAlt) return false
+    val keyToken = parts.lastOrNull { it !in setOf("ctrl", "control", "shift", "alt") } ?: return false
+    val expectedKey = when (keyToken) {
+        "down", "arrowdown" -> Key.DirectionDown
+        "up", "arrowup" -> Key.DirectionUp
+        "left", "arrowleft" -> Key.DirectionLeft
+        "right", "arrowright" -> Key.DirectionRight
+        "enter", "return" -> Key.Enter
+        "space" -> Key.Spacebar
+        "tab" -> Key.Tab
+        "q" -> Key.Q
+        "e" -> Key.E
+        "n" -> Key.N
+        "p" -> Key.P
+        "i" -> Key.I
+        "t" -> Key.T
+        "s" -> Key.S
+        "j" -> Key.J
+        "k" -> Key.K
+        "l" -> Key.L
+        "m" -> Key.M
+        "f" -> Key.F
+        "g" -> Key.G
+        "r" -> Key.R
+        "w" -> Key.W
+        "x" -> Key.X
+        "y" -> Key.Y
+        "a" -> Key.A
+        "b" -> Key.B
+        "c" -> Key.C
+        "d" -> Key.D
+        "v" -> Key.V
+        "z" -> Key.Z
+        else -> return false
+    }
+    return event.key == expectedKey
+}
+

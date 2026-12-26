@@ -244,9 +244,9 @@ object TextRenderer {
             val totalW = (measured.widthPx + padPx * 2f).coerceAtLeast(8f)
             val totalH = (measured.heightPx + padPx * 2f).coerceAtLeast(8f)
             val maxDim = max(totalW, totalH)
-            val texScale = if (maxDim > 1024f) 1024f / maxDim else if (maxDim < 320f) (320f / maxDim).coerceAtMost(2f) else 1f
-            val bmpW = (totalW * texScale).roundToInt().coerceIn(8, 1024)
-            val bmpH = (totalH * texScale).roundToInt().coerceIn(8, 1024)
+            val texScale = if (maxDim > 2048f) 2048f / maxDim else if (maxDim < 320f) (320f / maxDim).coerceAtMost(2f) else 1f
+            val bmpW = (totalW * texScale).roundToInt().coerceIn(8, 2048)
+            val bmpH = (totalH * texScale).roundToInt().coerceIn(8, 2048)
             val warpBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             val offCanvas = Canvas(warpBmp)
             offCanvas.scale(texScale, texScale)

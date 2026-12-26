@@ -7,18 +7,19 @@ import com.example.engine.model.Lut3D
 import kotlin.math.pow
 
 /**
- * JNI bridge to the C++20 native pixel engine (`app/src/main/cpp/kroma_native.cpp`).
+ * JNI bridge to the unified Rust native core (`native/kroma_core_rs/`, `libkroma_core_rs.so`),
+ * replacing legacy C++20 `app/src/main/cpp/kroma_native.cpp`.
  *
- * When compiled with Android NDK/CMake (e.g. via GitHub Actions `android-build.yml` or local Android Studio),
+ * When compiled with `cargo-ndk` (e.g. via GitHub Actions `android-build.yml`),
  * [isNativeLoaded] is `true` and [CompositorEngine] routes its hottest pixel loops (all 28 blend modes,
- * Blend-If compositing, adjustment/Curve/3D-LUT grading, and luminance histograms) through native C++20 code.
+ * Blend-If compositing, adjustment/Curve/3D-LUT grading, and luminance histograms) through native Rust code.
  *
  * On JVM unit tests or environments without the compiled `.so`, [isNativeLoaded] gracefully reports `false`
  * and [CompositorEngine] executes the identical pure-Kotlin fallback math with zero crashes.
  */
 object NativePixelEngine {
     val isNativeLoaded: Boolean = try {
-        System.loadLibrary("kroma_native")
+        System.loadLibrary("kroma_core_rs")
         true
     } catch (_: UnsatisfiedLinkError) {
         false

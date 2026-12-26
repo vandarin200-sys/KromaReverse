@@ -116,6 +116,7 @@ class BinaryReader(private val bytes: ByteArray) {
 
     /** Decodes PackBits RLE (Adobe PSD compression = 1) into [destLength] bytes. */
     fun decodePackBits(src: ByteArray, destLength: Int): ByteArray {
+        com.example.engine.core.NativeRustCore.decodePackBits(src, destLength)?.let { return it }
         val out = ByteArray(destLength)
         var si = 0
         var di = 0

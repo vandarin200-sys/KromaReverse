@@ -123,30 +123,30 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Cache Cargo registry and Rust target artifacts
+      - name: Cache Cargo registry and Rust workspace artifacts
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            native/kroma_remove_rs/target/
-          key: rust-kroma-remove-${{ runner.os }}-${{ hashFiles('native/kroma_remove_rs/Cargo.toml', 'native/kroma_remove_rs/src/**') }}
+            native/target/
+          key: rust-kroma-workspace-${{ runner.os }}-${{ hashFiles('native/Cargo.toml', 'native/kroma_core_rs/Cargo.toml', 'native/kroma_core_rs/src/**', 'native/kroma_remove_rs/Cargo.toml', 'native/kroma_remove_rs/src/**') }}
           restore-keys: |
-            rust-kroma-remove-${{ runner.os }}-
+            rust-kroma-workspace-${{ runner.os }}-
 
       - name: Install cargo-ndk
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
 
-      - name: Run Rust native Remove Engine unit tests
-        run: cargo test --manifest-path native/kroma_remove_rs/Cargo.toml
+      - name: Run Rust workspace unit tests (kroma_core_rs & kroma_remove_rs)
+        run: cargo test --manifest-path native/Cargo.toml
 
-      - name: Build Rust native Remove Engine (libkroma_remove_rs.so)
-        working-directory: native/kroma_remove_rs
+      - name: Build Rust native libraries (libkroma_core_rs.so & libkroma_remove_rs.so)
+        working-directory: native
         run: |
-          echo "Building with ANDROID_NDK_HOME=${ANDROID_NDK_HOME} (ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT})"
+          echo "Building Rust workspace with ANDROID_NDK_HOME=${ANDROID_NDK_HOME} (ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT})"
           test -d "${ANDROID_NDK_HOME}"
           mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
           cargo ndk \
@@ -154,20 +154,20 @@ jobs:
             -t armeabi-v7a \
             -t x86_64 \
             -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs" \
-            build --release
+            build --release -p kroma_core_rs -p kroma_remove_rs
 
-      - name: Run JVM unit tests (KromaEngineTest)
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --stacktrace --no-daemon
+      - name: Run JVM unit tests (KromaEngineTest & TextManagementTest)
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --stacktrace --no-daemon
 
-      - name: Build Debug APK (with C++20 libkroma_native.so & Rust libkroma_remove_rs.so)
-        run: ./gradlew :app:assembleDebug -PenableNativeCpp=true --stacktrace --no-daemon
+      - name: Build Debug APK (with unified Rust libkroma_core_rs.so & libkroma_remove_rs.so)
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Verify C++20 & Rust native libraries are packaged in APK
+      - name: Verify Rust native libraries are packaged in APK
         run: |
           APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
           echo "Inspecting native libs in ${APK_PATH}:"
-          unzip -l "${APK_PATH}" | grep -E "libkroma_(native|remove_rs)\.so"
-          unzip -l "${APK_PATH}" | grep -q "libkroma_native.so"
+          unzip -l "${APK_PATH}" | grep -E "libkroma_(core_rs|remove_rs)\.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_core_rs.so"
           unzip -l "${APK_PATH}" | grep -q "libkroma_remove_rs.so"
 
       - name: Upload Debug APK artifact
@@ -213,7 +213,7 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease -PenableNativeCpp=true --stacktrace --no-daemon
+        run: ./gradlew :app:bundleRelease --stacktrace --no-daemon
 
       - name: Upload Release AAB artifact
         if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'

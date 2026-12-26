@@ -1,14 +1,20 @@
-name: KromaReverse Core CI (C++20 & Shaders)
+name: KromaReverse Core CI (Rust, Legacy C++20 & Shaders)
 
 on:
   push:
     branches: [main, develop]
     paths:
+      - "native/Cargo.toml"
+      - "native/kroma_core_rs/**"
+      - "native/kroma_remove_rs/**"
       - "native/kroma_core/**"
       - ".github/workflows/core-ci.yml"
   pull_request:
     branches: [main, develop]
     paths:
+      - "native/Cargo.toml"
+      - "native/kroma_core_rs/**"
+      - "native/kroma_remove_rs/**"
       - "native/kroma_core/**"
       - ".github/workflows/core-ci.yml"
   workflow_dispatch:
@@ -23,6 +29,31 @@ env:
   SHADER_OUT: build/shaders
 
 jobs:
+  test-rust-core:
+    name: Rust Core Workspace Tests (kroma_core_rs & kroma_remove_rs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and workspace target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/target/
+          key: rust-core-ci-${{ runner.os }}-${{ hashFiles('native/Cargo.toml', 'native/kroma_core_rs/**', 'native/kroma_remove_rs/**') }}
+          restore-keys: |
+            rust-core-ci-${{ runner.os }}-
+
+      - name: Run cargo test on unified Rust core workspace
+        run: cargo test --manifest-path native/Cargo.toml
+
   build-and-test-core:
     name: Build & Test (${{ matrix.os }} · ${{ matrix.compiler }})
     runs-on: ${{ matrix.os }}

@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,12 +36,21 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.ListAlt
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.NavigateBefore
+import androidx.compose.material.icons.rounded.NavigateNext
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SpaceBar
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -58,10 +68,13 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import com.example.engine.data.TextManagementRepository
+import com.example.engine.text.TextManagementState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,6 +119,7 @@ import com.example.engine.retouch.SelectionEngine
 import com.example.engine.shader.TextRenderer
 import com.example.engine.shader.TextWarpEngine
 import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
@@ -551,11 +565,29 @@ fun TextEditorPanel(
     googleFontError: String? = null,
     onSearchGoogleFonts: (String) -> Unit = {},
     onInstallGoogleFont: (String) -> Unit = {},
+    textManagement: TextManagementState = TextManagementRepository.defaultState(),
+    tmCallbacks: TextManagementCallbacks = TextManagementCallbacks(),
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
     var fontDialogOpen by remember { mutableStateOf(false) }
+    var customBodyHeightDp by remember { mutableFloatStateOf(168f) }
+
+    val isManagementTab = state.activeTab in setOf(
+        TextPanelTab.FULL_TEXT,
+        TextPanelTab.QUEUE,
+        TextPanelTab.SCRIPT,
+        TextPanelTab.PREFIX,
+        TextPanelTab.TEXT_STYLES,
+        TextPanelTab.SETTINGS
+    )
+    val effectiveMaxHeight = when {
+        textManagement.panelExpanded -> maxOf(customBodyHeightDp, 300f).coerceIn(220f, 380f)
+        isManagementTab -> maxOf(customBodyHeightDp, 224f).coerceIn(180f, 380f)
+        else -> customBodyHeightDp.coerceIn(148f, 360f)
+    }
 
     LaunchedEffect(state.id) {
         if (state.activeTab == TextPanelTab.TEXT) {
@@ -572,22 +604,71 @@ fun TextEditorPanel(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .testTag("text_editor_panel")
     ) {
-        // Header row: "Teks" left + compact live transform readout, Cancel × and Apply ✓ right
+        // Resizable top grip handle (drag vertically or tap to expand/collapse)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .clickable {
+                    tmCallbacks.onTogglePanelExpanded()
+                    customBodyHeightDp = if (!textManagement.panelExpanded) 300f else 168f
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { _, dragAmount ->
+                        val deltaDp = with(density) { dragAmount.toDp().value }
+                        val next = (customBodyHeightDp - deltaDp).coerceIn(148f, 380f)
+                        customBodyHeightDp = next
+                        if (next >= 285f && !textManagement.panelExpanded) {
+                            tmCallbacks.onSetPanelExpanded(true)
+                        } else if (next < 210f && textManagement.panelExpanded) {
+                            tmCallbacks.onSetPanelExpanded(false)
+                        }
+                    }
+                }
+                .testTag("text_panel_resize_handle"),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(InkMuted.copy(alpha = 0.55f))
+            )
+        }
+
+        // Header row: "Teks" left + prefix/warp badge, Cancel × and Apply ✓ right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .height(40.dp)
                 .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (state.editingLayerId != null) "Edit Teks" else "Teks Baru",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (state.editingLayerId != null) "Edit Teks" else "Teks Baru",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!state.detectedPrefixLabel.isNullOrBlank()) {
+                        Text(
+                            text = state.detectedPrefixLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = AccentCoral,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AccentCoralSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 if (state.warpStyle != TextWarpStyle.NONE) {
                     Text(
                         text = state.warpStyle.label,
@@ -618,13 +699,70 @@ fun TextEditorPanel(
             }
         }
 
+        // Compact TypeR Quick Queue Strip (visible when script has queueable lines)
+        if (textManagement.totalQueueCount > 0) {
+            val activeLine = textManagement.activeLine
+            val activePfx = activeLine?.matchedPrefixId?.let { pid ->
+                textManagement.prefixes.firstOrNull { it.id == pid }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioBackdrop)
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (activePfx != null) Color(activePfx.colorArgb) else InkMuted)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "${textManagement.processedQueueCount}/${textManagement.totalQueueCount}",
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = AccentIvory
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = activeLine?.cleanText?.ifBlank { activeLine.rawText } ?: "Antrean selesai",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onUpdate { it.copy(activeTab = TextPanelTab.QUEUE) } }
+                )
+                IconButton(
+                    onClick = tmCallbacks.onQueuePrev,
+                    modifier = Modifier.testTag("quick_queue_prev")
+                ) {
+                    Icon(Icons.Rounded.NavigateBefore, contentDescription = "Baris sebelumnya", tint = InkSecondary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = tmCallbacks.onSmartInsertActive,
+                    modifier = Modifier.testTag("quick_queue_insert")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Masukkan baris aktif", tint = AccentCoral, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = tmCallbacks.onQueueNext,
+                    modifier = Modifier.testTag("quick_queue_next")
+                ) {
+                    Icon(Icons.Rounded.NavigateNext, contentDescription = "Baris berikutnya", tint = InkSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Active Tab Body (compact height so canvas text box stays clearly visible above keyboard)
+        // Active Tab Body (resizable so both compact typing & full script editing feel effortless)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 168.dp)
+                .heightIn(max = effectiveMaxHeight.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -1038,12 +1176,36 @@ fun TextEditorPanel(
                         }
                     }
                 }
+
+                TextPanelTab.FULL_TEXT -> {
+                    FullTextScriptTab(tm = textManagement, callbacks = tmCallbacks)
+                }
+
+                TextPanelTab.QUEUE -> {
+                    TextQueueTab(tm = textManagement, callbacks = tmCallbacks)
+                }
+
+                TextPanelTab.SCRIPT -> {
+                    ScriptOverviewTab(tm = textManagement, callbacks = tmCallbacks)
+                }
+
+                TextPanelTab.PREFIX -> {
+                    PrefixManagementTab(tm = textManagement, callbacks = tmCallbacks)
+                }
+
+                TextPanelTab.TEXT_STYLES -> {
+                    TextStylesManagerTab(tm = textManagement, activeText = state, callbacks = tmCallbacks)
+                }
+
+                TextPanelTab.SETTINGS -> {
+                    TextScriptSettingsTab(tm = textManagement, callbacks = tmCallbacks)
+                }
             }
         }
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Bottom scrollable icon + label tab strip
+        // Bottom scrollable icon + label tab strip (classic text tools + TypeR script management menus)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1054,6 +1216,24 @@ fun TextEditorPanel(
         ) {
             TextTabItem(Icons.Rounded.Title, "Teks", state.activeTab == TextPanelTab.TEXT) {
                 onUpdate { it.copy(activeTab = TextPanelTab.TEXT) }
+            }
+            TextTabItem(Icons.Rounded.Description, "Teks Lengkap", state.activeTab == TextPanelTab.FULL_TEXT) {
+                onUpdate { it.copy(activeTab = TextPanelTab.FULL_TEXT) }
+            }
+            TextTabItem(Icons.Rounded.FormatListBulleted, "Text Queue", state.activeTab == TextPanelTab.QUEUE) {
+                onUpdate { it.copy(activeTab = TextPanelTab.QUEUE) }
+            }
+            TextTabItem(Icons.Rounded.ListAlt, "Script", state.activeTab == TextPanelTab.SCRIPT) {
+                onUpdate { it.copy(activeTab = TextPanelTab.SCRIPT) }
+            }
+            TextTabItem(Icons.Rounded.Label, "Prefix", state.activeTab == TextPanelTab.PREFIX) {
+                onUpdate { it.copy(activeTab = TextPanelTab.PREFIX) }
+            }
+            TextTabItem(Icons.Rounded.Style, "Text Styles", state.activeTab == TextPanelTab.TEXT_STYLES) {
+                onUpdate { it.copy(activeTab = TextPanelTab.TEXT_STYLES) }
+            }
+            TextTabItem(Icons.Rounded.Settings, "Pengaturan", state.activeTab == TextPanelTab.SETTINGS) {
+                onUpdate { it.copy(activeTab = TextPanelTab.SETTINGS) }
             }
             TextTabItem(Icons.Rounded.FontDownload, "Fon", fontDialogOpen) {
                 fontDialogOpen = true

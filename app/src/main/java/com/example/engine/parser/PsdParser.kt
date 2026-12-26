@@ -25,7 +25,7 @@ import kotlin.math.min
  * decoding, and merged composite image extraction for pixel-diff validation.
  */
 object PsdParser {
-    private const val MAX_PREVIEW_DIM = 1440
+    private const val MAX_PREVIEW_DIM = 2400
 
     private data class RawChannelInfo(val channelId: Int, val length: Long)
 

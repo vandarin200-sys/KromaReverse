@@ -67,6 +67,14 @@ object SelectionEngine {
 
     /** Ray-casting even-odd polygon containment check. */
     fun pointInPolygon(x: Float, y: Float, poly: List<Pair<Float, Float>>): Boolean {
+        if (com.example.engine.core.NativeRustCore.isLoaded && poly.isNotEmpty()) {
+            val flat = FloatArray(poly.size * 2)
+            for (i in poly.indices) {
+                flat[i * 2] = poly[i].first
+                flat[i * 2 + 1] = poly[i].second
+            }
+            com.example.engine.core.NativeRustCore.pointInPolygon(x, y, flat)?.let { return it }
+        }
         var inside = false
         var j = poly.lastIndex
         for (i in poly.indices) {
@@ -101,6 +109,7 @@ object SelectionEngine {
 
     /** Normalizes any angle in degrees into (-180, 180]. */
     fun normalizeAngleDeg(deg: Float): Float {
+        com.example.engine.core.NativeRustCore.normalizeAngleDeg(deg)?.let { return it }
         var a = deg % 360f
         if (a > 180f) a -= 360f
         if (a <= -180f) a += 360f
@@ -109,6 +118,7 @@ object SelectionEngine {
 
     /** Snaps canvas rotation gently to cardinal angles (0, ±90, ±180) within thresholdDeg. */
     fun snapCanvasRotation(rawDeg: Float, thresholdDeg: Float = 3.0f): Pair<Float, Boolean> {
+        com.example.engine.core.NativeRustCore.snapCanvasRotation(rawDeg, thresholdDeg)?.let { return it }
         val norm = normalizeAngleDeg(rawDeg)
         val targets = floatArrayOf(0f, 90f, -90f, 180f, -180f)
         for (t in targets) {
@@ -121,6 +131,7 @@ object SelectionEngine {
 
     /** Rotates a 2D point around pivot by deg (clockwise in screen space). */
     fun rotatePoint(px: Float, py: Float, pivotX: Float, pivotY: Float, deg: Float): Pair<Float, Float> {
+        com.example.engine.core.NativeRustCore.rotatePoint(px, py, pivotX, pivotY, deg)?.let { return it }
         if (kotlin.math.abs(deg) < 1e-4f) return px to py
         val rad = Math.toRadians(deg.toDouble())
         val c = kotlin.math.cos(rad).toFloat()
@@ -151,6 +162,8 @@ object SelectionEngine {
 
     /** Computes memory-safe render scale so very tall webtoon/manhwa strips remain readable. */
     fun computeSmartPreviewScale(docWidth: Int, docHeight: Int, maxDim: Int = 960, maxPixels: Long = 6_000_000L): Float {
+        com.example.engine.core.NativeRustCore.computeSmartPreviewScale(docWidth, docHeight, maxDim, maxPixels)
+            ?.let { return it }
         val safeW = docWidth.coerceAtLeast(1).toFloat()
         val safeH = docHeight.coerceAtLeast(1).toFloat()
         val aspect = maxOf(safeW, safeH) / minOf(safeW, safeH)
