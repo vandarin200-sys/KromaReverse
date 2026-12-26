@@ -14,6 +14,7 @@ import com.example.engine.model.TextOrientation
 import com.example.engine.model.TextWarpStyle
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -331,7 +332,7 @@ object ProjectRepository {
         if (renderedPreview != null && !renderedPreview.isRecycled) {
             saveThumbnail(renderedPreview, thumbFile)
             runCatching {
-                FileOutputStream(imageFile).use { out ->
+                BufferedOutputStream(FileOutputStream(imageFile), 16 * 1024).use { out ->
                     renderedPreview.compress(Bitmap.CompressFormat.PNG, 95, out)
                 }
             }
@@ -364,7 +365,7 @@ object ProjectRepository {
                         put("textState", textStateToJson(layer.textState))
                     } else if (layer.bitmap != null && !layer.bitmap.isRecycled) {
                         val f = layerPngFile(dir, doc.id, layer.id)
-                        FileOutputStream(f).use { out ->
+                        BufferedOutputStream(FileOutputStream(f), 16 * 1024).use { out ->
                             layer.bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
                         }
                         put("bitmapFile", f.name)
@@ -540,7 +541,7 @@ object ProjectRepository {
             val tw = (source.width * scale).toInt().coerceAtLeast(1)
             val th = (source.height * scale).toInt().coerceAtLeast(1)
             val thumb = if (scale < 0.99f) Bitmap.createScaledBitmap(source, tw, th, true) else source
-            FileOutputStream(outFile).use { out ->
+            BufferedOutputStream(FileOutputStream(outFile), 16 * 1024).use { out ->
                 thumb.compress(Bitmap.CompressFormat.JPEG, 92, out)
             }
             if (thumb !== source) thumb.recycle()

@@ -3,6 +3,7 @@
 //! - `com.example.engine.core.NativeRustCore` (filters, retouch geometry, brush stabilizer,
 //!   PackBits/DiffValidator, and TypeR-inspired text script helpers).
 
+use std::cell::RefCell;
 use std::ptr;
 
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JString};
@@ -24,11 +25,99 @@ use crate::retouch::{
 };
 use crate::text_script::{detect_page_header, find_and_replace};
 
-fn read_int_array(env: &JNIEnv, arr: &JIntArray) -> Option<Vec<i32>> {
+// Soft cap per thread-local scratch vector (4,194,304 elements = 16MB per buffer) so oversized
+// one-off exports don't permanently pin memory on low-RAM Android devices.
+const MAX_SCRATCH_INTS: usize = 4_194_304;
+const MAX_SCRATCH_FLOATS: usize = 4_194_304;
+
+thread_local! {
+    static SCRATCH_ACCUM: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_SRC: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_MASK: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_LUT3D: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_int_buffer_in<R>(
+    key: &'static std::thread::LocalKey<RefCell<Vec<i32>>>,
+    env: &JNIEnv<'_>,
+    arr: &JIntArray<'_>,
+    max_len: Option<usize>,
+    f: impl FnOnce(&mut [i32]) -> R,
+) -> Option<R> {
     if arr.is_null() {
         return None;
     }
-    let len = env.get_array_length(arr).ok()?.max(0) as usize;
+    let arr_len = env.get_array_length(arr).ok()?;
+    let raw_len = arr_len.max(0) as usize;
+    let len = max_len.map_or(raw_len, |m| raw_len.min(m));
+    key.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        if buf.len() < len {
+            buf.resize(len, 0);
+        }
+        if len > 0 && env.get_int_array_region(arr, 0, &mut buf[..len]).is_err() {
+            return None;
+        }
+        let res = f(&mut buf[..len]);
+        if buf.capacity() > MAX_SCRATCH_INTS {
+            buf.shrink_to(0);
+        }
+        Some(res)
+    })
+}
+
+fn with_int_buffer<R>(
+    env: &JNIEnv<'_>,
+    arr: &JIntArray<'_>,
+    max_len: Option<usize>,
+    f: impl FnOnce(&mut [i32]) -> R,
+) -> Option<R> {
+    with_int_buffer_in(&SCRATCH_ACCUM, env, arr, max_len, f)
+}
+
+fn with_float_buffer_in<R>(
+    key: &'static std::thread::LocalKey<RefCell<Vec<f32>>>,
+    env: &JNIEnv<'_>,
+    arr: &JFloatArray<'_>,
+    f: impl FnOnce(Option<&[f32]>) -> R,
+) -> R {
+    if arr.is_null() {
+        return f(None);
+    }
+    let Ok(raw_len) = env.get_array_length(arr) else {
+        return f(None);
+    };
+    let len = raw_len.max(0) as usize;
+    key.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        if buf.len() < len {
+            buf.resize(len, 0.0);
+        }
+        if len > 0 && env.get_float_array_region(arr, 0, &mut buf[..len]).is_err() {
+            return f(None);
+        }
+        let res = f(Some(&buf[..len]));
+        if buf.capacity() > MAX_SCRATCH_FLOATS {
+            buf.shrink_to(0);
+        }
+        res
+    })
+}
+
+fn with_float_buffer<R>(
+    env: &JNIEnv<'_>,
+    arr: &JFloatArray<'_>,
+    f: impl FnOnce(Option<&[f32]>) -> R,
+) -> R {
+    with_float_buffer_in(&SCRATCH_MASK, env, arr, f)
+}
+
+fn read_int_array(env: &JNIEnv<'_>, arr: &JIntArray<'_>) -> Option<Vec<i32>> {
+    if arr.is_null() {
+        return None;
+    }
+    let raw_len = env.get_array_length(arr).ok()?;
+    let len = raw_len.max(0) as usize;
     let mut buf = vec![0i32; len];
     if len > 0 {
         env.get_int_array_region(arr, 0, &mut buf).ok()?;
@@ -36,11 +125,12 @@ fn read_int_array(env: &JNIEnv, arr: &JIntArray) -> Option<Vec<i32>> {
     Some(buf)
 }
 
-fn read_float_array(env: &JNIEnv, arr: &JFloatArray) -> Option<Vec<f32>> {
+fn read_float_array(env: &JNIEnv<'_>, arr: &JFloatArray<'_>) -> Option<Vec<f32>> {
     if arr.is_null() {
         return None;
     }
-    let len = env.get_array_length(arr).ok()?.max(0) as usize;
+    let raw_len = env.get_array_length(arr).ok()?;
+    let len = raw_len.max(0) as usize;
     let mut buf = vec![0f32; len];
     if len > 0 {
         env.get_float_array_region(arr, 0, &mut buf).ok()?;
@@ -48,11 +138,12 @@ fn read_float_array(env: &JNIEnv, arr: &JFloatArray) -> Option<Vec<f32>> {
     Some(buf)
 }
 
-fn read_byte_array_u8(env: &JNIEnv, arr: &JByteArray) -> Option<Vec<u8>> {
+fn read_byte_array_u8(env: &JNIEnv<'_>, arr: &JByteArray<'_>) -> Option<Vec<u8>> {
     if arr.is_null() {
         return None;
     }
-    let len = env.get_array_length(arr).ok()?.max(0) as usize;
+    let raw_len = env.get_array_length(arr).ok()?;
+    let len = raw_len.max(0) as usize;
     let mut raw = vec![0i8; len];
     if len > 0 {
         env.get_byte_array_region(arr, 0, &mut raw).ok()?;
@@ -142,21 +233,13 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeBl
     if count <= 0 || accum_arr.is_null() {
         return;
     }
-    let Some(mut accum) = read_int_array(&env, &accum_arr) else {
-        return;
-    };
-    let n = (count as usize).min(accum.len());
-    let mask = read_float_array(&env, &mask_arr);
-    blend_constant(
-        &mut accum[..n],
-        sr,
-        sg,
-        sb,
-        opacity,
-        blend_mode_ordinal,
-        mask.as_deref(),
-    );
-    let _ = env.set_int_array_region(&accum_arr, 0, &accum[..n]);
+    let n = count as usize;
+    with_int_buffer(&env, &accum_arr, Some(n), |accum| {
+        with_float_buffer(&env, &mask_arr, |mask| {
+            blend_constant(accum, sr, sg, sb, opacity, blend_mode_ordinal, mask);
+        });
+        let _ = env.set_int_array_region(&accum_arr, 0, accum);
+    });
 }
 
 #[no_mangle]
@@ -186,34 +269,35 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeBl
     if w <= 0 || h <= 0 || src_w <= 0 || src_h <= 0 || accum_arr.is_null() || src_arr.is_null() {
         return;
     }
-    let Some(mut accum) = read_int_array(&env, &accum_arr) else {
-        return;
-    };
-    let Some(src) = read_int_array(&env, &src_arr) else {
-        return;
-    };
-    let mask = read_float_array(&env, &mask_arr);
-    blend_bitmap(
-        &mut accum,
-        w as usize,
-        h as usize,
-        &src,
-        src_w as usize,
-        src_h as usize,
-        ox,
-        oy,
-        opacity,
-        blend_mode_ordinal,
-        mask.as_deref(),
-        clipped_to_below != JNI_FALSE,
-        has_blend_if != JNI_FALSE,
-        this_black,
-        this_white,
-        under_black,
-        under_white,
-        feather,
-    );
-    let _ = env.set_int_array_region(&accum_arr, 0, &accum);
+    let accum_len = (w as usize).saturating_mul(h as usize);
+    let src_len = (src_w as usize).saturating_mul(src_h as usize);
+    with_int_buffer_in(&SCRATCH_ACCUM, &env, &accum_arr, Some(accum_len), |accum| {
+        with_int_buffer_in(&SCRATCH_SRC, &env, &src_arr, Some(src_len), |src| {
+            with_float_buffer(&env, &mask_arr, |mask| {
+                blend_bitmap(
+                    accum,
+                    w as usize,
+                    h as usize,
+                    src,
+                    src_w as usize,
+                    src_h as usize,
+                    ox,
+                    oy,
+                    opacity,
+                    blend_mode_ordinal,
+                    mask,
+                    clipped_to_below != JNI_FALSE,
+                    has_blend_if != JNI_FALSE,
+                    this_black,
+                    this_white,
+                    under_black,
+                    under_white,
+                    feather,
+                );
+            });
+        });
+        let _ = env.set_int_array_region(&accum_arr, 0, accum);
+    });
 }
 
 #[no_mangle]
@@ -256,15 +340,11 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeAp
     if w <= 0 || h <= 0 || accum_arr.is_null() {
         return;
     }
-    let Some(mut accum) = read_int_array(&env, &accum_arr) else {
-        return;
-    };
+    let accum_len = (w as usize).saturating_mul(h as usize);
     let rgb_lut = read_lut256(&env, &rgb_lut_arr);
     let r_lut = read_lut256(&env, &r_lut_arr);
     let g_lut = read_lut256(&env, &g_lut_arr);
     let b_lut = read_lut256(&env, &b_lut_arr);
-    let mask = read_float_array(&env, &mask_arr);
-    let lut3d = read_float_array(&env, &lut3d_data_arr);
 
     let cfg = AdjustmentConfig {
         layer_opacity,
@@ -287,19 +367,25 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeAp
         lut_max: [lut_max_r, lut_max_g, lut_max_b],
     };
 
-    apply_adjustment(
-        &mut accum,
-        w as usize,
-        h as usize,
-        &rgb_lut,
-        &r_lut,
-        &g_lut,
-        &b_lut,
-        cfg,
-        mask.as_deref(),
-        lut3d.as_deref(),
-    );
-    let _ = env.set_int_array_region(&accum_arr, 0, &accum);
+    with_int_buffer(&env, &accum_arr, Some(accum_len), |accum| {
+        with_float_buffer_in(&SCRATCH_MASK, &env, &mask_arr, |mask| {
+            with_float_buffer_in(&SCRATCH_LUT3D, &env, &lut3d_data_arr, |lut3d| {
+                apply_adjustment(
+                    accum,
+                    w as usize,
+                    h as usize,
+                    &rgb_lut,
+                    &r_lut,
+                    &g_lut,
+                    &b_lut,
+                    cfg,
+                    mask,
+                    lut3d,
+                );
+            });
+        });
+        let _ = env.set_int_array_region(&accum_arr, 0, accum);
+    });
 }
 
 #[no_mangle]
@@ -315,14 +401,22 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeCo
     if count <= 0 || bins <= 0 || pixels_arr.is_null() || out_bins_arr.is_null() {
         return;
     }
-    let Some(pixels) = read_int_array(&env, &pixels_arr) else {
-        return;
-    };
-    let n = (count as usize).min(pixels.len());
+    let n = count as usize;
     let bin_len = bins as usize;
-    let mut out_bins = vec![0f32; bin_len];
-    compute_histogram(&pixels[..n], step.max(1) as usize, &mut out_bins);
-    let _ = env.set_float_array_region(&out_bins_arr, 0, &out_bins);
+    with_int_buffer(&env, &pixels_arr, Some(n), |pixels| {
+        SCRATCH_MASK.with(|cell| {
+            let mut out_bins = cell.borrow_mut();
+            if out_bins.len() < bin_len {
+                out_bins.resize(bin_len, 0.0);
+            }
+            out_bins[..bin_len].fill(0.0);
+            compute_histogram(pixels, step.max(1) as usize, &mut out_bins[..bin_len]);
+            let _ = env.set_float_array_region(&out_bins_arr, 0, &out_bins[..bin_len]);
+            if out_bins.capacity() > MAX_SCRATCH_FLOATS {
+                out_bins.shrink_to(0);
+            }
+        });
+    });
 }
 
 // ============================================================================
@@ -623,18 +717,18 @@ pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeCompare
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeDetectPageHeader(
-    mut env: JNIEnv,
-    _class: JClass,
-    line: JString,
+pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeDetectPageHeader<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    line: JString<'local>,
 ) -> jstring {
     if line.is_null() {
         return ptr::null_mut();
     }
-    let Ok(java_line) = env.get_string(&line) else {
-        return ptr::null_mut();
+    let rust_line: String = match env.get_string(&line) {
+        Ok(js) => js.into(),
+        Err(_) => return ptr::null_mut(),
     };
-    let rust_line = java_line.to_string_lossy();
     match detect_page_header(&rust_line) {
         Some((num, label)) => env
             .new_string(format!("{num}\t{label}"))
@@ -645,32 +739,30 @@ pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeDetectP
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeFindAndReplace(
-    mut env: JNIEnv,
-    _class: JClass,
-    script: JString,
-    query: JString,
-    replacement: JString,
+pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeFindAndReplace<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    script: JString<'local>,
+    query: JString<'local>,
+    replacement: JString<'local>,
     case_sensitive: jboolean,
 ) -> jstring {
     if script.is_null() || query.is_null() || replacement.is_null() {
         return ptr::null_mut();
     }
-    let Ok(s) = env.get_string(&script) else {
-        return ptr::null_mut();
+    let s: String = match env.get_string(&script) {
+        Ok(js) => js.into(),
+        Err(_) => return ptr::null_mut(),
     };
-    let Ok(q) = env.get_string(&query) else {
-        return ptr::null_mut();
+    let q: String = match env.get_string(&query) {
+        Ok(js) => js.into(),
+        Err(_) => return ptr::null_mut(),
     };
-    let Ok(r) = env.get_string(&replacement) else {
-        return ptr::null_mut();
+    let r: String = match env.get_string(&replacement) {
+        Ok(js) => js.into(),
+        Err(_) => return ptr::null_mut(),
     };
-    let (replaced, count) = find_and_replace(
-        &s.to_string_lossy(),
-        &q.to_string_lossy(),
-        &r.to_string_lossy(),
-        case_sensitive != JNI_FALSE,
-    );
+    let (replaced, count) = find_and_replace(&s, &q, &r, case_sensitive != JNI_FALSE);
     env.new_string(format!("{count}\n{replaced}"))
         .map(|st| st.into_raw())
         .unwrap_or(ptr::null_mut())

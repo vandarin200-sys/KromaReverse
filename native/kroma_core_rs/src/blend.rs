@@ -276,7 +276,11 @@ pub fn blend_constant(
     mode: i32,
     mask: Option<&[f32]>,
 ) {
+    if opacity <= 0.001 || accum.is_empty() {
+        return;
+    }
     let inv255 = 1.0 / 255.0_f32;
+    let is_normal = mode == 0 || mode == 1;
     for (i, px) in accum.iter_mut().enumerate() {
         let m = mask.and_then(|arr| arr.get(i).copied()).unwrap_or(1.0);
         let a = opacity * m;
@@ -288,7 +292,7 @@ pub fn blend_constant(
         let br = ((bg >> 16) & 0xFF) as f32 * inv255;
         let bgr = ((bg >> 8) & 0xFF) as f32 * inv255;
         let bb = (bg & 0xFF) as f32 * inv255;
-        let (or, og, ob) = if ba <= 0.001 {
+        let (or, og, ob) = if ba <= 0.001 || is_normal {
             (sr, sg, sb)
         } else {
             apply_blend(br, bgr, bb, sr, sg, sb, mode, i as i32)
@@ -322,13 +326,14 @@ pub fn blend_bitmap(
     under_white: f32,
     feather: f32,
 ) {
-    if w == 0 || h == 0 || src_w == 0 || src_h == 0 {
+    if opacity <= 0.001 || w == 0 || h == 0 || src_w == 0 || src_h == 0 {
         return;
     }
     if accum.len() < w * h || src.len() < src_w * src_h {
         return;
     }
     let inv255 = 1.0 / 255.0_f32;
+    let is_normal = mode == 0 || mode == 1;
     let y_start = oy.max(0) as usize;
     let y_end = (oy + src_h as i32).min(h as i32).max(0) as usize;
     let x_start = ox.max(0) as usize;
@@ -383,7 +388,11 @@ pub fn blend_bitmap(
                 accum[i] = pack_argb(a, sr, sg, sb);
                 continue;
             }
-            let (or, og, ob) = apply_blend(br, bgr, bb, sr, sg, sb, mode, i as i32);
+            let (or, og, ob) = if is_normal {
+                (sr, sg, sb)
+            } else {
+                apply_blend(br, bgr, bb, sr, sg, sb, mode, i as i32)
+            };
             let out_r = br + (or - br) * a;
             let out_g = bgr + (og - bgr) * a;
             let out_b = bb + (ob - bb) * a;

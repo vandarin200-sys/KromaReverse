@@ -53,9 +53,12 @@ object CompositorEngine {
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 
-        val accum = IntArray(w * h) // Transparent starting canvas
+        val pixelCount = w * h
+        val accum = com.example.engine.core.BufferPool.acquireInt(pixelCount, zeroFill = true)
         val fallbackOverlays = mutableListOf<Pair<LayerNode, RectF>>()
         val layerById = doc.layers.associateBy { it.id }
+
+        try {
 
         fun isEffectivelyVisible(layer: LayerNode): Boolean {
             if (layer.id in excludedLayerIds) return false
@@ -184,7 +187,7 @@ object CompositorEngine {
             }
         }
 
-        val out = Bitmap.createBitmap(accum, w, h, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(accum, 0, w, w, h, Bitmap.Config.ARGB_8888)
         if (fallbackOverlays.isEmpty()) return out
 
         val mutable = out.copy(Bitmap.Config.ARGB_8888, true)
@@ -213,6 +216,9 @@ object CompositorEngine {
             canvas.drawText(label, rect.left + 8f, rect.top + txtPaint.textSize + 4f, txtPaint)
         }
         return mutable
+        } finally {
+            com.example.engine.core.BufferPool.releaseInt(accum)
+        }
     }
 
     internal fun renderGradientLayer(w: Int, h: Int, colors: IntArray, angleDeg: Float): Bitmap {
@@ -447,37 +453,44 @@ object CompositorEngine {
         clippedToBelow: Boolean,
         blendIfStyle: LayerStyleSpec? = null
     ) {
-        val srcPixels = IntArray(src.width * src.height)
-        src.getPixels(srcPixels, 0, src.width, 0, 0, src.width, src.height)
+        val srcW = src.width
+        val srcH = src.height
+        val srcCount = srcW * srcH
+        val srcPixels = com.example.engine.core.BufferPool.acquireInt(srcCount)
         val maskPixels = extractMaskPixels(mask, w, h)
-        if (NativePixelEngine.blendBitmap(
-                accum = accum,
-                w = w,
-                h = h,
-                src = srcPixels,
-                srcW = src.width,
-                srcH = src.height,
-                ox = ox,
-                oy = oy,
-                opacity = opacity,
-                mode = mode,
-                mask = maskPixels,
-                clippedToBelow = clippedToBelow,
-                blendIfStyle = blendIfStyle
-            )
-        ) {
-            return
-        }
+        try {
+            src.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+            if (NativePixelEngine.blendBitmap(
+                    accum = accum,
+                    w = w,
+                    h = h,
+                    src = srcPixels,
+                    srcW = srcW,
+                    srcH = srcH,
+                    ox = ox,
+                    oy = oy,
+                    opacity = opacity,
+                    mode = mode,
+                    mask = maskPixels,
+                    clippedToBelow = clippedToBelow,
+                    blendIfStyle = blendIfStyle
+                )
+            ) {
+                return
+            }
 
-        for (y in 0 until h) {
-            val sy = y - oy
-            if (sy !in 0 until src.height) continue
-            val rowOff = y * w
-            val srcRow = sy * src.width
-            for (x in 0 until w) {
-                val sx = x - ox
-                if (sx !in 0 until src.width) continue
-                val i = rowOff + x
+            val yStart = oy.coerceAtLeast(0)
+            val yEnd = (oy + srcH).coerceAtMost(h)
+            val xStart = ox.coerceAtLeast(0)
+            val xEnd = (ox + srcW).coerceAtMost(w)
+
+            for (y in yStart until yEnd) {
+                val sy = y - oy
+                val rowOff = y * w
+                val srcRow = sy * srcW
+                for (x in xStart until xEnd) {
+                    val sx = x - ox
+                    val i = rowOff + x
                 val fg = srcPixels[srcRow + sx]
                 val fgA = ((fg ushr 24) and 0xFF) / 255f
                 if (fgA <= 0.001f) continue
@@ -514,18 +527,31 @@ object CompositorEngine {
                 accum[i] = packArgb(outA, outR, outG, outB)
             }
         }
+        } finally {
+            com.example.engine.core.BufferPool.releaseInt(srcPixels)
+            com.example.engine.core.BufferPool.releaseFloat(maskPixels)
+        }
     }
 
     private fun extractMaskPixels(mask: com.example.engine.model.LayerMask?, w: Int, h: Int): FloatArray? {
         if (mask == null || !mask.enabled || mask.bitmap == null || mask.bitmap.isRecycled) return null
         val mb = mask.bitmap
         val scaled = if (mb.width != w || mb.height != h) Bitmap.createScaledBitmap(mb, w, h, true) else mb
-        val raw = IntArray(w * h)
-        scaled.getPixels(raw, 0, w, 0, 0, w, h)
-        if (scaled !== mb) scaled.recycle()
-        return FloatArray(w * h) { i ->
-            val luma = Color.red(raw[i]) / 255f
-            if (mask.inverted) 1f - luma else luma
+        val count = w * h
+        val raw = com.example.engine.core.BufferPool.acquireInt(count)
+        try {
+            scaled.getPixels(raw, 0, w, 0, 0, w, h)
+            val out = com.example.engine.core.BufferPool.acquireFloat(count)
+            val inv255 = 1f / 255f
+            if (mask.inverted) {
+                for (i in 0 until count) out[i] = 1f - (((raw[i] ushr 16) and 0xFF) * inv255)
+            } else {
+                for (i in 0 until count) out[i] = ((raw[i] ushr 16) and 0xFF) * inv255
+            }
+            return out
+        } finally {
+            com.example.engine.core.BufferPool.releaseInt(raw)
+            if (scaled !== mb) scaled.recycle()
         }
     }
 
@@ -547,6 +573,7 @@ object CompositorEngine {
         val expGain = 2f.pow(adj.exposure)
         val contrastFactor = 1f + adj.contrast * 0.9f
         val maskPixels = extractMaskPixels(mask, w, h)
+        try {
         if (NativePixelEngine.applyAdjustment(
                 accum = accum,
                 w = w,
@@ -647,6 +674,9 @@ object CompositorEngine {
                 val outB = origB + (b - origB) * eff
                 accum[i] = packArgb(a, outR, outG, outB)
             }
+        }
+        } finally {
+            com.example.engine.core.BufferPool.releaseFloat(maskPixels)
         }
     }
 

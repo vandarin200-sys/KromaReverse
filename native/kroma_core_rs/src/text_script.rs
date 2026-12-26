@@ -50,7 +50,8 @@ pub fn detect_page_header(line: &str) -> Option<(i32, String)> {
     if digit_len == 0 {
         return None;
     }
-    let num: i32 = rest[..digit_len].parse().ok()?.max(1);
+    let parsed = rest[..digit_len].parse::<i32>().ok()?;
+    let num = parsed.max(1);
     let after = rest[digit_len..].trim_start();
     let subtitle = if after.is_empty() {
         ""
@@ -102,7 +103,10 @@ pub fn find_and_replace(
     let mut out = String::with_capacity(full_script.len());
     let mut count = 0usize;
     let mut pos = 0usize;
-    while let Some(rel) = hay_lower[pos..].find(&q_lower) {
+    while pos < hay_lower.len() && hay_lower.is_char_boundary(pos) {
+        let Some(rel) = hay_lower[pos..].find(&q_lower) else {
+            break;
+        };
         let hit = pos + rel;
         // Guard against byte-boundary drift for rare Unicode case-folding.
         if !full_script.is_char_boundary(hit) || !full_script.is_char_boundary(hit + q_lower.len()) {

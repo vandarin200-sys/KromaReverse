@@ -786,6 +786,9 @@ mod android_jni {
         _class: JClass<'local>,
         path: JString<'local>,
     ) -> jboolean {
+        if path.is_null() {
+            return JNI_FALSE;
+        }
         let Ok(java_path) = env.get_string(&path) else {
             return JNI_FALSE;
         };
@@ -824,12 +827,19 @@ mod android_jni {
         excluded_arr: JByteArray<'local>,
         feather_px: jint,
     ) -> jboolean {
-        if width <= 0 || height <= 0 {
+        if width <= 0
+            || height <= 0
+            || pixels_arr.is_null()
+            || hole_arr.is_null()
+            || excluded_arr.is_null()
+        {
             return JNI_FALSE;
         }
         let w = width as usize;
         let h = height as usize;
-        let n = w * h;
+        let Some(n) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
 
         let Ok(px_len) = env.get_array_length(&pixels_arr) else { return JNI_FALSE };
         let Ok(hole_len) = env.get_array_length(&hole_arr) else { return JNI_FALSE };

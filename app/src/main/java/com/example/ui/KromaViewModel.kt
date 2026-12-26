@@ -14,6 +14,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.engine.brush.BrushEngine
 import com.example.engine.brush.BrushStabilizer
 import com.example.engine.brush.BrushStabilizerConfig
+import com.example.engine.core.AdaptiveResourceManager
+import com.example.engine.core.BitmapByteLruCache
+import com.example.engine.core.BufferPool
+import com.example.engine.core.PerformanceMonitor
+import com.example.engine.core.PerformanceSnapshot
+import com.example.engine.core.TempStorageCleaner
+import com.example.ui.components.configureBrushPreviewCacheBytes
+import com.example.ui.components.trimBrushPreviewCache
 import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.FontRepository
@@ -321,16 +329,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(KromaUiState())
     val uiState: StateFlow<KromaUiState> = _uiState.asStateFlow()
 
+    private val adaptiveBudget = AdaptiveResourceManager.resolveBudget(application)
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val textQueueUndoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
     private val textQueueRedoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
     private var pendingCommitQueueLineIndex: Int? = null
     private val sessionDocCache = mutableMapOf<String, KromaDocument>()
-    private val warmProxyCache = mutableMapOf<String, Bitmap>()
+    private val warmProxyCache = BitmapByteLruCache(adaptiveBudget.maxProxyCacheBytes)
     private val docFocusTicks = mutableMapOf<String, Long>()
     private var focusTick = 1L
-    private val maxWarmTabs = 2
+    private val maxWarmTabs = adaptiveBudget.maxWarmTabs
     private var renderJob: Job? = null
     private var liveRenderInFlight: Boolean = false
     private var pendingLiveDoc: KromaDocument? = null
@@ -402,17 +411,29 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val activeId = state.activeDocId
         when {
             level >= 15 -> {
-                // RUNNING_CRITICAL / UI_HIDDEN: drop all non-active warm proxies & demote to COLD
-                warmProxyCache.keys.retainAll(listOfNotNull(activeId).toSet())
+                // RUNNING_CRITICAL / UI_HIDDEN: drop all non-active warm proxies, trim pools & caches
+                warmProxyCache.retainOnly(activeId)
+                BufferPool.clear()
+                trimBrushPreviewCache(clearAll = true)
+                filterPreviewRenderedBitmap = null
+                timelapseByDoc.clear()
+                lastTimelapseCaptureMs.clear()
                 state.openDocuments.filter { it.id != activeId }.forEach {
                     undoStacks[it.id]?.clear()
                     redoStacks[it.id]?.clear()
                     textQueueUndoMeta[it.id]?.clear()
                     textQueueRedoMeta[it.id]?.clear()
                 }
+                if (level >= 20) {
+                    val cacheDir = getApplication<Application>().cacheDir
+                    viewModelScope.launch(Dispatchers.IO) {
+                        TempStorageCleaner.cleanStaleTempFiles(cacheDir)
+                    }
+                }
                 _uiState.update { s ->
                     s.copy(
                         residencyTiers = computeResidencyMap(s.openDocuments, s.activeDocId, warmLimit = 0),
+                        timelapseFrames = emptyList(),
                         cacheStatuses = s.openDocuments.associate { d ->
                             d.id to (if (d.id == activeId) s.cacheStatuses[d.id] ?: DocCacheStatus.READY else DocCacheStatus.CACHED)
                         }
@@ -420,13 +441,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             level >= 10 -> {
-                // RUNNING_LOW: keep at most 1 WARM proxy
+                // RUNNING_LOW: keep at most 1 WARM proxy and halve pool/brush caches
+                BufferPool.trimTo(adaptiveBudget.maxBufferPoolBytes / 2L)
+                trimBrushPreviewCache(clearAll = false)
+                timelapseByDoc.keys.toList().filter { it != activeId }.forEach { timelapseByDoc.remove(it) }
                 _uiState.update { s ->
-                    s.copy(residencyTiers = computeResidencyMap(s.openDocuments, s.activeDocId, warmLimit = 1))
+                    s.copy(residencyTiers = computeResidencyMap(s.openDocuments, s.activeDocId, warmLimit = minOf(1, maxWarmTabs)))
                 }
             }
             level >= 5 -> {
                 // RUNNING_MODERATE: trim history stacks on COLD docs
+                BufferPool.trimTo((adaptiveBudget.maxBufferPoolBytes * 3L) / 4L)
                 state.openDocuments.filter { state.residencyTiers[it.id] == DocResidencyTier.COLD }.forEach { d ->
                     val u = undoStacks[d.id]
                     val q = textQueueUndoMeta[d.id]
@@ -437,6 +462,33 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun performanceSnapshot(): PerformanceSnapshot =
+        PerformanceMonitor.snapshot(
+            tier = adaptiveBudget.tier,
+            proxyCache = warmProxyCache,
+            lastRenderMs = _uiState.value.lastRenderMs
+        )
+
+    override fun onCleared() {
+        renderJob?.cancel()
+        timelapseJob?.cancel()
+        hudJob?.cancel()
+        filterPreviewJob?.cancel()
+        warmProxyCache.clear()
+        sessionDocCache.clear()
+        undoStacks.clear()
+        redoStacks.clear()
+        textQueueUndoMeta.clear()
+        textQueueRedoMeta.clear()
+        timelapseByDoc.clear()
+        lastTimelapseCaptureMs.clear()
+        filterPreviewRenderedBitmap = null
+        filterPreviewOriginalBitmap = null
+        BufferPool.clear()
+        trimBrushPreviewCache(clearAll = true)
+        super.onCleared()
     }
 
     private fun activateDocument(
@@ -455,7 +507,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val uStack = undoStackFor(doc.id)
         val rStack = redoStackFor(doc.id)
         // <16ms tab-switch fast path: surface cached proxy immediately before full composite runs
-        val fastProxy = warmProxyCache[doc.id]?.takeIf { !it.isRecycled } ?: doc.referenceComposite
+        val fastProxy = warmProxyCache.get(doc.id)?.takeIf { !it.isRecycled } ?: doc.referenceComposite
         _uiState.update { state ->
             val existingIdx = state.openDocuments.indexOfFirst { it.id == doc.id }
             val nextTabs = if (existingIdx >= 0) {
@@ -503,6 +555,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (containsKey(key)) this else this + (key to default)
 
     init {
+        BufferPool.configureMaxBytes(adaptiveBudget.maxBufferPoolBytes)
+        configureBrushPreviewCacheBytes(adaptiveBudget.maxBrushCacheBytes)
         viewModelScope.launch {
             val ctx = getApplication<Application>()
             val (projects, fonts, savedActions, savedStyles, savedPatterns, savedBrushes) = withContext(Dispatchers.IO) {
@@ -716,7 +770,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 cacheStatuses = s.cacheStatuses - docId,
                 activeDocId = nextActive?.id,
                 document = nextActive,
-                renderedPreview = nextActive?.let { warmProxyCache[it.id] ?: it.referenceComposite } ?: s.renderedPreview,
+                renderedPreview = nextActive?.let { warmProxyCache.get(it.id) ?: it.referenceComposite } ?: s.renderedPreview,
                 selectedLayerId = nextActive?.layers?.lastOrNull()?.id,
                 beforePreview = nextActive?.referenceComposite,
                 canUndo = nextActive?.let { undoStackFor(it.id).isNotEmpty() } ?: false,
@@ -941,7 +995,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val qUndo = undoQueueMetaFor(previous.id)
         val qRedo = redoQueueMetaFor(previous.id)
         val labels = historyLabelsFor(previous.id)
-        if (uStack.size >= 24) {
+        if (uStack.size >= adaptiveBudget.maxUndoDepth) {
             uStack.removeFirst()
             if (qUndo.isNotEmpty()) qUndo.removeFirst()
             if (labels.size > 1) labels.removeAt(1)
@@ -1107,8 +1161,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     curState.activeTextEditor?.editingLayerId,
                     curState.transformingTextLayerId
                 )
-                val targetMaxDim = if (isLivePreview) 1024 else 1920
-                val targetMaxPixels = if (isLivePreview) 1_500_000L else 4_000_000L
+                val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
+                val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
                 val result = withContext(Dispatchers.Default) {
                     val t0 = System.nanoTime()
                     val bmp = CompositorEngine.composite(
@@ -1127,7 +1181,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     Triple(bmp, hist, Pair(dur, diff))
                 }
                 if (excludedIds.isEmpty()) {
-                    warmProxyCache[doc.id] = result.first
+                    warmProxyCache.put(doc.id, result.first)
                     if (!isLivePreview) {
                         captureTimelapseFrameIfDue(doc.id, result.first)
                     }
@@ -2683,10 +2737,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = nextDoc,
                         lutCatalog = lutMap,
-                        maxDim = 1920,
+                        maxDim = adaptiveBudget.previewMaxDimHq,
                         showFallbackWireframe = wireframe,
                         excludedLayerIds = emptySet(),
-                        maxPixels = 4_000_000L
+                        maxPixels = adaptiveBudget.previewMaxPixelsHq
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
@@ -2696,7 +2750,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 pendingCommitQueueLineIndex = newlyCompletedQueueLine
                 pushHistory(prevSnapshot, historyLabel)
-                warmProxyCache[nextDoc.id] = composed
+                warmProxyCache.put(nextDoc.id, composed)
                 syncDocInState(nextDoc, markDirty = true) { s ->
                     s.copy(
                         activeTextEditor = null,
@@ -3507,15 +3561,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = nextDoc,
                         lutCatalog = lutMap,
-                        maxDim = 1920,
+                        maxDim = adaptiveBudget.previewMaxDimHq,
                         showFallbackWireframe = wireframe,
                         excludedLayerIds = emptySet(),
-                        maxPixels = 4_000_000L
+                        maxPixels = adaptiveBudget.previewMaxPixelsHq
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
                 if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
-                warmProxyCache[nextDoc.id] = composed
+                warmProxyCache.put(nextDoc.id, composed)
                 syncDocInState(nextDoc, markDirty = changed) { s ->
                     s.copy(
                         activeTextTransform = null,
@@ -3701,10 +3755,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CompositorEngine.composite(
                         doc = doc,
                         lutCatalog = lutMap,
-                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(1440),
+                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(adaptiveBudget.maxRemoveContextDim),
                         showFallbackWireframe = false,
                         excludedLayerIds = setOf(targetLayer.id),
-                        maxPixels = 4_000_000L
+                        maxPixels = adaptiveBudget.previewMaxPixelsHq
                     )
                 } else null
                 val output = com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
@@ -4871,10 +4925,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 CompositorEngine.composite(
                     doc = doc,
                     lutCatalog = lutMap,
-                    maxDim = maxOf(doc.width, doc.height).coerceAtMost(1920),
+                    maxDim = maxOf(doc.width, doc.height).coerceAtMost(adaptiveBudget.previewMaxDimHq),
                     showFallbackWireframe = false,
                     excludedLayerIds = setOf(layer.id),
-                    maxPixels = 4_000_000L
+                    maxPixels = adaptiveBudget.previewMaxPixelsHq
                 )
             }
             _uiState.update { s ->
@@ -6501,7 +6555,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } ?: return@launch
             val frames = timelapseByDoc.getOrPut(docId) { mutableListOf() }
             frames.add(thumb)
-            while (frames.size > 36) {
+            while (frames.size > adaptiveBudget.maxTimelapseFrames) {
                 frames.removeAt(0)
             }
             if (_uiState.value.activeDocId == docId) {

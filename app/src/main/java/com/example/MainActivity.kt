@@ -5,6 +5,12 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import androidx.lifecycle.lifecycleScope
+import com.example.engine.core.PerformanceMonitor
+import com.example.engine.core.TempStorageCleaner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -173,6 +179,7 @@ import com.example.ui.theme.StudioSheet
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val launchStartMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -181,6 +188,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             KromaReverseTheme {
                 KromaAppRoot()
+            }
+        }
+        window.decorView.post {
+            PerformanceMonitor.recordStartupElapsedMs(
+                (SystemClock.elapsedRealtime() - launchStartMs).coerceAtLeast(1L)
+            )
+            val appCacheDir = applicationContext.cacheDir
+            lifecycleScope.launch(Dispatchers.IO) {
+                TempStorageCleaner.cleanStaleTempFiles(appCacheDir)
             }
         }
     }

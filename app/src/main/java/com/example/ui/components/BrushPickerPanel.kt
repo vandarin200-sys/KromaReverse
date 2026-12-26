@@ -105,7 +105,24 @@ private val PaperPreviewBg = Color(0xFFF6F6F3)
 private val PaperPreviewInk = 0xFF14161A.toInt()
 private val PaperPreviewMuted = Color(0xFF5E636E)
 
-private val BrushPreviewCache = LruCache<String, Bitmap>(128)
+private const val DEFAULT_BRUSH_CACHE_BYTES = 4 * 1024 * 1024
+
+private val BrushPreviewCache = object : LruCache<String, Bitmap>(DEFAULT_BRUSH_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: Bitmap): Int =
+        if (value.isRecycled) 1 else value.byteCount.coerceAtLeast(1)
+}
+
+fun configureBrushPreviewCacheBytes(maxBytes: Int) {
+    BrushPreviewCache.resize(maxBytes.coerceAtLeast(512 * 1024))
+}
+
+fun trimBrushPreviewCache(clearAll: Boolean) {
+    if (clearAll) {
+        BrushPreviewCache.evictAll()
+    } else {
+        BrushPreviewCache.trimToSize(BrushPreviewCache.maxSize() / 2)
+    }
+}
 
 private fun cachedPreviewBitmap(
     preset: BrushTipPreset,
