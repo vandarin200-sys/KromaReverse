@@ -319,4 +319,185 @@ class TextManagementTest {
         assertEquals(1, afterRedo.processedQueueCount)
         assertEquals("Baris kedua", afterRedo.activeLine?.cleanText)
     }
+
+    @Test
+    fun `typer siikomik json import parses all styles prefixes colors fonts and allCaps`() {
+        val sampleTypeR = """
+            {
+              "name": "siikomik",
+              "exportedStyles": [
+                {
+                  "name": "Balon Biasa",
+                  "textProps": {
+                    "layerText": {
+                      "orientation": "horizontal",
+                      "antiAlias": "antiAliasSmooth",
+                      "textStyleRange": [{"from": 0, "to": 100, "textStyle": {
+                        "fontPostScriptName": "CCVictorySpeech",
+                        "fontName": "CCVictorySpeech  ",
+                        "fontStyleName": " ",
+                        "size": 29,
+                        "horizontalScale": 100,
+                        "verticalScale": 100,
+                        "tracking": 0,
+                        "fontCaps": "allCaps",
+                        "ligature": false,
+                        "color": {"red": 0, "green": 0, "blue": 0}
+                      }}],
+                      "paragraphStyleRange": [{"from": 0, "to": 100, "paragraphStyle": {
+                        "alignment": "center",
+                        "autoLeadingPercentage": 1.1
+                      }}]
+                    }
+                  },
+                  "prefixes": ["“”:", "\"\":", "“”", "\"\":", "“”:"],
+                  "prefixColor": "#FFF3B0",
+                  "stroke": {"enabled": false, "size": 0, "opacity": 100, "color": {"r": 255, "g": 255, "b": 255}}
+                },
+                {
+                  "name": "Balon Berpikir",
+                  "textProps": {
+                    "layerText": {
+                      "orientation": "horizontal",
+                      "antiAlias": "antiAliasSmooth",
+                      "textStyleRange": [{"from": 0, "to": 100, "textStyle": {
+                        "fontPostScriptName": "CCVictorySpeech-Italic",
+                        "fontName": "CCVictorySpeech Italic",
+                        "fontStyleName": "Italic",
+                        "size": 34,
+                        "fontCaps": "allCaps",
+                        "color": {"red": 0, "green": 0, "blue": 0}
+                      }}],
+                      "paragraphStyleRange": [{"from": 0, "to": 100, "paragraphStyle": {
+                        "alignment": "center",
+                        "autoLeadingPercentage": 1.1
+                      }}]
+                    }
+                  },
+                  "prefixes": ["() :", "():", "()"],
+                  "prefixColor": "#FFF3B0"
+                },
+                {
+                  "name": "ST",
+                  "textProps": {
+                    "layerText": {
+                      "orientation": "horizontal",
+                      "textStyleRange": [{"from": 0, "to": 100, "textStyle": {
+                        "fontPostScriptName": "CDXAmraam-Italic",
+                        "fontName": "CDX Amraam Italic",
+                        "fontStyleName": "Italic",
+                        "size": 26,
+                        "fontCaps": "normal",
+                        "color": {"red": 0, "green": 0, "blue": 0}
+                      }}],
+                      "paragraphStyleRange": [{"from": 0, "to": 100, "paragraphStyle": {"alignment": "center"}}]
+                    }
+                  },
+                  "prefixes": ["ST:", "ST", "Sfx", "st:", "St:"],
+                  "prefixColor": "#FFF3B0"
+                },
+                {
+                  "name": "Stress",
+                  "textProps": {
+                    "layerText": {
+                      "textStyleRange": [{"from": 0, "to": 100, "textStyle": {
+                        "fontPostScriptName": "KomikaHand",
+                        "fontName": "Komika Hand",
+                        "size": 25,
+                        "color": {"red": 0, "green": 0, "blue": 0}
+                      }}],
+                      "paragraphStyleRange": [{"from": 0, "to": 100, "paragraphStyle": {"alignment": "center", "autoLeadingPercentage": 1.1}}]
+                    }
+                  },
+                  "prefixes": ["“”:"],
+                  "prefixColor": "#FFF3B0"
+                },
+                {
+                  "name": "Panel Sistem",
+                  "textProps": {
+                    "layerText": {
+                      "textStyleRange": [{"from": 0, "to": 100, "textStyle": {
+                        "fontPostScriptName": "FriendorFoeTallBB",
+                        "fontName": "Friend or Foe Tall BB",
+                        "size": 48,
+                        "fontCaps": "allCaps",
+                        "color": {"red": 255, "green": 255, "blue": 255}
+                      }}],
+                      "paragraphStyleRange": [{"from": 0, "to": 100, "paragraphStyle": {"alignment": "center", "autoLeadingPercentage": 1.0}}]
+                    }
+                  },
+                  "prefixes": ["**:", "<>:", "<>"],
+                  "prefixColor": "#FFF3B0"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val installed = listOf(
+            com.example.engine.data.CustomFontRecord(id = "f1", name = "CCVictorySpeech Italic", filePath = "/tmp/fake.ttf")
+        )
+        val pack = TextManagementRepository.importStylePackJson(sampleTypeR, installed).getOrThrow()
+        assertEquals("siikomik", pack.packName)
+        assertEquals(1, pack.folders.size)
+        assertEquals("siikomik", pack.folders.first().name)
+        assertEquals(5, pack.styles.size)
+
+        val balon = pack.styles.first { it.name == "Balon Biasa" }
+        assertTrue(balon.allCaps)
+        assertEquals(29f, balon.fontSizePx, 0.01f)
+        assertEquals(1.1f, balon.lineHeightMul, 0.01f)
+        assertFalse(balon.ligatures)
+        assertEquals("CCVictorySpeech", balon.customFontName)
+        assertNull(balon.customFontId)
+
+        val berpikir = pack.styles.first { it.name == "Balon Berpikir" }
+        assertTrue(berpikir.italic)
+        assertTrue(berpikir.allCaps)
+        assertEquals("f1", berpikir.customFontId)
+
+        val panel = pack.styles.first { it.name == "Panel Sistem" }
+        assertTrue(panel.allCaps)
+        assertEquals(0xFFFFFFFF.toInt(), panel.textColor)
+        assertEquals(1.0f, panel.lineHeightMul, 0.01f)
+
+        // ST:, st:, St: should dedupe case-insensitively to just ST:, ST, Sfx
+        val stPrefixes = pack.prefixes.filter { it.styleId == pack.styles.first { s -> s.name == "ST" }.id }
+        assertEquals(3, stPrefixes.size)
+        assertEquals(0xFFFFF3B0.toInt(), stPrefixes.first().colorArgb)
+
+        // Cross-style conflict “”: in Stress is kept disabled so Balon Biasa stays authoritative
+        val stressCurly = pack.prefixes.first { it.description.startsWith("Stress") }
+        assertFalse(stressCurly.enabled)
+
+        // Boundary-safe prefix matching for ST, Sfx, (), <>, “”:
+        assertNotNull(TextScriptEngine.matchPrefix("ST Halo dunia", pack.prefixes))
+        assertEquals("Halo dunia", TextScriptEngine.matchPrefix("ST Halo dunia", pack.prefixes)?.strippedText)
+        assertNull(TextScriptEngine.matchPrefix("STARK pergi", pack.prefixes))
+        assertEquals("Aku berpikir", TextScriptEngine.matchPrefix("()Aku berpikir", pack.prefixes)?.strippedText)
+        assertEquals("LEVEL UP!", TextScriptEngine.matchPrefix("<>LEVEL UP!", pack.prefixes)?.strippedText)
+        assertEquals("Dialog biasa", TextScriptEngine.matchPrefix("“”:Dialog biasa", pack.prefixes)?.strippedText)
+        assertEquals("Dialog lurus", TextScriptEngine.matchPrefix("\"\": Dialog lurus", pack.prefixes)?.strippedText)
+        // Page header still takes precedence over # symbol
+        assertEquals(2, TextScriptEngine.detectPageHeader("# Page 2")?.pageNumber)
+    }
+
+    @Test
+    fun `google drive url converter and allCaps serialization work`() {
+        val url = "https://drive.google.com/file/d/1IYnZKfisIWm-4S4NiQ0f_Bh2oi18fsWU/view?usp=sharing"
+        assertEquals(
+            "https://drive.google.com/uc?export=download&id=1IYnZKfisIWm-4S4NiQ0f_Bh2oi18fsWU",
+            TextManagementRepository.convertGoogleDriveUrlToDownloadUrl(url)
+        )
+        assertEquals(
+            "https://example.com/styles.json",
+            TextManagementRepository.convertGoogleDriveUrlToDownloadUrl("https://example.com/styles.json")
+        )
+        assertEquals(0xFFFFF3B0.toInt(), TextManagementRepository.parseHexColor("#FFF3B0", 0))
+        assertEquals("ccvictoryspeechitalic", TextManagementRepository.normalizeFontKey("CCVictorySpeech-Italic"))
+
+        val preset = TextStylePreset(name = "Caps Test", allCaps = true)
+        val json = TextManagementRepository.exportStylesJson(emptyList(), listOf(preset), emptyList())
+        val (_, styles, _) = TextManagementRepository.importStylesJson(json).getOrThrow()
+        assertTrue(styles.first().allCaps)
+    }
 }

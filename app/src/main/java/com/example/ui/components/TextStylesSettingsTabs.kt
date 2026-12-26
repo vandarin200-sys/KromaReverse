@@ -99,6 +99,7 @@ fun TextStylesManagerTab(
     var showNewFolder by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showCopyFromCanvas by remember { mutableStateOf(false) }
+    var showUrlImportDialog by remember { mutableStateOf(false) }
     var copyStyleName by remember { mutableStateOf("") }
     var editingStyleId by remember { mutableStateOf<String?>(null) }
     var renamingStyleId by remember { mutableStateOf<String?>(null) }
@@ -148,6 +149,9 @@ fun TextStylesManagerTab(
                 testTag = "styles_new_folder_btn"
             ) { showNewFolder = !showNewFolder }
             TmActionChip(label = "Impor JSON", icon = Icons.Rounded.FileOpen, testTag = "styles_import_json", onClick = callbacks.onImportStylesJson)
+            TmActionChip(label = "Link / JSON", icon = Icons.Rounded.ContentCopy, testTag = "styles_import_url") {
+                showUrlImportDialog = true
+            }
             TmActionChip(label = "Ekspor JSON", icon = Icons.Rounded.Download, testTag = "styles_export_json", onClick = callbacks.onExportStylesJson)
         }
 
@@ -305,15 +309,27 @@ fun TextStylesManagerTab(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val linkedPrefixes = tm.prefixes
+                            .filter { it.styleId == st.id }
+                            .map { if (it.enabled) it.prefix else "${it.prefix} (off)" }
+                        val fontLabel = st.customFontName ?: st.fontOption.label
+                        val fontMissing = st.customFontId == null && !st.customFontName.isNullOrBlank()
                         val info = buildString {
-                            append(st.fontOption.label)
+                            append(fontLabel)
+                            if (fontMissing) append(" *")
                             append(" · ${st.fontSizePx.roundToInt()}px")
-                            if (st.assignedPrefix.isNotBlank()) append(" · ${st.assignedPrefix}")
+                            if (st.allCaps) append(" · TT")
+                            if (linkedPrefixes.isNotEmpty()) {
+                                append(" · ${linkedPrefixes.take(3).joinToString(" ")}")
+                                if (linkedPrefixes.size > 3) append(" +${linkedPrefixes.size - 3}")
+                            } else if (st.assignedPrefix.isNotBlank()) {
+                                append(" · ${st.assignedPrefix}")
+                            }
                         }
                         Text(
                             text = info,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = InkMuted,
+                            color = if (fontMissing) AccentCoral.copy(alpha = 0.85f) else InkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -366,6 +382,13 @@ fun TextStylesManagerTab(
             }
         }
     }
+
+    if (showUrlImportDialog) {
+        ImportStyleUrlDialog(
+            onImport = callbacks.onImportStylesFromUrl,
+            onDismiss = { showUrlImportDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -408,14 +431,31 @@ private fun StylePresetEditorCard(
             }
         }
 
-        // B / I / U / S / AA / Ligatures / Direction
+        if (!preset.customFontName.isNullOrBlank()) {
+            val missing = preset.customFontId == null
+            Text(
+                text = if (missing) {
+                    "Fon asli: ${preset.customFontName} (belum terpasang, memakai ${preset.fontOption.label})"
+                } else {
+                    "Fon terpasang: ${preset.customFontName}"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (missing) AccentCoral else InkSecondary,
+                maxLines = 2
+            )
+        }
+
+        // B / I / U / S / TT (All Caps) / AA / Ligatures / Direction
         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TmActionChip(label = "B", selected = preset.bold, testTag = "style_bold") { onSave(preset.copy(bold = !preset.bold, fontWeight = if (!preset.bold) 700 else 400)) }
             TmActionChip(label = "I", selected = preset.italic, testTag = "style_italic") { onSave(preset.copy(italic = !preset.italic)) }
             TmActionChip(label = "U", selected = preset.underline, testTag = "style_underline") { onSave(preset.copy(underline = !preset.underline)) }
             TmActionChip(label = "S", selected = preset.strikethrough, testTag = "style_strike") { onSave(preset.copy(strikethrough = !preset.strikethrough)) }
+            TmActionChip(label = "TT", selected = preset.allCaps, testTag = "style_all_caps", tooltip = "Huruf Besar (All Caps)") { onSave(preset.copy(allCaps = !preset.allCaps)) }
             TmActionChip(label = "AA", selected = preset.antiAlias, testTag = "style_aa") { onSave(preset.copy(antiAlias = !preset.antiAlias)) }
             TmActionChip(label = "Lig", selected = preset.ligatures, testTag = "style_lig") { onSave(preset.copy(ligatures = !preset.ligatures)) }
+            TmActionChip(label = "Bayangan", selected = preset.shadowEnabled, testTag = "style_shadow") { onSave(preset.copy(shadowEnabled = !preset.shadowEnabled)) }
+            TmActionChip(label = "Latar", selected = preset.bgEnabled, testTag = "style_bg") { onSave(preset.copy(bgEnabled = !preset.bgEnabled)) }
             TmActionChip(label = preset.orientation.label, testTag = "style_dir") { onSave(preset.copy(orientation = preset.orientation.toggle())) }
             TmActionChip(label = preset.align.label, testTag = "style_align") { onSave(preset.copy(align = preset.align.next())) }
         }
@@ -446,6 +486,22 @@ private fun StylePresetEditorCard(
         StyleSlider("Skala V", preset.verticalScale, 0.5f..2.0f, String.format("%.2f", preset.verticalScale)) { onSave(preset.copy(verticalScale = it)) }
         StyleSlider("Baseline", preset.baselineShiftPx, -40f..40f, "${preset.baselineShiftPx.roundToInt()}px") { onSave(preset.copy(baselineShiftPx = it)) }
         StyleSlider("Stroke", preset.strokeWidthPx, 0f..16f, "${preset.strokeWidthPx.roundToInt()}px") { onSave(preset.copy(strokeWidthPx = it)) }
+        if (preset.strokeWidthPx > 0.2f) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TmSectionLabel("Outline")
+                StyleColorSwatches.forEach { argb ->
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(if (preset.strokeColor == argb) 2.dp else 1.dp, if (preset.strokeColor == argb) AccentCoral else StudioDivider, CircleShape)
+                            .clickable { onSave(preset.copy(strokeColor = argb)) }
+                    )
+                }
+            }
+        }
     }
 }
 

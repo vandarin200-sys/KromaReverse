@@ -61,7 +61,16 @@ object TextScriptEngine {
         return null
     }
 
-    /** Matches the longest enabled prefix at the start of [line] (multi-word, `//`, `():`, `"":` supported). */
+    private fun isValidPrefixBoundary(token: String, after: String): Boolean {
+        val lastChar = token.trimEnd().lastOrNull() ?: return true
+        // Symbol-ending prefixes (`:`, `()`, `""`, `“”`, `::`, `#`, `[]`, `<>`, `^^`, `//`) match even without space
+        if (!lastChar.isLetterOrDigit()) return true
+        // Alphanumeric-ending prefixes (`ST`, `Sfx`) require end-of-line, whitespace, or punctuation after the prefix
+        val next = after.firstOrNull() ?: return true
+        return next.isWhitespace() || next in ":;-–—.,!?([{\"“'’"
+    }
+
+    /** Matches the longest enabled prefix at the start of [line] (multi-word, `//`, `():`, `"":`, `“”:`, `ST`, `<>`, `^^` supported). */
     fun matchPrefix(
         line: String,
         prefixes: List<TextScriptPrefix>,
@@ -76,14 +85,26 @@ object TextScriptEngine {
         for (p in candidates) {
             val token = p.prefix
             if (trimmedStart.startsWith(token, ignoreCase = true)) {
-                val after = trimmedStart.substring(token.length).trimStart()
-                return PrefixMatchResult(prefix = p, strippedText = after, rawMatched = trimmedStart.substring(0, token.length))
+                val rawRest = trimmedStart.substring(token.length)
+                if (isValidPrefixBoundary(token, rawRest)) {
+                    return PrefixMatchResult(
+                        prefix = p,
+                        strippedText = rawRest.trimStart(),
+                        rawMatched = trimmedStart.substring(0, token.length)
+                    )
+                }
             }
-            // Also support exact match without trailing colon space e.g. `"(): "` vs `"():"`
+            // Also support exact match without trailing space e.g. `"() :"` vs `"():"`
             val cleanToken = token.trimEnd()
-            if (cleanToken.isNotEmpty() && trimmedStart.startsWith(cleanToken, ignoreCase = true)) {
-                val after = trimmedStart.substring(cleanToken.length).trimStart()
-                return PrefixMatchResult(prefix = p, strippedText = after, rawMatched = trimmedStart.substring(0, cleanToken.length))
+            if (cleanToken.isNotEmpty() && cleanToken.length != token.length && trimmedStart.startsWith(cleanToken, ignoreCase = true)) {
+                val rawRest = trimmedStart.substring(cleanToken.length)
+                if (isValidPrefixBoundary(cleanToken, rawRest)) {
+                    return PrefixMatchResult(
+                        prefix = p,
+                        strippedText = rawRest.trimStart(),
+                        rawMatched = trimmedStart.substring(0, cleanToken.length)
+                    )
+                }
             }
         }
         return null
@@ -375,6 +396,7 @@ object TextScriptEngine {
         italic = preset.italic,
         underline = preset.underline,
         strikethrough = preset.strikethrough,
+        allCaps = preset.allCaps,
         antiAlias = preset.antiAlias,
         orientation = preset.orientation,
         ligatures = preset.ligatures,
@@ -424,6 +446,7 @@ object TextScriptEngine {
         italic = state.italic,
         underline = state.underline,
         strikethrough = state.strikethrough,
+        allCaps = state.allCaps,
         antiAlias = state.antiAlias,
         orientation = state.orientation,
         ligatures = state.ligatures,

@@ -94,7 +94,8 @@ object TextRenderer {
         val maxBoxW = (state.boxWidthNorm * refWidthPx).coerceAtLeast(fontSize * 1.4f + padding * 2f)
         val wrapW = (maxBoxW - padding * 2f).coerceAtLeast(fontSize).roundToInt()
 
-        val displayText = if (state.text.isEmpty()) fallbackPlaceholder else state.text
+        val rawDisplayText = if (state.text.isEmpty()) fallbackPlaceholder else state.text
+        val displayText = if (state.allCaps) rawDisplayText.uppercase(java.util.Locale.getDefault()) else rawDisplayText
         val paint = createTextPaint(state, fontSize, strokePass = false)
 
         return if (state.orientation == TextOrientation.HORIZONTAL) {

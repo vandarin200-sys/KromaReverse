@@ -52,6 +52,7 @@ data class TextStylePreset(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
+    val allCaps: Boolean = false,
     val antiAlias: Boolean = true,
     val orientation: TextOrientation = TextOrientation.HORIZONTAL,
     val ligatures: Boolean = true,

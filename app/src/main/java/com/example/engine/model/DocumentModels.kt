@@ -451,6 +451,7 @@ data class TextBoxState(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
+    val allCaps: Boolean = false,
     val align: TextAlignMode = TextAlignMode.CENTER,
     val orientation: TextOrientation = TextOrientation.HORIZONTAL,
     val fontSizePx: Float = 64f,

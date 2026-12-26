@@ -1,6 +1,7 @@
 package com.example.engine.data
 
 import android.content.Context
+import android.graphics.Color
 import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
@@ -13,6 +14,7 @@ import com.example.engine.text.TextStyleFolder
 import com.example.engine.text.TextStylePreset
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Local offline persistence & JSON/TXT import-export repository for the Text Management System.
@@ -257,6 +259,71 @@ object TextManagementRepository {
         )
     }
 
+    data class ImportedStylePack(
+        val packName: String,
+        val folders: List<TextStyleFolder>,
+        val styles: List<TextStylePreset>,
+        val prefixes: List<TextScriptPrefix>,
+        val unmatchedFontNames: List<String> = emptyList()
+    )
+
+    /** Normalizes font family/PostScript names for resilient matching (e.g. `CCVictorySpeech-Italic` == `CCVictorySpeech Italic`). */
+    fun normalizeFontKey(name: String): String =
+        name.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    /** Converts Google Drive share links into direct download URLs; leaves direct HTTPS URLs intact. */
+    fun convertGoogleDriveUrlToDownloadUrl(input: String): String {
+        val trimmed = input.trim()
+        val fileIdMatch = Regex("drive\\.google\\.com/file/d/([a-zA-Z0-9_-]+)").find(trimmed)
+            ?: Regex("drive\\.google\\.com/(?:open|uc)\\?[^\\s]*id=([a-zA-Z0-9_-]+)").find(trimmed)
+            ?: Regex("drive\\.usercontent\\.google\\.com/download\\?[^\\s]*id=([a-zA-Z0-9_-]+)").find(trimmed)
+        val id = fileIdMatch?.groupValues?.getOrNull(1)
+        return if (!id.isNullOrBlank()) {
+            "https://drive.google.com/uc?export=download&id=$id"
+        } else {
+            trimmed
+        }
+    }
+
+    /** Parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` hex colors safely without throwing. */
+    fun parseHexColor(raw: String?, fallback: Int): Int {
+        if (raw.isNullOrBlank()) return fallback
+        val clean = raw.trim().removePrefix("#")
+        val expanded = when (clean.length) {
+            3 -> clean.map { "$it$it" }.joinToString("")
+            6, 8 -> clean
+            else -> return fallback
+        }
+        val parsed = expanded.toLongOrNull(16) ?: return fallback
+        return if (expanded.length == 6) {
+            (0xFF000000L or parsed).toInt()
+        } else {
+            parsed.toInt()
+        }
+    }
+
+    private fun parseRgbObject(obj: JSONObject?, fallback: Int): Int {
+        if (obj == null) return fallback
+        val r = (if (obj.has("red")) obj.optDouble("red", 0.0) else obj.optDouble("r", 0.0)).toInt().coerceIn(0, 255)
+        val g = (if (obj.has("green")) obj.optDouble("green", 0.0) else obj.optDouble("g", 0.0)).toInt().coerceIn(0, 255)
+        val b = (if (obj.has("blue")) obj.optDouble("blue", 0.0) else obj.optDouble("b", 0.0)).toInt().coerceIn(0, 255)
+        return Color.argb(255, r, g, b)
+    }
+
+    private fun inferFallbackFontOption(fontName: String, fontStyle: String, bold: Boolean): TextFontOption {
+        val hay = "$fontName $fontStyle".lowercase()
+        return when {
+            hay.contains("mono") || hay.contains("courier") || hay.contains("consolas") || hay.contains("code") -> TextFontOption.MONO
+            hay.contains("serif") || hay.contains("times") || hay.contains("georgia") || hay.contains("garamond") -> TextFontOption.SERIF
+            hay.contains("shout") || hay.contains("impact") || hay.contains("heavy") || hay.contains("black") -> TextFontOption.SANS_BOLD
+            hay.contains("cc") || hay.contains("comic") || hay.contains("komika") || hay.contains("speech") ||
+                hay.contains("tall") || hay.contains("hand") || hay.contains("heart") || hay.contains("friend") ||
+                hay.contains("manga") || hay.contains("anime") || hay.contains("bb") -> TextFontOption.COMIC
+            bold -> TextFontOption.SANS_BOLD
+            else -> TextFontOption.SANS
+        }
+    }
+
     /** Exports folders, style presets, and linked prefixes as portable JSON. */
     fun exportStylesJson(
         folders: List<TextStyleFolder>,
@@ -269,14 +336,249 @@ object TextManagementRepository {
         put("prefixes", serializePrefixes(prefixes))
     }.toString(2)
 
-    /** Imports folders, style presets, and optional prefixes from JSON. */
-    fun importStylesJson(raw: String): Result<Triple<List<TextStyleFolder>, List<TextStylePreset>, List<TextScriptPrefix>>> = runCatching {
-        val root = JSONObject(raw)
+    /** Imports folders, style presets, and optional prefixes from Kroma JSON (kept for backward compatibility). */
+    fun importStylesJson(
+        raw: String,
+        installedFonts: List<CustomFontRecord> = emptyList()
+    ): Result<Triple<List<TextStyleFolder>, List<TextStylePreset>, List<TextScriptPrefix>>> =
+        importStylePackJson(raw, installedFonts).map { Triple(it.folders, it.styles, it.prefixes) }
+
+    /**
+     * Imports Kroma `kroma_text_styles_v1` JSON, TypeR `exportedStyles` JSON (e.g. `siikomik.json`),
+     * bare arrays of TypeR styles, or prefix-only JSON arrays/objects.
+     */
+    fun importStylePackJson(
+        raw: String,
+        installedFonts: List<CustomFontRecord> = emptyList()
+    ): Result<ImportedStylePack> = runCatching {
+        val trimmed = raw.trim().removePrefix("\uFEFF")
+        require(trimmed.isNotEmpty()) { "Isi file JSON kosong." }
+        if (trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)) {
+            error("Respons berupa halaman HTML, bukan file JSON (pastikan link Google Drive publik).")
+        }
+
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            val isTypeRArray = (0 until arr.length()).any { i ->
+                arr.optJSONObject(i)?.has("textProps") == true
+            }
+            if (isTypeRArray) {
+                return@runCatching parseTypeRStyleArray("TypeR", arr, installedFonts)
+            }
+            val prefixes = parsePrefixes(arr)
+            val styles = parseStyles(arr)
+            require(prefixes.isNotEmpty() || styles.isNotEmpty()) { "Array JSON tidak berisi Prefix atau Text Styles." }
+            return@runCatching ImportedStylePack(
+                packName = "Impor JSON",
+                folders = emptyList(),
+                styles = styles,
+                prefixes = prefixes
+            )
+        }
+
+        val root = JSONObject(trimmed)
+        val exportedStyles = root.optJSONArray("exportedStyles")
+        if (exportedStyles != null) {
+            val packName = root.optString("name", "").trim().ifBlank { "TypeR Import" }
+            return@runCatching parseTypeRStyleArray(packName, exportedStyles, installedFonts)
+        }
+        if (root.has("textProps")) {
+            val single = JSONArray().put(root)
+            val packName = root.optString("name", "").trim().ifBlank { "TypeR Style" }
+            return@runCatching parseTypeRStyleArray(packName, single, installedFonts)
+        }
+
         val folders = root.optJSONArray("folders")?.let { parseFolders(it) }.orEmpty()
         val styles = root.optJSONArray("styles")?.let { parseStyles(it) }.orEmpty()
         val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }.orEmpty()
-        require(styles.isNotEmpty() || folders.isNotEmpty()) { "File JSON tidak berisi data Text Styles yang valid." }
-        Triple(folders, styles, prefixes)
+        require(styles.isNotEmpty() || folders.isNotEmpty() || prefixes.isNotEmpty()) {
+            "File JSON tidak berisi data Prefix atau Text Styles yang valid."
+        }
+        val unmatched = styles.mapNotNull { st ->
+            if (st.customFontId == null && !st.customFontName.isNullOrBlank()) st.customFontName else null
+        }.distinct()
+        ImportedStylePack(
+            packName = root.optString("name", "").trim().ifBlank { "Kroma Styles" },
+            folders = folders,
+            styles = styles,
+            prefixes = prefixes,
+            unmatchedFontNames = unmatched
+        )
+    }
+
+    private fun parseTypeRStyleArray(
+        packName: String,
+        arr: JSONArray,
+        installedFonts: List<CustomFontRecord>
+    ): ImportedStylePack {
+        val folderId = "fld_typer_${normalizeFontKey(packName).ifBlank { UUID.randomUUID().toString().take(6) }}"
+        val folder = TextStyleFolder(id = folderId, name = packName, parentId = null, sortOrder = 0)
+        val styles = mutableListOf<TextStylePreset>()
+        val prefixes = mutableListOf<TextScriptPrefix>()
+        val claimedPrefixOwner = mutableMapOf<String, String>() // normalized prefix -> owning style name
+        val unmatchedFonts = linkedSetOf<String>()
+
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val styleName = item.optString("name", "").trim().ifBlank { "Style ${i + 1}" }
+            val textProps = item.optJSONObject("textProps")
+            val layerText = textProps?.optJSONObject("layerText")
+            val textStyle = layerText?.optJSONArray("textStyleRange")?.optJSONObject(0)?.optJSONObject("textStyle")
+            val paragraphStyle = layerText?.optJSONArray("paragraphStyleRange")?.optJSONObject(0)?.optJSONObject("paragraphStyle")
+
+            val rawFontName = textStyle?.optString("fontName", "")?.trim().orEmpty()
+            val rawPostScript = textStyle?.optString("fontPostScriptName", "")?.trim().orEmpty()
+            val rawFontStyle = textStyle?.optString("fontStyleName", "")?.trim().orEmpty()
+            val displayFontName = rawFontName.ifBlank { rawPostScript }.ifBlank { null }
+
+            val matchedCustomFont = if (installedFonts.isNotEmpty()) {
+                val psKey = normalizeFontKey(rawPostScript)
+                val nameKey = normalizeFontKey(rawFontName)
+                installedFonts.firstOrNull { f ->
+                    val fk = normalizeFontKey(f.name)
+                    (psKey.isNotEmpty() && fk == psKey) || (nameKey.isNotEmpty() && fk == nameKey)
+                }
+            } else null
+
+            if (matchedCustomFont == null && !displayFontName.isNullOrBlank()) {
+                val lower = displayFontName.lowercase()
+                if (lower != "arial" && lower != "sans-serif" && lower != "serif" && lower != "monospace") {
+                    unmatchedFonts.add(displayFontName)
+                }
+            }
+
+            val styleHay = "$rawFontStyle $rawPostScript $rawFontName".lowercase()
+            val isItalic = (textStyle?.optBoolean("syntheticItalic", false) == true) ||
+                styleHay.contains("italic") || styleHay.contains("oblique")
+            val isBold = (textStyle?.optBoolean("syntheticBold", false) == true) ||
+                styleHay.contains("bold") || styleHay.contains("black") || styleHay.contains("heavy")
+            val fontWeight = when {
+                styleHay.contains("black") || styleHay.contains("heavy") -> 900
+                isBold -> 700
+                styleHay.contains("semibold") || styleHay.contains("demi") -> 600
+                styleHay.contains("medium") -> 500
+                else -> 400
+            }
+
+            val sizePx = (textStyle?.optDouble("size", 40.0)?.toFloat() ?: 40f).coerceIn(14f, 220f)
+            val hScale = ((textStyle?.optDouble("horizontalScale", 100.0)?.toFloat() ?: 100f) / 100f).coerceIn(0.25f, 4f)
+            val vScale = ((textStyle?.optDouble("verticalScale", 100.0)?.toFloat() ?: 100f) / 100f).coerceIn(0.25f, 4f)
+            val tracking = ((textStyle?.optDouble("tracking", 0.0)?.toFloat() ?: 0f) / 1000f).coerceIn(-0.1f, 0.6f)
+            val baselineShift = (textStyle?.optDouble("baselineShift", 0.0)?.toFloat() ?: 0f).coerceIn(-60f, 60f)
+            val fontCaps = textStyle?.optString("fontCaps", "normal")?.lowercase().orEmpty()
+            val allCaps = fontCaps == "allcaps" || fontCaps == "smallcaps"
+            val ligatures = textStyle?.optBoolean("ligature", true) ?: true
+            val textColor = parseRgbObject(textStyle?.optJSONObject("color"), 0xFF111214.toInt())
+
+            val antiAlias = !layerText?.optString("antiAlias", "antiAliasSmooth").equals("antiAliasNone", ignoreCase = true)
+            val orientation = if (layerText?.optString("orientation", "horizontal").equals("vertical", ignoreCase = true)) {
+                TextOrientation.VERTICAL
+            } else {
+                TextOrientation.HORIZONTAL
+            }
+
+            val alignStr = paragraphStyle?.optString("alignment", "center")?.lowercase().orEmpty()
+            val align = when {
+                alignStr.startsWith("left") -> TextAlignMode.LEFT
+                alignStr.startsWith("right") -> TextAlignMode.RIGHT
+                else -> TextAlignMode.CENTER
+            }
+            val autoLeadingPct = paragraphStyle?.optDouble("autoLeadingPercentage", Double.NaN) ?: Double.NaN
+            val explicitLeading = textStyle?.optDouble("leading", Double.NaN) ?: Double.NaN
+            val lineHeightMul = when {
+                !autoLeadingPct.isNaN() && autoLeadingPct in 0.7..2.6 -> autoLeadingPct.toFloat()
+                !explicitLeading.isNaN() && explicitLeading > 4.0 && sizePx > 0f -> (explicitLeading / sizePx).toFloat().coerceIn(0.8f, 2.2f)
+                else -> 1.12f
+            }
+
+            val strokeObj = item.optJSONObject("stroke")
+            val strokeEnabled = strokeObj?.optBoolean("enabled", false) == true
+            val strokeSize = if (strokeEnabled) (strokeObj?.optDouble("size", 0.0)?.toFloat() ?: 0f).coerceIn(0f, 24f) else 0f
+            val strokeOpacity = ((strokeObj?.optDouble("opacity", 100.0)?.toFloat() ?: 100f) / 100f).coerceIn(0f, 1f)
+            val rawStrokeColor = parseRgbObject(strokeObj?.optJSONObject("color"), 0xFFFFFFFF.toInt())
+            val strokeColor = Color.argb(
+                (strokeOpacity * 255f).toInt().coerceIn(0, 255),
+                Color.red(rawStrokeColor),
+                Color.green(rawStrokeColor),
+                Color.blue(rawStrokeColor)
+            )
+
+            // Parse prefixes list, deduping case-insensitively within the style
+            val rawPrefixArr = item.optJSONArray("prefixes")
+            val uniqueStylePrefixes = linkedMapOf<String, String>() // lower -> original display casing
+            if (rawPrefixArr != null) {
+                for (pIdx in 0 until rawPrefixArr.length()) {
+                    val token = rawPrefixArr.optString(pIdx, "").trim()
+                    if (token.isNotEmpty()) {
+                        uniqueStylePrefixes.putIfAbsent(token.lowercase(), token)
+                    }
+                }
+            }
+            val primaryPrefix = uniqueStylePrefixes.values.firstOrNull().orEmpty()
+            val prefixColor = parseHexColor(item.optString("prefixColor", ""), 0xFFFFF3B0.toInt())
+
+            val styleId = "sty_typer_${normalizeFontKey(packName)}_${normalizeFontKey(styleName).ifBlank { i.toString() }}_$i"
+            styles.add(
+                TextStylePreset(
+                    id = styleId,
+                    name = styleName,
+                    folderId = folderId,
+                    sortOrder = i,
+                    assignedPrefix = primaryPrefix,
+                    fontOption = inferFallbackFontOption(displayFontName.orEmpty(), rawFontStyle, isBold),
+                    customFontId = matchedCustomFont?.id,
+                    customFontName = matchedCustomFont?.name ?: displayFontName,
+                    fontWeight = fontWeight,
+                    fontSizePx = sizePx,
+                    lineHeightMul = lineHeightMul,
+                    kerning = 0f,
+                    tracking = tracking,
+                    horizontalScale = hScale,
+                    verticalScale = vScale,
+                    align = align,
+                    baselineShiftPx = baselineShift,
+                    textColor = textColor,
+                    strokeWidthPx = strokeSize,
+                    strokeColor = strokeColor,
+                    bold = isBold,
+                    italic = isItalic,
+                    underline = false,
+                    strikethrough = false,
+                    allCaps = allCaps,
+                    antiAlias = antiAlias,
+                    orientation = orientation,
+                    ligatures = ligatures
+                )
+            )
+
+            uniqueStylePrefixes.forEach { (lowerKey, displayToken) ->
+                val existingOwner = claimedPrefixOwner[lowerKey]
+                val isConflict = existingOwner != null && existingOwner != styleName
+                if (!isConflict) {
+                    claimedPrefixOwner[lowerKey] = styleName
+                }
+                prefixes.add(
+                    TextScriptPrefix(
+                        id = "pfx_typer_${normalizeFontKey(packName)}_${styleId}_${lowerKey.hashCode()}",
+                        prefix = displayToken,
+                        styleId = styleId,
+                        colorArgb = prefixColor,
+                        enabled = !isConflict,
+                        ignored = false,
+                        description = if (isConflict) "$styleName (duplikat dgn $existingOwner)" else styleName
+                    )
+                )
+            }
+        }
+
+        require(styles.isNotEmpty()) { "File TypeR JSON tidak berisi exportedStyles." }
+        return ImportedStylePack(
+            packName = packName,
+            folders = listOf(folder),
+            styles = styles,
+            prefixes = prefixes,
+            unmatchedFontNames = unmatchedFonts.toList()
+        )
     }
 
     private fun serializePrefixes(list: List<TextScriptPrefix>): JSONArray = JSONArray().apply {
@@ -366,6 +668,7 @@ object TextManagementRepository {
                 put("i", s.italic)
                 put("u", s.underline)
                 put("s", s.strikethrough)
+                put("caps", s.allCaps)
                 put("aa", s.antiAlias)
                 put("dir", s.orientation.name)
                 put("lig", s.ligatures)
@@ -416,6 +719,7 @@ object TextManagementRepository {
                     italic = o.optBoolean("i", false),
                     underline = o.optBoolean("u", false),
                     strikethrough = o.optBoolean("s", false),
+                    allCaps = o.optBoolean("caps", false),
                     antiAlias = o.optBoolean("aa", true),
                     orientation = runCatching { TextOrientation.valueOf(o.optString("dir", "HORIZONTAL")) }.getOrDefault(TextOrientation.HORIZONTAL),
                     ligatures = o.optBoolean("lig", true),

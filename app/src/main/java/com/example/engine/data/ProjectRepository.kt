@@ -243,6 +243,7 @@ object ProjectRepository {
         put("italic", ts.italic)
         put("underline", ts.underline)
         put("strikethrough", ts.strikethrough)
+        put("allCaps", ts.allCaps)
         put("align", ts.align.name)
         put("orientation", ts.orientation.name)
         put("fontSizePx", ts.fontSizePx.toDouble())
@@ -268,6 +269,10 @@ object ProjectRepository {
         put("warpBend", ts.warpBend.toDouble())
         put("warpHorizontalDistort", ts.warpHorizontalDistort.toDouble())
         put("warpVerticalDistort", ts.warpVerticalDistort.toDouble())
+        put("kerning", ts.kerning.toDouble())
+        put("baselineShiftPx", ts.baselineShiftPx.toDouble())
+        put("antiAlias", ts.antiAlias)
+        put("ligatures", ts.ligatures)
     }
 
     fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
@@ -292,6 +297,7 @@ object ProjectRepository {
         italic = o.optBoolean("italic", false),
         underline = o.optBoolean("underline", false),
         strikethrough = o.optBoolean("strikethrough", false),
+        allCaps = o.optBoolean("allCaps", false),
         align = runCatching { TextAlignMode.valueOf(o.optString("align", "CENTER")) }.getOrDefault(TextAlignMode.CENTER),
         orientation = runCatching { TextOrientation.valueOf(o.optString("orientation", "HORIZONTAL")) }.getOrDefault(TextOrientation.HORIZONTAL),
         fontSizePx = o.optDouble("fontSizePx", 64.0).toFloat(),
@@ -316,7 +322,11 @@ object ProjectRepository {
         warpStyle = runCatching { TextWarpStyle.valueOf(o.optString("warpStyle", "NONE")) }.getOrDefault(TextWarpStyle.NONE),
         warpBend = o.optDouble("warpBend", 0.45).toFloat(),
         warpHorizontalDistort = o.optDouble("warpHorizontalDistort", 0.0).toFloat(),
-        warpVerticalDistort = o.optDouble("warpVerticalDistort", 0.0).toFloat()
+        warpVerticalDistort = o.optDouble("warpVerticalDistort", 0.0).toFloat(),
+        kerning = o.optDouble("kerning", 0.0).toFloat(),
+        baselineShiftPx = o.optDouble("baselineShiftPx", 0.0).toFloat(),
+        antiAlias = o.optBoolean("antiAlias", true),
+        ligatures = o.optBoolean("ligatures", true)
     )
 
     fun saveSnapshot(

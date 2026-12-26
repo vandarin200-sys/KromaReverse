@@ -121,6 +121,23 @@ pub fn find_and_replace(
     (out, count)
 }
 
+fn is_valid_prefix_boundary(token: &str, after: &str) -> bool {
+    let Some(last) = token.trim_end().chars().last() else {
+        return true;
+    };
+    if !last.is_alphanumeric() {
+        return true;
+    }
+    let Some(next) = after.chars().next() else {
+        return true;
+    };
+    next.is_whitespace()
+        || matches!(
+            next,
+            ':' | ';' | '-' | '–' | '—' | '.' | ',' | '!' | '?' | '(' | '[' | '{' | '"' | '“' | '\'' | '’'
+        )
+}
+
 /// Matches the longest enabled prefix at start of `line`.
 /// Returns `(prefix_index, stripped_body)` when matched.
 pub fn match_longest_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<(usize, &'a str)> {
@@ -136,14 +153,25 @@ pub fn match_longest_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<(usi
         }
         let pl = p.to_lowercase();
         let candidate = if lower_trimmed.starts_with(&pl) && trimmed.is_char_boundary(pl.len()) {
-            Some((pl.len(), trimmed[pl.len()..].trim_start()))
+            let raw_rest = &trimmed[pl.len()..];
+            if is_valid_prefix_boundary(p, raw_rest) {
+                Some((pl.len(), raw_rest.trim_start()))
+            } else {
+                None
+            }
         } else {
             let p_trim = pl.trim_end();
             if !p_trim.is_empty()
+                && p_trim.len() != pl.len()
                 && lower_trimmed.starts_with(p_trim)
                 && trimmed.is_char_boundary(p_trim.len())
             {
-                Some((p_trim.len(), trimmed[p_trim.len()..].trim_start()))
+                let raw_rest = &trimmed[p_trim.len()..];
+                if is_valid_prefix_boundary(p.trim_end(), raw_rest) {
+                    Some((p_trim.len(), raw_rest.trim_start()))
+                } else {
+                    None
+                }
             } else {
                 None
             }

@@ -1735,6 +1735,7 @@ private fun KromaStudioScreen(
                     onCopyStyleFromCanvas = vm::copyStyleFromActiveText,
                     onApplyStyle = vm::applyTextStylePreset,
                     onImportStylesJson = onImportTextStylesJson,
+                    onImportStylesFromUrl = vm::importTextStylesFromUrl,
                     onExportStylesJson = onExportTextStylesJson,
                     onUpdateSettings = vm::updateTextScriptSettings
                 )

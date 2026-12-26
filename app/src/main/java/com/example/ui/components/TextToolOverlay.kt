@@ -668,6 +668,18 @@ fun TextEditorPanel(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
+                    if (state.allCaps) {
+                        Text(
+                            text = "TT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = AccentIvory,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(StudioCard)
+                                .border(1.dp, StudioDivider, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
                 if (state.warpStyle != TextWarpStyle.NONE) {
                     Text(
@@ -834,7 +846,10 @@ fun TextEditorPanel(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val activeFontLabel = state.customFontName ?: state.fontOption.label
+                            val activeFontLabel = when {
+                                state.customFontId == null && !state.customFontName.isNullOrBlank() -> "${state.customFontName}*"
+                                else -> state.customFontName ?: state.fontOption.label
+                            }
                             TextOptionPill(
                                 label = "Fon · $activeFontLabel",
                                 onClick = { fontDialogOpen = true },
@@ -941,6 +956,7 @@ fun TextEditorPanel(
                             TextToggleChip("I", state.italic, { onUpdate { it.copy(italic = !it.italic) } }, "text_italic_btn")
                             TextToggleChip("U", state.underline, { onUpdate { it.copy(underline = !it.underline) } }, "text_underline_btn")
                             TextToggleChip("S", state.strikethrough, { onUpdate { it.copy(strikethrough = !it.strikethrough) } }, "text_strike_btn")
+                            TextToggleChip("TT", state.allCaps, { onUpdate { it.copy(allCaps = !it.allCaps) } }, "text_all_caps_btn")
                             TextToggleChip("Bayangan", state.shadowEnabled, { onUpdate { it.copy(shadowEnabled = !it.shadowEnabled) } }, "text_shadow_toggle")
                         }
                         Text("Warna Teks", style = MaterialTheme.typography.labelSmall, color = InkSecondary)

@@ -129,11 +129,13 @@ data class TextManagementCallbacks(
     val onCopyStyleFromCanvas: (String, String?) -> Unit = { _, _ -> },
     val onApplyStyle: (String) -> Unit = {},
     val onImportStylesJson: () -> Unit = {},
+    val onImportStylesFromUrl: (String) -> Unit = {},
     val onExportStylesJson: () -> Unit = {},
     val onUpdateSettings: ((TextScriptSettings) -> TextScriptSettings) -> Unit = {}
 )
 
 internal val PrefixSwatchColors = listOf(
+    0xFFFFF3B0.toInt(),
     0xFF5C9276.toInt(),
     0xFF5888AC.toInt(),
     0xFFD45C48.toInt(),
@@ -563,7 +565,76 @@ fun FullTextScriptTab(
     }
 }
 
-/** Tab 2: Prefix Management — add, edit, delete, color indicator, link style, enable/ignore toggle. */
+/** Dialog for importing TypeR/Kroma prefix & style presets from a Google Drive link, URL, or raw JSON. */
+@Composable
+internal fun ImportStyleUrlDialog(
+    onImport: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var input by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = StudioCardElevated,
+        title = {
+            Text(
+                text = "Impor Prefix & Styles",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = InkPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Tempel tautan Google Drive publik, URL file JSON (format TypeR exportedStyles / Kroma), atau isi JSON langsung.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSecondary
+                )
+                TmInputBox(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = "https://drive.google.com/file/d/.../view",
+                    singleLine = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 140.dp),
+                    testTag = "import_style_url_input"
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TmActionChip(
+                        label = "Tempel",
+                        icon = Icons.Rounded.ContentPaste,
+                        testTag = "import_style_url_paste"
+                    ) {
+                        val clip = clipboard.getText()?.text
+                        if (!clip.isNullOrBlank()) input = clip.trim()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TmActionChip(
+                label = "Impor",
+                selected = true,
+                accent = AccentCoral,
+                testTag = "import_style_url_confirm"
+            ) {
+                val value = input.trim()
+                if (value.isNotEmpty()) {
+                    onImport(value)
+                    onDismiss()
+                }
+            }
+        },
+        dismissButton = {
+            TmActionChip(
+                label = "Batal",
+                testTag = "import_style_url_cancel",
+                onClick = onDismiss
+            )
+        }
+    )
+}
+
+/** Tab 2: Prefix Management — add, edit, delete, import TypeR/Kroma JSON or Google Drive URL, export, color & style link. */
 @Composable
 fun PrefixManagementTab(
     tm: TextManagementState,
@@ -571,6 +642,7 @@ fun PrefixManagementTab(
 ) {
     var editingId by remember { mutableStateOf<String?>(null) }
     var formOpen by remember { mutableStateOf(false) }
+    var showUrlImportDialog by remember { mutableStateOf(false) }
     var prefixInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
     var selectedColor by remember { mutableStateOf(PrefixSwatchColors.first()) }
@@ -588,7 +660,55 @@ fun PrefixManagementTab(
         formOpen = false
     }
 
+    val activeCount = remember(tm.prefixes) { tm.prefixes.count { it.enabled } }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Action toolbar: Import JSON / Import URL (TypeR & Google Drive) / Export / Add
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TmActionChip(
+                label = "Impor JSON",
+                icon = Icons.Rounded.FileOpen,
+                testTag = "prefix_import_json",
+                tooltip = "Impor prefix & style dari file JSON TypeR atau Kroma",
+                onClick = callbacks.onImportStylesJson
+            )
+            TmActionChip(
+                label = "Link / JSON",
+                icon = Icons.Rounded.ContentPaste,
+                testTag = "prefix_import_url",
+                tooltip = "Impor dari tautan Google Drive, URL JSON, atau tempel JSON"
+            ) { showUrlImportDialog = true }
+            TmActionChip(
+                label = "Ekspor",
+                icon = Icons.Rounded.Download,
+                testTag = "prefix_export_json",
+                tooltip = "Ekspor prefix & styles sebagai JSON",
+                onClick = callbacks.onExportStylesJson
+            )
+            TmActionChip(
+                label = if (formOpen) "Tutup" else "Tambah",
+                icon = if (formOpen) null else Icons.Rounded.Add,
+                selected = formOpen,
+                testTag = "prefix_add_toggle"
+            ) {
+                if (formOpen) resetForm() else {
+                    editingId = null
+                    prefixInput = ""
+                    descInput = ""
+                    selectedColor = PrefixSwatchColors.first()
+                    selectedStyleId = tm.stylePresets.firstOrNull()?.id
+                    ignoredInput = false
+                    formOpen = true
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -602,21 +722,11 @@ fun PrefixManagementTab(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            TmActionChip(
-                label = if (formOpen) "Tutup" else "Tambah",
-                icon = if (formOpen) null else Icons.Rounded.Add,
-                selected = formOpen,
-                testTag = "prefix_add_toggle"
-            ) {
-                if (formOpen) resetForm() else {
-                    editingId = null
-                    prefixInput = ""
-                    descInput = ""
-                    selectedStyleId = tm.stylePresets.firstOrNull()?.id
-                    ignoredInput = false
-                    formOpen = true
-                }
-            }
+            Text(
+                text = "$activeCount/${tm.prefixes.size} aktif",
+                style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                color = InkSecondary
+            )
         }
 
         if (formOpen) {
@@ -683,26 +793,36 @@ fun PrefixManagementTab(
                     ) { ignoredInput = !ignoredInput }
                 }
 
-                // Color swatch row
+                // Color swatch row (horizontally scrollable so Simpan always stays anchored)
+                val availableSwatches = remember(selectedColor) {
+                    if (selectedColor in PrefixSwatchColors) PrefixSwatchColors else listOf(selectedColor) + PrefixSwatchColors
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PrefixSwatchColors.forEach { argb ->
-                        val active = selectedColor == argb
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(if (active) 2.dp else 1.dp, if (active) AccentIvory else StudioDivider, CircleShape)
-                                .clickable { selectedColor = argb }
-                                .semantics { contentDescription = "Pilih warna indikator prefix" }
-                        )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        availableSwatches.forEach { argb ->
+                            val active = selectedColor == argb
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (active) 2.dp else 1.dp, if (active) AccentIvory else StudioDivider, CircleShape)
+                                    .clickable { selectedColor = argb }
+                                    .semantics { contentDescription = "Pilih warna indikator prefix" }
+                            )
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
                     TmActionChip(
                         label = "Simpan",
                         selected = true,
@@ -807,6 +927,13 @@ fun PrefixManagementTab(
             }
         }
     }
+
+    if (showUrlImportDialog) {
+        ImportStyleUrlDialog(
+            onImport = callbacks.onImportStylesFromUrl,
+            onDismiss = { showUrlImportDialog = false }
+        )
+    }
 }
 
 /** Tab 3: Script Overview — structured page-grouped breakdown with filter pills and inline conditional preview. */
@@ -871,6 +998,10 @@ fun ScriptOverviewTab(
                 }
             } else {
                 val pfx = tm.prefixes.firstOrNull { it.id == line.matchedPrefixId }
+                val matchedStyle = line.matchedStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
+                val previewText = line.cleanText.ifBlank { line.rawText }.let {
+                    if (matchedStyle?.allCaps == true) it.uppercase(java.util.Locale.getDefault()) else it
+                }
                 val isActive = line.index == tm.activeLineIndex
                 Row(
                     modifier = Modifier
@@ -902,7 +1033,7 @@ fun ScriptOverviewTab(
                         )
                     }
                     Text(
-                        text = line.cleanText.ifBlank { line.rawText },
+                        text = previewText,
                         style = MaterialTheme.typography.bodySmall.copy(
                             textDecoration = if (line.processed) TextDecoration.LineThrough else TextDecoration.None
                         ),
@@ -915,6 +1046,13 @@ fun ScriptOverviewTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (matchedStyle?.allCaps == true) {
+                        Text(
+                            text = "TT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = InkSecondary
+                        )
+                    }
                     if (line.spans.isNotEmpty()) {
                         Text(
                             text = "FX",
@@ -1009,6 +1147,10 @@ fun TextQueueTab(
 
         pageLines.forEach { line ->
             val pfx = tm.prefixes.firstOrNull { it.id == line.matchedPrefixId }
+            val matchedStyle = line.matchedStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
+            val previewText = line.cleanText.ifBlank { line.rawText }.let {
+                if (matchedStyle?.allCaps == true) it.uppercase(java.util.Locale.getDefault()) else it
+            }
             val isActive = line.index == tm.activeLineIndex
             Row(
                 modifier = Modifier
@@ -1043,7 +1185,7 @@ fun TextQueueTab(
                 }
                 Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
                     Text(
-                        text = line.cleanText.ifBlank { line.rawText },
+                        text = previewText,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                             textDecoration = if (line.processed) TextDecoration.LineThrough else TextDecoration.None
@@ -1058,6 +1200,8 @@ fun TextQueueTab(
                     )
                     val meta = buildList {
                         pfx?.prefix?.let { add(it) }
+                        matchedStyle?.name?.let { add(it) }
+                        if (matchedStyle?.allCaps == true) add("ALL CAPS")
                         if (line.isIgnored) add("Diabaikan")
                         if (line.spans.isNotEmpty()) add("Format khusus")
                     }.joinToString(" · ")

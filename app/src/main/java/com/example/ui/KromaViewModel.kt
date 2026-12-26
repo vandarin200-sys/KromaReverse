@@ -3431,6 +3431,110 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyImportedStylePack(pack: TextManagementRepository.ImportedStylePack) {
+        updateTextManagement { tm ->
+            val mergedFolders = (tm.styleFolders.filterNot { ex -> pack.folders.any { it.id == ex.id } } + pack.folders)
+                .mapIndexed { idx, f -> f.copy(sortOrder = idx) }
+            val mergedStyles = if (pack.styles.isNotEmpty()) {
+                val baseOffset = tm.stylePresets.size
+                val existingFiltered = tm.stylePresets.filterNot { ex -> pack.styles.any { it.id == ex.id } }
+                existingFiltered + pack.styles.mapIndexed { idx, s -> s.copy(sortOrder = baseOffset + idx) }
+            } else tm.stylePresets
+
+            val mergedPrefixes = if (pack.prefixes.isNotEmpty()) {
+                val incomingIds = pack.prefixes.map { it.id }.toSet()
+                val incomingActiveTokens = pack.prefixes
+                    .filter { it.enabled }
+                    .map { it.prefix.trim().lowercase() }
+                    .toSet()
+                val existingUpdated = tm.prefixes
+                    .filterNot { it.id in incomingIds }
+                    .map { ex ->
+                        if (ex.enabled && !ex.ignored && ex.prefix.trim().lowercase() in incomingActiveTokens) {
+                            ex.copy(enabled = false)
+                        } else ex
+                    }
+                existingUpdated + pack.prefixes
+            } else tm.prefixes
+
+            val nextFolderId = pack.folders.firstOrNull()?.id ?: tm.selectedFolderId
+            reparseTextManagement(
+                tm.copy(styleFolders = mergedFolders, selectedFolderId = nextFolderId),
+                prefixes = mergedPrefixes,
+                styles = mergedStyles
+            )
+        }
+        val missingNote = if (pack.unmatchedFontNames.isNotEmpty()) {
+            " · ${pack.unmatchedFontNames.size} fon belum terpasang"
+        } else ""
+        showHud("Impor '${pack.packName}' · ${pack.styles.size} style · ${pack.prefixes.size} prefix$missingNote")
+    }
+
+    fun importTextStylesFromJsonText(raw: String) {
+        val installed = _uiState.value.customFonts
+        TextManagementRepository.importStylePackJson(raw, installed)
+            .onSuccess { pack -> applyImportedStylePack(pack) }
+            .onFailure { showHud("JSON tidak valid: ${it.message ?: "format salah"}") }
+    }
+
+    fun importTextStylesFromUrl(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            showHud("Masukkan tautan Google Drive, URL JSON, atau teks JSON")
+            return
+        }
+        // Allow directly pasting raw JSON into the same dialog
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            importTextStylesFromJsonText(trimmed)
+            return
+        }
+        val downloadUrl = TextManagementRepository.convertGoogleDriveUrlToDownloadUrl(trimmed)
+        if (!downloadUrl.startsWith("https://", ignoreCase = true) && !downloadUrl.startsWith("http://", ignoreCase = true)) {
+            showHud("URL harus diawali https:// atau tempel isi JSON")
+            return
+        }
+        showHud("Mengunduh preset dari tautan...")
+        val installed = _uiState.value.customFonts
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    var currentUrl = downloadUrl
+                    var redirects = 0
+                    while (redirects < 6) {
+                        val conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 12000
+                            readTimeout = 15000
+                            instanceFollowRedirects = false
+                            setRequestProperty("User-Agent", "KromaReverse/1.0")
+                        }
+                        try {
+                            val code = conn.responseCode
+                            if (code in 300..399) {
+                                val loc = conn.getHeaderField("Location") ?: error("Redirect kosong (HTTP $code)")
+                                currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
+                                redirects++
+                                continue
+                            }
+                            check(code in 200..299) { "Gagal mengunduh (HTTP $code)" }
+                            return@runCatching conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                    error("Terlalu banyak redirect dari tautan")
+                }
+            }
+            result.onSuccess { raw ->
+                TextManagementRepository.importStylePackJson(raw, installed)
+                    .onSuccess { pack -> applyImportedStylePack(pack) }
+                    .onFailure { showHud("JSON tidak valid: ${it.message ?: "format salah"}") }
+            }.onFailure { err ->
+                showHud(err.message ?: "Gagal mengunduh file JSON")
+            }
+        }
+    }
+
     fun importTextStylesJsonUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             val raw = withContext(Dispatchers.IO) {
@@ -3442,25 +3546,25 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Gagal membaca file JSON")
                 return@launch
             }
-            TextManagementRepository.importStylesJson(raw)
-                .onSuccess { (folders, styles, prefixes) ->
-                    updateTextManagement { tm ->
-                        val mergedFolders = (tm.styleFolders + folders).distinctBy { it.id }
-                        val mergedStyles = (tm.stylePresets.filterNot { ex -> styles.any { it.id == ex.id } } + styles)
-                        val mergedPrefixes = if (prefixes.isNotEmpty()) {
-                            tm.prefixes.filterNot { ex -> prefixes.any { it.id == ex.id } } + prefixes
-                        } else tm.prefixes
-                        reparseTextManagement(
-                            tm.copy(styleFolders = mergedFolders),
-                            prefixes = mergedPrefixes,
-                            styles = mergedStyles
-                        )
-                    }
-                    showHud("Impor berhasil · ${styles.size} style")
-                }
-                .onFailure {
-                    showHud("JSON tidak valid: ${it.message ?: "format salah"}")
-                }
+            importTextStylesFromJsonText(raw)
+        }
+    }
+
+    private fun autoLinkInstalledFontToStyles(rec: CustomFontRecord) {
+        val installedKey = TextManagementRepository.normalizeFontKey(rec.name)
+        if (installedKey.isEmpty()) return
+        var linkedCount = 0
+        updateTextManagement { tm ->
+            val nextStyles = tm.stylePresets.map { st ->
+                val wanted = st.customFontName
+                if (st.customFontId == null && !wanted.isNullOrBlank() &&
+                    TextManagementRepository.normalizeFontKey(wanted) == installedKey
+                ) {
+                    linkedCount++
+                    st.copy(customFontId = rec.id, customFontName = rec.name)
+                } else st
+            }
+            if (linkedCount > 0) reparseTextManagement(tm, styles = nextStyles) else tm
         }
     }
 
@@ -4546,6 +4650,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         lastUsedCustomFontName = rec.name
                     )
                 }
+                autoLinkInstalledFontToStyles(rec)
                 val st = _uiState.value
                 persistLastUsedFont(st.lastUsedFontOption, rec.id, rec.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
                 showHud("Fon dipasang: ${rec.name}")
@@ -4637,6 +4742,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         googleFontError = null
                     )
                 }
+                autoLinkInstalledFontToStyles(rec)
                 val st = _uiState.value
                 persistLastUsedFont(st.lastUsedFontOption, rec.id, rec.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
                 showHud("Fon terpasang: ${rec.name}")
