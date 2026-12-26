@@ -23,6 +23,7 @@ import com.example.engine.model.LayerNode
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.TextBoxState
 import com.example.engine.retouch.PatchRemoveEngine
+import com.example.engine.retouch.SelectionEngine
 import java.util.ArrayDeque
 import java.util.UUID
 import kotlin.math.abs
@@ -49,7 +50,13 @@ object ActionRunner {
         val selectionChanged: Boolean = false
     )
 
-    fun executeSingleStep(doc: KromaDocument, set: ActionSet, stepId: String, activeLayerId: String? = null): RunResult {
+    fun executeSingleStep(
+        doc: KromaDocument,
+        set: ActionSet,
+        stepId: String,
+        activeLayerId: String? = null,
+        initialSelection: CanvasSelection? = null
+    ): RunResult {
         cancelRequested = false
         val targetStep = set.steps.firstOrNull { it.id == stepId }
             ?: return RunResult(
@@ -65,14 +72,14 @@ object ActionRunner {
                 )
             )
         var currentDoc = doc
-        var sel: CanvasSelection? = null
+        var sel: CanvasSelection? = initialSelection
         var selChanged = false
         val executed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         var failName: String? = null
         var failReason: String? = null
         var totalMs = 0L
-        val ctx = ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name)
+        val ctx = buildExecutionContext(doc, activeLayerId, initialSelection)
 
         val updatedSteps = set.steps.map { step ->
             if (step.id != stepId) step else {
@@ -118,12 +125,13 @@ object ActionRunner {
         set: ActionSet,
         fromStepId: String? = null,
         activeLayerId: String? = null,
+        initialSelection: CanvasSelection? = null,
         onProgress: ((currentIdx: Int, total: Int, stepName: String) -> Unit)? = null
     ): RunResult {
         cancelRequested = false
         val startIndex = if (fromStepId != null) set.steps.indexOfFirst { it.id == fromStepId }.coerceAtLeast(0) else 0
         var currentDoc = doc
-        var sel: CanvasSelection? = null
+        var sel: CanvasSelection? = initialSelection
         var selChanged = false
         val executed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
@@ -132,7 +140,7 @@ object ActionRunner {
         var failReason: String? = null
         var stoppedEarly = false
         var totalMs = 0L
-        val ctx = ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name)
+        val ctx = buildExecutionContext(doc, activeLayerId, initialSelection)
 
         val updatedSteps = set.steps.mapIndexed { idx, step ->
             when {
@@ -189,17 +197,82 @@ object ActionRunner {
         )
     }
 
+    private fun buildExecutionContext(
+        doc: KromaDocument,
+        activeLayerId: String?,
+        initialSelection: CanvasSelection?
+    ): ExecutionContext {
+        val ctx = ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name)
+        if (initialSelection != null) {
+            val (mw, mh) = workingMaskSize(doc.width, doc.height)
+            val mask = rasterizeSelectionToMask(initialSelection, mw, mh, doc.width, doc.height)
+            if (mask.any { it }) {
+                ctx.mask = mask
+                ctx.maskW = mw
+                ctx.maskH = mh
+                ctx.sourceSelection = initialSelection
+            }
+        }
+        return ctx
+    }
+
+    private fun rasterizeSelectionToMask(
+        selection: CanvasSelection,
+        targetW: Int,
+        targetH: Int,
+        docW: Int,
+        docH: Int
+    ): BooleanArray {
+        val w = targetW.coerceAtLeast(1)
+        val h = targetH.coerceAtLeast(1)
+        val out = BooleanArray(w * h)
+        if (selection.shape == SelectionShape.ALL && !selection.inverted) {
+            out.fill(true)
+            return out
+        }
+        if (selection.shape == SelectionShape.RECT && !selection.inverted) {
+            val exNormX = selection.expandPx / docW.coerceAtLeast(1).toFloat()
+            val exNormY = selection.expandPx / docH.coerceAtLeast(1).toFloat()
+            val l = (minOf(selection.leftNorm, selection.rightNorm) - exNormX).coerceIn(0f, 1f)
+            val r = (maxOf(selection.leftNorm, selection.rightNorm) + exNormX).coerceIn(0f, 1f)
+            val t = (minOf(selection.topNorm, selection.bottomNorm) - exNormY).coerceIn(0f, 1f)
+            val b = (maxOf(selection.topNorm, selection.bottomNorm) + exNormY).coerceIn(0f, 1f)
+            val x0 = (l * w).toInt().coerceIn(0, w - 1)
+            val x1 = (r * w).roundToInt().coerceIn(x0, w)
+            val y0 = (t * h).toInt().coerceIn(0, h - 1)
+            val y1 = (b * h).roundToInt().coerceIn(y0, h)
+            for (y in y0 until y1) {
+                val row = y * w
+                for (x in x0 until x1) {
+                    out[row + x] = true
+                }
+            }
+            return out
+        }
+        for (y in 0 until h) {
+            val ny = (y + 0.5f) / h
+            val row = y * w
+            for (x in 0 until w) {
+                val nx = (x + 0.5f) / w
+                out[row + x] = SelectionEngine.contains(selection, nx, ny, docW, docH)
+            }
+        }
+        return out
+    }
+
     private class ExecutionContext(
         var activeLayerName: String? = null,
         val selectedLayerNames: MutableSet<String> = mutableSetOf(),
         var mask: BooleanArray? = null,
         var maskW: Int = 0,
-        var maskH: Int = 0
+        var maskH: Int = 0,
+        var sourceSelection: CanvasSelection? = null
     ) {
         fun clearMask() {
             mask = null
             maskW = 0
             maskH = 0
+            sourceSelection = null
         }
 
         fun hasMaskSelection(): Boolean = mask?.any { it } == true
@@ -212,7 +285,10 @@ object ActionRunner {
             return m[my * maskW + mx]
         }
 
-        fun toFullMask(targetW: Int, targetH: Int): BooleanArray? {
+        fun toFullMask(targetW: Int, targetH: Int, docW: Int = targetW, docH: Int = targetH): BooleanArray? {
+            sourceSelection?.let { srcSel ->
+                return rasterizeSelectionToMask(srcSel, targetW, targetH, docW, docH).takeIf { it.any { hit -> hit } }
+            }
             val m = mask ?: return null
             if (maskW <= 0 || maskH <= 0) return null
             if (maskW == targetW && maskH == targetH) return m.copyOf()
@@ -652,6 +728,7 @@ object ActionRunner {
                     ctx.maskW = mw
                     ctx.maskH = mh
                     ctx.mask = BooleanArray(mw * mh) { true }
+                    ctx.sourceSelection = CanvasSelection(shape = SelectionShape.ALL)
                 }
                 val nextSel = if (op.clear) null else CanvasSelection(shape = op.shape)
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = nextSel, selectionChanged = true)
@@ -698,6 +775,7 @@ object ActionRunner {
                 ctx.mask = mask
                 ctx.maskW = mw
                 ctx.maskH = mh
+                ctx.sourceSelection = null
                 val sel = if (hitCount > 0) CanvasSelection(shape = SelectionShape.ALL) else null
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = sel, selectionChanged = true)
             }
@@ -716,6 +794,7 @@ object ActionRunner {
                 val radius = max(1, (abs(op.deltaPx) * scale).roundToInt()).coerceAtMost(32)
                 val isExpand = op.deltaPx >= 0f
                 ctx.mask = morphMask(srcMask, mw, mh, radius, dilate = isExpand)
+                ctx.sourceSelection = null
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
@@ -724,11 +803,13 @@ object ActionRunner {
                 if (srcMask != null && ctx.maskW > 0 && ctx.maskH > 0) {
                     val inv = BooleanArray(srcMask.size) { !srcMask[it] }
                     ctx.mask = inv
+                    ctx.sourceSelection = ctx.sourceSelection?.copy(inverted = !ctx.sourceSelection!!.inverted)
                 } else {
                     val (mw, mh) = workingMaskSize(doc.width, doc.height)
                     ctx.maskW = mw
                     ctx.maskH = mh
                     ctx.mask = BooleanArray(mw * mh) { true }
+                    ctx.sourceSelection = CanvasSelection(shape = SelectionShape.ALL)
                 }
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -783,6 +864,7 @@ object ActionRunner {
                 ctx.mask = visited
                 ctx.maskW = mw
                 ctx.maskH = mh
+                ctx.sourceSelection = null
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = CanvasSelection(shape = SelectionShape.ALL), selectionChanged = true)
             }
 
@@ -829,7 +911,7 @@ object ActionRunner {
                 val layer = doc.layers.getOrNull(idx)
                 val src = layer?.bitmap?.takeIf { !it.isRecycled }
                     ?: return errorResult(doc, step, startNs, "Tidak ada layer raster untuk Content-Aware Fill.")
-                val fullMask = ctx.toFullMask(src.width, src.height)
+                val fullMask = ctx.toFullMask(src.width, src.height, doc.width, doc.height)
                     ?: return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Masker seleksi kosong."))
                 val ctxRef = if (op.sampleAllLayers) {
                     renderCompositeSample(doc, src.width, src.height, activeLayerId, ctx, preferActive = false)

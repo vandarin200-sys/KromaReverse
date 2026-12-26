@@ -1976,7 +1976,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val doc = state.document ?: return
         val set = state.actionSets.firstOrNull { it.id == setId } ?: return
         pushHistory(doc, "Run Action: ${set.name}")
-        val result = ActionRunner.executeSet(doc, set, fromStepId = fromStepId, activeLayerId = state.selectedLayerId)
+        val result = ActionRunner.executeSet(
+            doc = doc,
+            set = set,
+            fromStepId = fromStepId,
+            activeLayerId = state.selectedLayerId,
+            initialSelection = state.selectionState
+        )
         syncDocInState(result.document, markDirty = true) { s ->
             val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
             s.copy(
@@ -2002,7 +2008,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val doc = state.document ?: return
         val set = state.actionSets.firstOrNull { it.id == setId } ?: return
         pushHistory(doc, "Run Step")
-        val result = ActionRunner.executeSingleStep(doc, set, stepId, activeLayerId = state.selectedLayerId)
+        val result = ActionRunner.executeSingleStep(
+            doc = doc,
+            set = set,
+            stepId = stepId,
+            activeLayerId = state.selectedLayerId,
+            initialSelection = state.selectionState
+        )
         syncDocInState(result.document, markDirty = true) { s ->
             val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
             s.copy(
@@ -5757,6 +5769,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (actionsInFolder.isEmpty()) return
         pushHistory(doc, "Run Set: $folderName")
         var curDoc = doc
+        var curSelection = state.selectionState
+        var selectionChanged = false
         val executedAll = mutableListOf<String>()
         val skippedAll = mutableListOf<String>()
         val updatedMap = mutableMapOf<String, ActionSet>()
@@ -5764,8 +5778,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         var failName: String? = null
         var failReason: String? = null
         for (act in actionsInFolder) {
-            val res = ActionRunner.executeSet(curDoc, act, activeLayerId = state.selectedLayerId)
+            val res = ActionRunner.executeSet(
+                doc = curDoc,
+                set = act,
+                activeLayerId = state.selectedLayerId,
+                initialSelection = curSelection
+            )
             curDoc = res.document
+            if (res.selectionChanged) {
+                curSelection = res.updatedSelection
+                selectionChanged = true
+            }
             updatedMap[act.id] = res.updatedSet
             executedAll += res.report.executedSteps
             skippedAll += res.report.skippedSteps
@@ -5789,7 +5812,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         syncDocInState(curDoc, markDirty = true) { s ->
             s.copy(
                 actionSets = s.actionSets.map { updatedMap[it.id] ?: it },
-                actionPlaybackReport = report
+                actionPlaybackReport = report,
+                selectionState = if (selectionChanged) curSelection else s.selectionState
             )
         }
         scheduleRender(curDoc, immediate = true)

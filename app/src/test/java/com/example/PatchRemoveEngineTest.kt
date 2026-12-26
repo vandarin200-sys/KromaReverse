@@ -2,7 +2,20 @@ package com.example
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.example.engine.model.ActionOp
+import com.example.engine.model.ActionSet
+import com.example.engine.model.ActionStep
+import com.example.engine.model.ActionStepStatus
+import com.example.engine.model.CanvasSelection
+import com.example.engine.model.CompatibilityTier
+import com.example.engine.model.KromaDocument
+import com.example.engine.model.LayerKind
+import com.example.engine.model.LayerNode
+import com.example.engine.model.SelectionShape
 import com.example.engine.retouch.PatchRemoveEngine
+import com.example.engine.shader.ActionRunner
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -462,5 +475,149 @@ class PatchRemoveEngineTest {
 
         bmp.recycle()
         res.recycle()
+    }
+
+    @Test
+    fun actionRunner_contentAwareFillWithRectSelection_executesAndClearsSelection() {
+        val w = 120
+        val h = 80
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Dark background with a bright white watermark rectangle in the middle
+                val inWatermark = x in 32..87 && y in 26..53
+                bmp.setPixel(x, y, if (inWatermark) Color.WHITE else Color.rgb(36, 40, 48))
+            }
+        }
+
+        val doc = KromaDocument(
+            id = "doc_caf_test",
+            name = "CAF Test",
+            width = w,
+            height = h,
+            layers = listOf(
+                LayerNode(
+                    id = "layer_bg",
+                    name = "Background",
+                    kind = LayerKind.RASTER,
+                    bitmap = bmp
+                )
+            )
+        )
+        val set = ActionSet(
+            id = "set_siikomik_caf",
+            name = "SiiKomik · CAF",
+            steps = listOf(
+                ActionStep(
+                    id = "step_caf",
+                    name = "Content-Aware Fill",
+                    eventId = "fill",
+                    tier = CompatibilityTier.EMULATED,
+                    op = ActionOp.ContentAwareFill(sampleAllLayers = false)
+                ),
+                ActionStep(
+                    id = "step_deselect",
+                    name = "Deselect",
+                    eventId = "setd",
+                    tier = CompatibilityTier.NATIVE_GPU,
+                    op = ActionOp.SelectOp(shape = SelectionShape.ALL, clear = true)
+                )
+            )
+        )
+        val rectSelection = CanvasSelection(
+            shape = SelectionShape.RECT,
+            leftNorm = 28f / w,
+            topNorm = 22f / h,
+            rightNorm = 92f / w,
+            bottomNorm = 58f / h
+        )
+
+        val res = ActionRunner.executeSet(
+            doc = doc,
+            set = set,
+            activeLayerId = "layer_bg",
+            initialSelection = rectSelection
+        )
+
+        assertTrue("Expected no skipped steps, got ${res.report.skippedSteps}", res.report.skippedSteps.isEmpty())
+        assertEquals(2, res.report.executedSteps.size)
+        assertTrue(res.selectionChanged)
+        assertNull(res.updatedSelection)
+
+        val resultBmp = res.document.layers.first().bitmap!!
+        var changedCount = 0
+        var total = 0
+        for (y in 28..51) {
+            for (x in 34..85) {
+                total++
+                val px = resultBmp.getPixel(x, y)
+                if (Color.red(px) < 200 || Color.green(px) < 200 || Color.blue(px) < 200) {
+                    changedCount++
+                }
+            }
+        }
+        assertTrue(
+            "Expected CAF to replace white watermark pixels, changed $changedCount / $total",
+            changedCount.toFloat() / total >= 0.85f
+        )
+
+        bmp.recycle()
+        if (resultBmp !== bmp) resultBmp.recycle()
+    }
+
+    @Test
+    fun actionRunner_contentAwareFillWithoutSelection_skipsSafely() {
+        val w = 64
+        val h = 64
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.rgb(32, 32, 32))
+
+        val doc = KromaDocument(
+            id = "doc_caf_empty",
+            name = "CAF Empty Test",
+            width = w,
+            height = h,
+            layers = listOf(
+                LayerNode(
+                    id = "layer_bg",
+                    name = "Background",
+                    kind = LayerKind.RASTER,
+                    bitmap = bmp
+                )
+            )
+        )
+        val set = ActionSet(
+            id = "set_siikomik_caf_empty",
+            name = "SiiKomik · CAF",
+            steps = listOf(
+                ActionStep(
+                    id = "step_caf",
+                    name = "Content-Aware Fill",
+                    eventId = "fill",
+                    tier = CompatibilityTier.EMULATED,
+                    op = ActionOp.ContentAwareFill(sampleAllLayers = false)
+                ),
+                ActionStep(
+                    id = "step_deselect",
+                    name = "Deselect",
+                    eventId = "setd",
+                    tier = CompatibilityTier.NATIVE_GPU,
+                    op = ActionOp.SelectOp(shape = SelectionShape.ALL, clear = true)
+                )
+            )
+        )
+
+        val res = ActionRunner.executeSet(
+            doc = doc,
+            set = set,
+            activeLayerId = "layer_bg",
+            initialSelection = null
+        )
+
+        assertEquals(1, res.report.skippedSteps.size)
+        assertEquals(ActionStepStatus.SKIPPED_FALLBACK, res.updatedSet.steps.first().status)
+        assertEquals(1, res.report.executedSteps.size)
+
+        bmp.recycle()
     }
 }
