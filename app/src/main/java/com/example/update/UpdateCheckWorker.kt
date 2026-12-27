@@ -1,0 +1,96 @@
+package com.example.update
+
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.MainActivity
+import com.example.R
+import java.util.concurrent.TimeUnit
+
+/** Periodic background update check via WorkManager (no APK download in the background). */
+class UpdateCheckWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        return try {
+            val ok = UpdateManager.getInstance(applicationContext).checkForBackgroundNotification()
+            if (ok) Result.success() else Result.retry()
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+object UpdateWorkScheduler {
+    private const val UNIQUE_WORK_NAME = "kroma_periodic_update_check"
+
+    fun schedule(context: Context) {
+        try {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(12, TimeUnit.HOURS, 3, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                UNIQUE_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        } catch (_: Exception) {
+            // WorkManager is unavailable in some JVM test environments; checks still work in-app.
+        }
+    }
+}
+
+internal object UpdateNotifier {
+    private const val CHANNEL_ID = "kroma_updates"
+    private const val NOTIFICATION_ID = 2001
+
+    @SuppressLint("MissingPermission")
+    fun notifyUpdateAvailable(context: Context, version: String) {
+        try {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Pembaruan Aplikasi", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val intent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pending = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Pembaruan KromaReverse tersedia")
+                .setContentText("Versi $version siap diunduh. Ketuk untuk membuka.")
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+            // Notifications are best-effort; the in-app check still shows the update.
+        }
+    }
+}

@@ -82,6 +82,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,6 +105,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.data.CustomFontRecord
@@ -182,6 +186,9 @@ import com.example.ui.theme.StudioBackdrop
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
+import com.example.ui.update.UpdateDialog
+import com.example.ui.update.UpdateViewModel
+import com.example.ui.update.showsDialog
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -214,6 +221,20 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     val context = LocalContext.current
     var pendingExportDocId by remember { mutableStateOf<String?>(null) }
     var pendingImportPhotoUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Auto-update: check on app open, collect dialog state, resume pending install after permission screen.
+    val updateVm: UpdateViewModel = viewModel()
+    val updateState by updateVm.state.collectAsStateWithLifecycle()
+    val updateChannel by updateVm.channel.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { updateVm.onAppOpened() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) updateVm.onHostResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Runtime storage permission: needed on older Android to read gallery images and write saved files.
     // The system pickers (Photo Picker / SAF) still open if the user denies the request.
@@ -682,7 +703,27 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 vm.resetCoachMarks()
                 vm.toggleAppSettingsSheet(false)
             },
+            currentVersionName = updateVm.currentVersionName,
+            updateChannel = updateChannel,
+            onCheckUpdate = { updateVm.checkManually() },
+            onChangeUpdateChannel = updateVm::setChannel,
             onDismiss = { vm.toggleAppSettingsSheet(false) }
+        )
+    }
+
+    if (updateState.showsDialog()) {
+        UpdateDialog(
+            state = updateState,
+            appName = context.getString(R.string.app_name),
+            currentVersionName = updateVm.currentVersionName,
+            onUpdateNow = updateVm::startDownload,
+            onLater = updateVm::dismiss,
+            onCancelDownload = updateVm::cancelDownload,
+            onRetry = updateVm::retry,
+            onInstall = updateVm::startInstall,
+            onOpenInstallSettings = updateVm::openInstallPermissionSettings,
+            onDismiss = updateVm::dismiss,
+            onCheckAgain = updateVm::checkManually,
         )
     }
 

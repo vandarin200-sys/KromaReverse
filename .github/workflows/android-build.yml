@@ -143,7 +143,7 @@ jobs:
       - name: Run Rust workspace unit tests (kroma_core_rs & kroma_remove_rs)
         run: cargo test --manifest-path native/Cargo.toml
 
-      - name: Build Rust native libraries (libkroma_core_rs.so & libkroma_remove_rs.so)
+      - name: Build Rust native libraries (libkroma_core_rs.so, libkroma_remove_rs.so & libkroma_update_rs.so)
         working-directory: native
         run: |
           echo "Building Rust workspace with ANDROID_NDK_HOME=${ANDROID_NDK_HOME} (ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT})"
@@ -154,21 +154,23 @@ jobs:
             -t armeabi-v7a \
             -t x86_64 \
             -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs" \
-            build --release -p kroma_core_rs -p kroma_remove_rs
+            build --release -p kroma_core_rs -p kroma_remove_rs -p kroma_update_rs
 
-      - name: Run JVM unit tests (KromaEngineTest, TextManagementTest & ResourceEfficiencyTest)
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --stacktrace --no-daemon
+      - name: Run JVM unit tests (KromaEngineTest, TextManagementTest, ResourceEfficiencyTest & UpdateSystemTest)
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.UpdateSystemTest" --stacktrace --no-daemon
 
-      - name: Build Debug APK (with unified Rust libkroma_core_rs.so & libkroma_remove_rs.so)
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+      - name: Build Debug APK (with Rust libs & C++ update helper)
+        run: ./gradlew :app:assembleDebug -PenableUpdateCpp=true --stacktrace --no-daemon
 
-      - name: Verify Rust native libraries are packaged in APK
+      - name: Verify native libraries are packaged in APK
         run: |
           APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
           echo "Inspecting native libs in ${APK_PATH}:"
-          unzip -l "${APK_PATH}" | grep -E "libkroma_(core_rs|remove_rs)\.so"
+          unzip -l "${APK_PATH}" | grep -E "libkroma_(core_rs|remove_rs|update_rs|update_jni)\.so"
           unzip -l "${APK_PATH}" | grep -q "libkroma_core_rs.so"
           unzip -l "${APK_PATH}" | grep -q "libkroma_remove_rs.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_update_rs.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_update_jni.so"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "kroma_core_rs",
     "kroma_remove_rs",
+    "kroma_update_rs",
 ]
 
 [profile.release]
