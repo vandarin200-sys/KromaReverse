@@ -235,6 +235,29 @@ object FontRepository {
         return anyGstatic?.groupValues?.get(1)
     }
 
+    /** Validates, stores and registers a downloaded TTF/OTF/TTC file. */
+    fun installFontBytes(context: Context, name: String, bytes: ByteArray, source: String): CustomFontRecord {
+        val magic = if (bytes.size > 512) String(bytes, 0, 4, Charsets.ISO_8859_1) else ""
+        val ext = when (magic) {
+            "OTTO" -> "otf"
+            "ttcf" -> "ttc"
+            "\u0000\u0001\u0000\u0000", "true" -> "ttf"
+            else -> error("File yang diunduh bukan fon TTF/OTF")
+        }
+        val id = "ffnd_${UUID.randomUUID().toString().take(8)}"
+        val dest = File(fontDir(context), "${id}_${name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.$ext")
+        dest.writeBytes(bytes)
+        val typeface = runCatching { Typeface.createFromFile(dest) }.getOrNull()
+        if (typeface == null) {
+            dest.delete()
+            error("Format fon tidak didukung perangkat ini")
+        }
+        TextRenderer.registerCustomTypeface(id, typeface)
+        val record = CustomFontRecord(id = id, name = name, filePath = dest.absolutePath, source = source)
+        writeIndex(context, listOf(record) + loadAndRegister(context).filterNot { it.id == id })
+        return record
+    }
+
     fun deleteFont(context: Context, id: String): List<CustomFontRecord> {
         val current = loadAndRegister(context)
         current.firstOrNull { it.id == id }?.let { rec -> File(rec.filePath).delete() }

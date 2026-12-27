@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.material.icons.rounded.Search
+import com.example.engine.data.FontFinderMatcher
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -225,6 +227,8 @@ fun TextStylesManagerTab(
             }
         }
 
+        MissingFontsCard(tm.stylePresets, callbacks)
+
         // Inline style inspector editor
         if (editingStyle != null) {
             StylePresetEditorCard(
@@ -388,6 +392,55 @@ fun TextStylesManagerTab(
             onImport = callbacks.onImportStylesFromUrl,
             onDismiss = { showUrlImportDialog = false }
         )
+    }
+}
+
+/** Lists fonts that styles ask for but are not installed, with Font FindeR suggestions. */
+@Composable
+private fun MissingFontsCard(styles: List<TextStylePreset>, callbacks: TextManagementCallbacks) {
+    val missing = styles.filter { it.customFontId == null }
+        .mapNotNull { it.customFontName?.takeIf { name -> name.isNotBlank() && !FontFinderMatcher.isGeneric(name) } }
+        .distinct()
+    if (missing.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioCard)
+            .border(1.dp, AccentCoral, RoundedCornerShape(8.dp))
+            .padding(8.dp)
+            .testTag("missing_fonts_card"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("${missing.size} fon belum terpasang", style = MaterialTheme.typography.labelSmall, color = AccentCoral)
+        TmActionChip(label = "Cari di Font FindeR", icon = Icons.Rounded.Search, testTag = "missing_fonts_search") {
+            callbacks.onFindMissingFonts(missing)
+        }
+        missing.forEach { name ->
+            val lookup = callbacks.missingFontLookups[name]
+            val match = lookup?.match
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.bodySmall, color = InkPrimary, maxLines = 1)
+                    val note = when {
+                        lookup == null -> null
+                        lookup.searching -> "Mencari..."
+                        lookup.installing -> "Memasang..."
+                        lookup.message != null -> lookup.message
+                        match != null -> if (match.exact) "Ditemukan: ${match.font.name}" else "Mirip: ${match.font.name}"
+                        else -> null
+                    }
+                    if (note != null) {
+                        Text(note, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkSecondary)
+                    }
+                }
+                if (match != null && !lookup.installing) {
+                    TmActionChip(label = "Pasang", selected = match.exact, testTag = "missing_font_install") {
+                        callbacks.onInstallMissingFont(name)
+                    }
+                }
+            }
+        }
     }
 }
 

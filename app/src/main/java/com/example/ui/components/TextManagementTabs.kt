@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.MissingFontLookup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -131,6 +132,9 @@ data class TextManagementCallbacks(
     val onImportStylesJson: () -> Unit = {},
     val onImportStylesFromUrl: (String) -> Unit = {},
     val onExportStylesJson: () -> Unit = {},
+    val missingFontLookups: Map<String, MissingFontLookup> = emptyMap(),
+    val onFindMissingFonts: (List<String>) -> Unit = {},
+    val onInstallMissingFont: (String) -> Unit = {},
     val onUpdateSettings: ((TextScriptSettings) -> TextScriptSettings) -> Unit = {}
 )
 

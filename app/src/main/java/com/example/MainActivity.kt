@@ -1828,6 +1828,8 @@ private fun KromaStudioScreen(
         if (activeText != null) {
             val tmCallbacks = remember(vm, onImportScriptTxt, onExportScriptTxt, onImportTextStylesJson, onExportTextStylesJson) {
                 TextManagementCallbacks(
+                    onFindMissingFonts = vm::findMissingFonts,
+                    onInstallMissingFont = { name -> vm.installMissingFont(context, name) },
                     onUpdateFullScript = vm::updateFullScript,
                     onPasteFullScript = vm::pasteFullScript,
                     onSetSearch = vm::setScriptSearchQuery,
@@ -1881,8 +1883,14 @@ private fun KromaStudioScreen(
                 googleFontError = state.googleFontError,
                 onSearchGoogleFonts = vm::searchGoogleFonts,
                 onInstallGoogleFont = { fam -> vm.installGoogleFont(context, fam) },
+                fontFinderResults = state.fontFinderResults,
+                fontFinderSearching = state.fontFinderSearching,
+                fontFinderInstallingId = state.fontFinderInstallingId,
+                fontFinderError = state.fontFinderError,
+                onSearchFontFinder = vm::searchFontFinder,
+                onInstallFontFinder = { family -> vm.installFontFinderFamily(context, family) },
                 textManagement = state.textManagement,
-                tmCallbacks = tmCallbacks,
+                tmCallbacks = tmCallbacks.copy(missingFontLookups = state.missingFontLookups),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .widthIn(max = 620.dp)

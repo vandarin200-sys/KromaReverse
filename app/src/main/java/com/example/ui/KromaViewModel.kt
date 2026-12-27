@@ -24,6 +24,10 @@ import com.example.ui.components.configureBrushPreviewCacheBytes
 import com.example.ui.components.trimBrushPreviewCache
 import com.example.engine.data.ActionStyleLibraryRepository
 import com.example.engine.data.CustomFontRecord
+import com.example.engine.data.FinderFamily
+import com.example.engine.data.FinderMatch
+import com.example.engine.data.FontFinderMatcher
+import com.example.engine.data.FontFinderRepository
 import com.example.engine.data.FontRepository
 import com.example.engine.data.GoogleFontResult
 import com.example.engine.data.ProjectGroup
@@ -146,6 +150,7 @@ import com.example.engine.shader.DiffValidator
 import com.example.engine.shader.LayerStyleRenderer
 import com.example.engine.shader.TextRenderer
 import java.util.UUID
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -172,6 +177,14 @@ enum class DocCacheStatus {
     CACHED,
     READY
 }
+
+/** Font FindeR lookup state of one missing font. */
+data class MissingFontLookup(
+    val searching: Boolean = false,
+    val installing: Boolean = false,
+    val match: FinderMatch? = null,
+    val message: String? = null
+)
 
 /** Transient state for Free Transform Touch Placement Mode after importing an image layer. */
 data class PlacementState(
@@ -287,6 +300,11 @@ data class KromaUiState(
     val googleFontSearching: Boolean = false,
     val googleFontInstallingFamily: String? = null,
     val googleFontError: String? = null,
+    val fontFinderResults: List<FinderFamily> = emptyList(),
+    val fontFinderSearching: Boolean = false,
+    val fontFinderInstallingId: Long? = null,
+    val fontFinderError: String? = null,
+    val missingFontLookups: Map<String, MissingFontLookup> = emptyMap(),
     // Advanced Canvas appearance, zoom commands & rulers/guides
     val canvasAppearance: CanvasAppearanceSettings = CanvasAppearanceSettings(),
     val zoomCommand: ZoomCommandEvent? = null,
@@ -3733,7 +3751,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun autoLinkInstalledFontToStyles(rec: CustomFontRecord) {
-        val installedKey = TextManagementRepository.normalizeFontKey(rec.name)
+        linkStylesToFont(rec.name, rec)
+    }
+
+    /** Points styles still asking for [wantedName] at the installed font [rec]. */
+    private fun linkStylesToFont(wantedName: String, rec: CustomFontRecord) {
+        val installedKey = TextManagementRepository.normalizeFontKey(wantedName)
         if (installedKey.isEmpty()) return
         var linkedCount = 0
         updateTextManagement { tm ->
@@ -5285,6 +5308,117 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 persistLastUsedFont(st.lastUsedFontOption, null, null, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
             }
             showHud("Fon dihapus: ${record.name}")
+        }
+    }
+
+    private var fontFinderSearchJob: Job? = null
+
+    fun searchFontFinder(query: String) {
+        val q = query.trim()
+        fontFinderSearchJob?.cancel()
+        _uiState.update {
+            it.copy(fontFinderResults = emptyList(), fontFinderSearching = q.length >= 2, fontFinderError = null)
+        }
+        if (q.length < 2) return
+        fontFinderSearchJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { FontFinderRepository.search(q) } }
+            ensureActive()
+            _uiState.update {
+                it.copy(
+                    fontFinderResults = result.getOrDefault(emptyList()),
+                    fontFinderSearching = false,
+                    fontFinderError = result.exceptionOrNull()?.let { "Gagal menghubungi Font FindeR" }
+                )
+            }
+        }
+    }
+
+    /** Installs every variant of a family and applies its default one to the active text. */
+    fun installFontFinderFamily(context: Context, family: FinderFamily) {
+        if (_uiState.value.fontFinderInstallingId != null) return
+        _uiState.update { it.copy(fontFinderInstallingId = family.id, fontFinderError = null) }
+        viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                family.fonts.map { font -> font to runCatching { FontFinderRepository.install(context, font) } }
+            }
+            val installed = results.mapNotNull { it.second.getOrNull() }
+            val selected = results.firstOrNull { it.first == family.defaultFont }?.second?.getOrNull()
+                ?: installed.firstOrNull()
+            val fonts = withContext(Dispatchers.IO) { FontRepository.loadAndRegister(context) }
+            _uiState.update { s ->
+                s.copy(
+                    customFonts = fonts,
+                    fontFinderInstallingId = null,
+                    fontFinderError = if (selected == null) "Gagal mengunduh fon ${family.family}" else null,
+                    activeTextEditor = if (selected == null) s.activeTextEditor
+                    else s.activeTextEditor?.copy(customFontId = selected.id, customFontName = selected.name),
+                    lastUsedCustomFontId = selected?.id ?: s.lastUsedCustomFontId,
+                    lastUsedCustomFontName = selected?.name ?: s.lastUsedCustomFontName
+                )
+            }
+            installed.forEach { autoLinkInstalledFontToStyles(it) }
+            if (selected != null) {
+                val st = _uiState.value
+                persistLastUsedFont(st.lastUsedFontOption, selected.id, selected.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
+                showHud("Fon terpasang: ${family.family} (${installed.size})")
+            }
+        }
+    }
+
+    private fun setMissingLookup(name: String, lookup: MissingFontLookup) {
+        _uiState.update { it.copy(missingFontLookups = it.missingFontLookups + (name to lookup)) }
+    }
+
+    /** Looks up fonts that styles ask for but are not installed. Nothing is downloaded yet. */
+    fun findMissingFonts(names: List<String>) {
+        val pending = names.filter { name ->
+            val current = _uiState.value.missingFontLookups[name]
+            current == null || (!current.searching && !current.installing && current.match == null)
+        }
+        if (pending.isEmpty()) return
+        pending.forEach { setMissingLookup(it, MissingFontLookup(searching = true)) }
+        viewModelScope.launch {
+            pending.forEach { name ->
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { FontFinderMatcher.findMatch(name) { FontFinderRepository.search(it) } }
+                }
+                val match = result.getOrNull()
+                setMissingLookup(
+                    name,
+                    MissingFontLookup(
+                        match = match,
+                        message = when {
+                            result.isFailure -> "Gagal menghubungi Font FindeR"
+                            match == null -> "Tidak ada di Font FindeR"
+                            else -> null
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun installMissingFont(context: Context, name: String) {
+        val lookup = _uiState.value.missingFontLookups[name] ?: return
+        val match = lookup.match ?: return
+        if (lookup.installing) return
+        setMissingLookup(name, lookup.copy(installing = true, message = null))
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { FontFinderRepository.install(context, match.font) }
+            }
+            result.onSuccess { rec ->
+                _uiState.update { s ->
+                    s.copy(
+                        customFonts = listOf(rec) + s.customFonts.filterNot { it.id == rec.id },
+                        missingFontLookups = s.missingFontLookups - name
+                    )
+                }
+                linkStylesToFont(name, rec)
+                showHud("Fon terpasang: ${rec.name}")
+            }.onFailure {
+                setMissingLookup(name, lookup.copy(installing = false, message = it.message ?: "Gagal mengunduh"))
+            }
         }
     }
 

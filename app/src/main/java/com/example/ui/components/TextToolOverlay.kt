@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.engine.data.FinderFamily
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -814,6 +815,12 @@ fun TextEditorPanel(
     googleFontError: String? = null,
     onSearchGoogleFonts: (String) -> Unit = {},
     onInstallGoogleFont: (String) -> Unit = {},
+    fontFinderResults: List<FinderFamily> = emptyList(),
+    fontFinderSearching: Boolean = false,
+    fontFinderInstallingId: Long? = null,
+    fontFinderError: String? = null,
+    onSearchFontFinder: (String) -> Unit = {},
+    onInstallFontFinder: (FinderFamily) -> Unit = {},
     textManagement: TextManagementState = TextManagementRepository.defaultState(),
     tmCallbacks: TextManagementCallbacks = TextManagementCallbacks(),
     modifier: Modifier = Modifier
@@ -1543,6 +1550,13 @@ fun TextEditorPanel(
             googleError = googleFontError,
             onSearchGoogle = onSearchGoogleFonts,
             onInstallGoogleFont = onInstallGoogleFont,
+            finderResults = fontFinderResults,
+            finderSearching = fontFinderSearching,
+            finderInstallingId = fontFinderInstallingId,
+            finderError = fontFinderError,
+            onSearchFinder = onSearchFontFinder,
+            onInstallFinder = onInstallFontFinder,
+            missingFontName = state.customFontName.takeIf { state.customFontId == null },
             onSelectBuiltIn = { opt ->
                 fontDialogOpen = false
                 onUpdate { it.copy(fontOption = opt, customFontId = null, customFontName = null) }
