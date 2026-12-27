@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.engine.data.FinderFamily
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -88,6 +89,13 @@ fun FontPickerDialog(
     googleError: String? = null,
     onSearchGoogle: (String) -> Unit = {},
     onInstallGoogleFont: (String) -> Unit = {},
+    finderResults: List<FinderFamily> = emptyList(),
+    finderSearching: Boolean = false,
+    finderInstallingId: Long? = null,
+    finderError: String? = null,
+    onSearchFinder: (String) -> Unit = {},
+    onInstallFinder: (FinderFamily) -> Unit = {},
+    missingFontName: String? = null,
     onSelectBuiltIn: (TextFontOption) -> Unit,
     onSelectCustom: (CustomFontRecord) -> Unit,
     onDeleteCustom: (CustomFontRecord) -> Unit,
@@ -95,15 +103,17 @@ fun FontPickerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(missingFontName.orEmpty()) }
     val trimmed = query.trim()
 
     LaunchedEffect(trimmed) {
         if (trimmed.length >= 2) {
             delay(320L)
             onSearchGoogle(trimmed)
+            onSearchFinder(trimmed)
         } else {
             onSearchGoogle("")
+            onSearchFinder("")
         }
     }
 
@@ -305,6 +315,44 @@ fun FontPickerDialog(
                                     else onInstallGoogleFont(gf.family)
                                 }
                             )
+                        }
+                    }
+                }
+
+                if (trimmed.length >= 2) {
+                    item(key = "finder_header") {
+                        Text("Font FindeR · \"$trimmed\"", style = MaterialTheme.typography.labelSmall, color = AccentCoral)
+                    }
+                    val note = when {
+                        finderSearching -> "Mencari di Font FindeR..."
+                        finderError != null -> finderError
+                        finderResults.isEmpty() -> "Tidak ditemukan di Font FindeR."
+                        else -> null
+                    }
+                    if (note != null) {
+                        item(key = "finder_note") {
+                            Text(note, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                        }
+                    }
+                    items(finderResults, key = { "ff_${it.id}" }) { family ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioCard)
+                                .clickable(enabled = finderInstallingId == null) { onInstallFinder(family) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(family.family, style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
+                                Text("${family.fonts.size} varian", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                            }
+                            if (finderInstallingId == family.id) {
+                                CircularProgressIndicator(color = AccentIvory, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Pasang", style = MaterialTheme.typography.labelSmall, color = AccentIvory)
+                            }
                         }
                     }
                 }

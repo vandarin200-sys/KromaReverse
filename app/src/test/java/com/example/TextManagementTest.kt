@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.robolectric.Shadows.shadowOf
+import com.example.engine.data.FontFinderMatcher
+import com.example.engine.data.FontFinderRepository
 import com.example.engine.data.TextManagementRepository
 import com.example.engine.model.TextBoxState
 import com.example.engine.shader.TextRenderer
@@ -560,5 +562,24 @@ class TextManagementTest {
         assertTrue("Expected first text layer to remain", idx1 >= 0)
         assertEquals("Expected second text layer directly above first", idx1 + 1, idx2)
         assertFalse(vm.uiState.value.textSelectionDetached)
+    }
+
+    @Test
+    fun `font finder parses families and matches missing fonts`() {
+        val families = FontFinderRepository.parseFamilies(
+            """{"success":true,"families":[
+              {"id":1,"family":"Imaginary Friend","default_font_id":10,"fonts":[{"id":10,"name":"ImaginaryFriendBB-Bold"}]},
+              {"id":2,"family":"Victory Speech Lower","default_font_id":20,"fonts":[{"id":20,"name":"CCVictorySpeechLower-Regular"}]},
+              {"id":3,"family":"Victory Speech","default_font_id":30,"fonts":[{"id":30,"name":"CCVictorySpeech-Regular"}]}
+            ]}"""
+        )
+        assertEquals(3, families.size)
+        assertEquals(1L, FontFinderMatcher.pickBestMatch("ImaginaryFriendBBW00-Bold", families)?.family?.id)
+        val exact = FontFinderMatcher.pickBestMatch("CCVictorySpeech-Bold", families)
+        assertEquals(3L, exact?.family?.id)
+        assertTrue(exact!!.exact)
+        assertNull(FontFinderMatcher.pickBestMatch("DaftBrush", families))
+        assertEquals("CCWildWords", FontFinderMatcher.buildSearchQueries("CCWildWords-Bold").first())
+        assertTrue(FontFinderMatcher.buildSearchQueries("CCWildWords-Bold").contains("Wild Words"))
     }
 }
