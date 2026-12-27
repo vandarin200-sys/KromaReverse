@@ -793,13 +793,17 @@ pub fn inpaint_roi(
         other => other,
     };
 
-    if matches!(resolved_mode, RemoveMode::LamaOnnx | RemoveMode::Hybrid | RemoveMode::Auto) {
+    // Invoke an explicitly injected neural backend hook for Auto or AI modes even if classify_roi picked SpotFast.
+    if matches!(config.mode, RemoveMode::Auto | RemoveMode::LamaOnnx | RemoveMode::Hybrid) {
         if let Some(backend) = optional_neural {
             if backend.is_available() && backend.run_inpaint(img, hole_mask, excluded_donor) {
                 harmonize_local_color(img, hole_mask, excluded_donor);
                 return backend.name();
             }
         }
+    }
+
+    if matches!(resolved_mode, RemoveMode::LamaOnnx | RemoveMode::Hybrid | RemoveMode::Auto) {
         if let Some(krm_tag) = model_pack::run_active_model_if_loaded(img, hole_mask, excluded_donor) {
             harmonize_local_color(img, hole_mask, excluded_donor);
             return krm_tag;
