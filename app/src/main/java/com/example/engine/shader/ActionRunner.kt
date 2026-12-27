@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import com.example.engine.model.ActionOp
 import com.example.engine.model.ActionPlaybackReport
@@ -55,9 +57,10 @@ object ActionRunner {
         set: ActionSet,
         stepId: String,
         activeLayerId: String? = null,
-        initialSelection: CanvasSelection? = null
+        initialSelection: CanvasSelection? = null,
+        resetCancel: Boolean = true
     ): RunResult {
-        cancelRequested = false
+        if (resetCancel) cancelRequested = false
         val targetStep = set.steps.firstOrNull { it.id == stepId }
             ?: return RunResult(
                 doc, set,
@@ -79,7 +82,8 @@ object ActionRunner {
         var failName: String? = null
         var failReason: String? = null
         var totalMs = 0L
-        val ctx = buildExecutionContext(doc, activeLayerId, initialSelection)
+        val ctx = runCatching { buildExecutionContext(doc, activeLayerId, initialSelection) }
+            .getOrElse { ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name) }
 
         val updatedSteps = set.steps.map { step ->
             if (step.id != stepId) step else {
@@ -126,9 +130,10 @@ object ActionRunner {
         fromStepId: String? = null,
         activeLayerId: String? = null,
         initialSelection: CanvasSelection? = null,
-        onProgress: ((currentIdx: Int, total: Int, stepName: String) -> Unit)? = null
+        onProgress: ((currentIdx: Int, total: Int, stepName: String) -> Unit)? = null,
+        resetCancel: Boolean = true
     ): RunResult {
-        cancelRequested = false
+        if (resetCancel) cancelRequested = false
         val startIndex = if (fromStepId != null) set.steps.indexOfFirst { it.id == fromStepId }.coerceAtLeast(0) else 0
         var currentDoc = doc
         var sel: CanvasSelection? = initialSelection
@@ -140,7 +145,8 @@ object ActionRunner {
         var failReason: String? = null
         var stoppedEarly = false
         var totalMs = 0L
-        val ctx = buildExecutionContext(doc, activeLayerId, initialSelection)
+        val ctx = runCatching { buildExecutionContext(doc, activeLayerId, initialSelection) }
+            .getOrElse { ExecutionContext(activeLayerName = doc.layers.firstOrNull { it.id == activeLayerId }?.name) }
 
         val updatedSteps = set.steps.mapIndexed { idx, step ->
             when {
@@ -686,29 +692,32 @@ object ActionRunner {
                 if (m != null && ctx.maskW > 0 && ctx.maskH > 0) {
                     val w = copy.width
                     val h = copy.height
-                    val px = IntArray(w * h)
-                    copy.getPixels(px, 0, w, 0, 0, w, h)
                     val sr = Color.red(fillRgb)
                     val sg = Color.green(fillRgb)
                     val sb = Color.blue(fillRgb)
-                    for (y in 0 until h) {
-                        val row = y * w
-                        for (x in 0 until w) {
-                            if (!ctx.sampleAt(x, y, w, h)) continue
-                            val dst = px[row + x]
-                            val da = Color.alpha(dst) / 255f
-                            val outA = opAlpha + da * (1f - opAlpha)
-                            if (outA <= 1e-4f) {
-                                px[row + x] = Color.TRANSPARENT
-                            } else {
-                                val r = ((sr * opAlpha + Color.red(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
-                                val g = ((sg * opAlpha + Color.green(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
-                                val b = ((sb * opAlpha + Color.blue(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
-                                px[row + x] = Color.argb((outA * 255f).roundToInt().coerceIn(0, 255), r, g, b)
+                    // Row-chunked processing: one full-canvas IntArray per step was the main OOM risk on big pages.
+                    processRowsChunked(w, h) { y0, rows, px ->
+                        copy.getPixels(px, 0, w, 0, y0, w, rows)
+                        for (r in 0 until rows) {
+                            val y = y0 + r
+                            val row = r * w
+                            for (x in 0 until w) {
+                                if (!ctx.sampleAt(x, y, w, h)) continue
+                                val dst = px[row + x]
+                                val da = Color.alpha(dst) / 255f
+                                val outA = opAlpha + da * (1f - opAlpha)
+                                if (outA <= 1e-4f) {
+                                    px[row + x] = Color.TRANSPARENT
+                                } else {
+                                    val rr = ((sr * opAlpha + Color.red(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                    val gg = ((sg * opAlpha + Color.green(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                    val bb = ((sb * opAlpha + Color.blue(dst) * da * (1f - opAlpha)) / outA).roundToInt().coerceIn(0, 255)
+                                    px[row + x] = Color.argb((outA * 255f).roundToInt().coerceIn(0, 255), rr, gg, bb)
+                                }
                             }
                         }
+                        copy.setPixels(px, 0, w, 0, y0, w, rows)
                     }
-                    copy.setPixels(px, 0, w, 0, 0, w, h)
                 } else {
                     val c = Canvas(copy)
                     val p = Paint().apply {
@@ -879,15 +888,17 @@ object ActionRunner {
                     val copy = src.copy(Bitmap.Config.ARGB_8888, true)
                     val w = copy.width
                     val h = copy.height
-                    val px = IntArray(w * h)
-                    copy.getPixels(px, 0, w, 0, 0, w, h)
-                    for (y in 0 until h) {
-                        val row = y * w
-                        for (x in 0 until w) {
-                            if (ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                    processRowsChunked(w, h) { y0, rows, px ->
+                        copy.getPixels(px, 0, w, 0, y0, w, rows)
+                        for (r in 0 until rows) {
+                            val y = y0 + r
+                            val row = r * w
+                            for (x in 0 until w) {
+                                if (ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                            }
                         }
+                        copy.setPixels(px, 0, w, 0, y0, w, rows)
                     }
-                    copy.setPixels(px, 0, w, 0, 0, w, h)
                     val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = copy) else l })
                     StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
                 } else {
@@ -913,6 +924,48 @@ object ActionRunner {
                     ?: return errorResult(doc, step, startNs, "Tidak ada layer raster untuk Content-Aware Fill.")
                 val fullMask = ctx.toFullMask(src.width, src.height, doc.width, doc.height)
                     ?: return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Masker seleksi kosong."))
+                // Cap the inpainting working resolution: the offline engine allocates many
+                // IntArray/Bitmap buffers per ROI, so a full 2500px+ page could exhaust mobile RAM (OOM crash).
+                val maxWorkingDim = 1280
+                val maxSide = max(src.width, src.height)
+                if (maxSide > maxWorkingDim) {
+                    val scale = maxWorkingDim.toFloat() / maxSide
+                    val sw = (src.width * scale).roundToInt().coerceAtLeast(1)
+                    val sh = (src.height * scale).roundToInt().coerceAtLeast(1)
+                    val smallSrc = Bitmap.createScaledBitmap(src, sw, sh, true)
+                    val smallMask = downsampleMaskAnyHit(fullMask, src.width, src.height, sw, sh)
+                    val ctxSmall = if (op.sampleAllLayers) {
+                        renderCompositeSample(doc, sw, sh, activeLayerId, ctx, preferActive = false)
+                    } else null
+                    val tempOut = PatchRemoveEngine.removeMaskArrayWithReport(
+                        source = smallSrc,
+                        mask = smallMask,
+                        featherPx = 2,
+                        contextReference = ctxSmall
+                    )
+                    ctxSmall?.recycle()
+                    smallSrc.recycle()
+                    run {
+                        val up = Bitmap.createScaledBitmap(tempOut.bitmap, src.width, src.height, true)
+                        if (up !== tempOut.bitmap) tempOut.bitmap.recycle()
+                        // Soft upscaled mask keeps the untouched area pixel-identical to the source.
+                        val maskSmall = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                        val mp = IntArray(sw * sh) { if (smallMask[it]) Color.WHITE else Color.TRANSPARENT }
+                        maskSmall.setPixels(mp, 0, sw, 0, 0, sw, sh)
+                        val maskUp = Bitmap.createScaledBitmap(maskSmall, src.width, src.height, true)
+                        maskSmall.recycle()
+                        val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                        }
+                        Canvas(up).drawBitmap(maskUp, 0f, 0f, maskPaint)
+                        maskUp.recycle()
+                        val result = src.copy(Bitmap.Config.ARGB_8888, true)
+                        Canvas(result).drawBitmap(up, 0f, 0f, null)
+                        up.recycle()
+                        val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = result) else l })
+                        return StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null))
+                    }
+                }
                 val ctxRef = if (op.sampleAllLayers) {
                     renderCompositeSample(doc, src.width, src.height, activeLayerId, ctx, preferActive = false)
                 } else null
@@ -974,15 +1027,19 @@ object ActionRunner {
                 val newBmp = if (src != null && ctx.hasMaskSelection()) {
                     val w = src.width
                     val h = src.height
-                    val px = IntArray(w * h)
-                    src.getPixels(px, 0, w, 0, 0, w, h)
-                    for (y in 0 until h) {
-                        val row = y * w
-                        for (x in 0 until w) {
-                            if (!ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                    val copiedBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    processRowsChunked(w, h) { y0, rows, px ->
+                        src.getPixels(px, 0, w, 0, y0, w, rows)
+                        for (r in 0 until rows) {
+                            val y = y0 + r
+                            val row = r * w
+                            for (x in 0 until w) {
+                                if (!ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                            }
                         }
+                        copiedBmp.setPixels(px, 0, w, 0, y0, w, rows)
                     }
-                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, w, 0, 0, w, h) }
+                    copiedBmp
                 } else {
                     src?.copy(Bitmap.Config.ARGB_8888, true)
                 }
@@ -1106,24 +1163,64 @@ object ActionRunner {
         if (bmp == null || bmp.isRecycled) return Rect(0, 0, docW, docH)
         val w = bmp.width
         val h = bmp.height
-        val px = IntArray(w * h)
-        bmp.getPixels(px, 0, w, 0, 0, w, h)
         var minX = w
         var minY = h
         var maxX = -1
         var maxY = -1
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                if ((px[row + x] ushr 24) > 8) {
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
+        processRowsChunked(w, h) { y0, rows, px ->
+            bmp.getPixels(px, 0, w, 0, y0, w, rows)
+            for (r in 0 until rows) {
+                val y = y0 + r
+                val row = r * w
+                for (x in 0 until w) {
+                    if ((px[row + x] ushr 24) > 8) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
                 }
             }
         }
         return if (maxX < minX) Rect(0, 0, w, h) else Rect(minX, minY, maxX + 1, maxY + 1)
+    }
+
+    /** Streams a bitmap in row chunks (<= ~256K px buffer) so big canvases never need a full-size IntArray. */
+    private inline fun processRowsChunked(w: Int, h: Int, block: (y0: Int, rows: Int, px: IntArray) -> Unit) {
+        if (w <= 0 || h <= 0) return
+        val rowsPerChunk = (262_144 / w).coerceIn(1, h)
+        val px = IntArray(w * rowsPerChunk)
+        var y = 0
+        while (y < h) {
+            val rows = minOf(rowsPerChunk, h - y)
+            block(y, rows, px)
+            y += rows
+        }
+    }
+
+    /** Downsamples a boolean selection mask; any source pixel in a destination cell marks that cell. */
+    private fun downsampleMaskAnyHit(srcMask: BooleanArray, srcW: Int, srcH: Int, dstW: Int, dstH: Int): BooleanArray {
+        val out = BooleanArray(dstW * dstH)
+        for (y in 0 until dstH) {
+            val y0 = (y.toLong() * srcH / dstH).toInt().coerceIn(0, srcH - 1)
+            val y1 = (((y + 1).toLong() * srcH / dstH).toInt()).coerceIn(y0 + 1, srcH)
+            for (x in 0 until dstW) {
+                val x0 = (x.toLong() * srcW / dstW).toInt().coerceIn(0, srcW - 1)
+                val x1 = (((x + 1).toLong() * srcW / dstW).toInt()).coerceIn(x0 + 1, srcW)
+                var hit = false
+                loop@ for (sy in y0 until y1) {
+                    val rowSrc = sy * srcW
+                    for (sx in x0 until x1) {
+                        if (srcMask[rowSrc + sx]) {
+                            hit = true
+                            break@loop
+                        }
+                    }
+                }
+                out[y * dstW + x] = hit
+            }
+        }
+        return out
     }
 
     private fun errorResult(doc: KromaDocument, step: ActionStep, startNs: Long, reason: String): StepExecutionResult =

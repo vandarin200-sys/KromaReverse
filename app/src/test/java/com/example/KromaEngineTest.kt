@@ -231,6 +231,123 @@ class KromaEngineTest {
     }
 
     @Test
+    fun atnParser_mapsExpandEventToSelectionModifyNotExposure() {
+        fun writeUnicode(out: java.io.DataOutputStream, s: String) {
+            out.writeInt(s.length)
+            for (ch in s) out.writeChar(ch.code)
+        }
+        fun writeAscii(out: java.io.DataOutputStream, s: String) {
+            out.writeInt(s.length)
+            out.writeBytes(s)
+        }
+        fun writeId(out: java.io.DataOutputStream, fourCC: String) {
+            out.writeInt(0)
+            out.writeBytes(fourCC.padEnd(4, ' ').take(4))
+        }
+
+        val bos = java.io.ByteArrayOutputStream()
+        val out = java.io.DataOutputStream(bos)
+        out.writeInt(16) // ATN v16
+        writeUnicode(out, "Comic Pack")
+        out.writeByte(1)
+        out.writeInt(1)
+        out.writeShort(0); out.writeByte(0); out.writeByte(0); out.writeShort(0)
+        writeUnicode(out, "CAF Text")
+        out.writeByte(1)
+        out.writeInt(1)
+        out.writeByte(0); out.writeByte(1); out.writeByte(0); out.writeByte(0)
+        out.writeBytes("TEXT"); writeAscii(out, "expand")
+        writeAscii(out, "Expand")
+        out.writeInt(1) // has descriptor
+        writeUnicode(out, ""); writeId(out, "Expn"); out.writeInt(1)
+        writeId(out, "By  "); out.writeBytes("UntF"); out.writeBytes("#Pxl"); out.writeDouble(8.0)
+
+        val sets = com.example.engine.parser.AtnParser.parseAll("comic.atn", bos.toByteArray()).getOrThrow()
+        assertEquals(1, sets.size)
+        val op = sets[0].steps[0].op
+        assertTrue("Expected ModifySelection for 'expand' event, got $op", op is ActionOp.ModifySelection)
+        assertEquals(8f, (op as ActionOp.ModifySelection).deltaPx, 1e-3f)
+    }
+
+    @Test
+    fun aslParser_extractsContoursStrokeOpacityStopsAndSkipsMasterSwitchOff() {
+        fun writeUnicode(out: java.io.DataOutputStream, s: String) {
+            out.writeInt(s.length)
+            for (ch in s) out.writeChar(ch.code)
+        }
+        fun writeId(out: java.io.DataOutputStream, fourCC: String) {
+            out.writeInt(0)
+            out.writeBytes(fourCC.padEnd(4, ' ').take(4))
+        }
+        fun writeColor(out: java.io.DataOutputStream, r: Double, g: Double, b: Double) {
+            writeId(out, "Clr "); out.writeBytes("Objc"); writeUnicode(out, ""); writeId(out, "RGBC"); out.writeInt(3)
+            writeId(out, "Rd  "); out.writeBytes("doub"); out.writeDouble(r)
+            writeId(out, "Grn "); out.writeBytes("doub"); out.writeDouble(g)
+            writeId(out, "Bl  "); out.writeBytes("doub"); out.writeDouble(b)
+        }
+        fun writeGradient(out: java.io.DataOutputStream) {
+            writeId(out, "Grad"); out.writeBytes("Objc"); writeUnicode(out, ""); writeId(out, "Grdn"); out.writeInt(2)
+            writeId(out, "Clrs"); out.writeBytes("VlLs"); out.writeInt(2)
+            for (p in intArrayOf(0, 4096)) {
+                out.writeBytes("Objc"); writeUnicode(out, ""); writeId(out, "Clrt"); out.writeInt(2)
+                writeColor(out, 255.0, 0.0, 0.0)
+                writeId(out, "Lctn"); out.writeBytes("long"); out.writeInt(p)
+            }
+            writeId(out, "Trns"); out.writeBytes("VlLs"); out.writeInt(2)
+            for (p in intArrayOf(0, 4096)) {
+                out.writeBytes("Objc"); writeUnicode(out, ""); writeId(out, "TrnS"); out.writeInt(2)
+                writeId(out, "Opct"); out.writeBytes("UntF"); out.writeBytes("#Prc"); out.writeDouble(if (p == 0) 10.0 else 100.0)
+                writeId(out, "Lctn"); out.writeBytes("long"); out.writeInt(p)
+            }
+        }
+        fun buildStyle(name: String, masterOn: Boolean): ByteArray {
+            val eb = java.io.ByteArrayOutputStream()
+            val d = java.io.DataOutputStream(eb)
+            d.writeInt(16)
+            writeUnicode(d, name)
+            writeId(d, "null")
+            d.writeInt(2)
+            writeId(d, "Nm  "); d.writeBytes("TEXT"); writeUnicode(d, name)
+            writeId(d, "Lefx"); d.writeBytes("Objc"); writeUnicode(d, "LayerFX"); writeId(d, "Lefx")
+            d.writeInt(3) // masterFXSwitch, DrSh, FrFX
+            // Long descriptor keys are stored with a 4-byte length prefix (unlike 4-char FourCC keys).
+            d.writeInt("masterFXSwitch".length); d.writeBytes("masterFXSwitch")
+            d.writeBytes("bool"); d.writeByte(if (masterOn) 1 else 0)
+            // DrSh with Gaussian contour
+            writeId(d, "DrSh"); d.writeBytes("Objc"); writeUnicode(d, ""); writeId(d, "DrSh"); d.writeInt(2)
+            writeId(d, "enab"); d.writeBytes("bool"); d.writeByte(1)
+            writeId(d, "TrnS"); d.writeBytes("Objc"); writeUnicode(d, ""); writeId(d, "ShpC"); d.writeInt(1)
+            writeId(d, "Nm  "); d.writeBytes("TEXT"); writeUnicode(d, "Gaussian")
+            // FrFX gradient stroke with Trns opacity stops
+            writeId(d, "FrFX"); d.writeBytes("Objc"); writeUnicode(d, ""); writeId(d, "FrFX"); d.writeInt(4)
+            writeId(d, "enab"); d.writeBytes("bool"); d.writeByte(1)
+            writeId(d, "Sz  "); d.writeBytes("UntF"); d.writeBytes("#Pxl"); d.writeDouble(12.0)
+            writeId(d, "PntT"); d.writeBytes("enum"); writeId(d, "FStl"); writeId(d, "GrFl")
+            writeGradient(d)
+            return eb.toByteArray()
+        }
+
+        val bos = java.io.ByteArrayOutputStream()
+        val out = java.io.DataOutputStream(bos)
+        out.writeShort(2); out.writeBytes("8BSL"); out.writeShort(3); out.writeInt(0)
+        out.writeInt(2)
+        val s1 = buildStyle("Ring Glow", masterOn = true)
+        val s2 = buildStyle("Hidden FX", masterOn = false)
+        out.writeInt(s1.size); out.write(s1)
+        out.writeInt(s2.size); out.write(s2)
+
+        val styles = com.example.engine.parser.AslParser.parseLibrary("contour.asl", bos.toByteArray()).getOrThrow()
+        assertEquals(2, styles.size)
+        assertEquals(com.example.engine.model.ContourCurve.GAUSSIAN, styles[0].spec.dropShadowContour)
+        assertEquals(com.example.engine.model.StrokeFillType.GRADIENT, styles[0].spec.strokeFillType)
+        assertEquals(2, styles[0].spec.strokeGradientStops.size)
+        assertEquals(2, styles[0].spec.strokeGradientOpacityStops.size)
+        assertEquals(0.1f, styles[0].spec.strokeGradientOpacityStops[0].opacity, 1e-3f)
+        assertEquals(1f, styles[0].spec.strokeGradientOpacityStops[1].opacity, 1e-3f)
+        assertTrue("Master Fx off must hide all effects", !styles[1].spec.hasAnyActive())
+    }
+
+    @Test
     fun fontRepository_extractsStaticTtfUrlFromCss() {
         val css = """
             @font-face {

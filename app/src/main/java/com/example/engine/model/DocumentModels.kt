@@ -216,6 +216,7 @@ data class LayerStyleSpec(
     val strokeFillType: StrokeFillType = StrokeFillType.COLOR,
     val strokeGradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
     val strokeGradientStops: List<GradientColorStop> = emptyList(),
+    val strokeGradientOpacityStops: List<GradientOpacityStop> = emptyList(),
     val strokeGradientAngleDeg: Float = 90f,
     val strokeGradientReverse: Boolean = false,
     val strokePatternKind: PatternStyleKind = PatternStyleKind.HALFTONE,
@@ -335,6 +336,7 @@ data class ExtraStroke(
     val fillType: StrokeFillType = StrokeFillType.COLOR,
     val gradientColors: IntArray = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
     val gradientStops: List<GradientColorStop> = emptyList(),
+    val gradientOpacityStops: List<GradientOpacityStop> = emptyList(),
     val gradientAngleDeg: Float = 90f,
     val gradientReverse: Boolean = false
 )

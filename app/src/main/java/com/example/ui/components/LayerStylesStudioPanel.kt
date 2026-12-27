@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,9 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +55,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -94,7 +101,34 @@ import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private const val STYLE_PREVIEW_THUMB_PX = 76
+private const val STYLE_PREVIEW_CACHE_BYTES = 6 * 1024 * 1024
+
+/**
+ * Bounded in-memory cache for rendered style thumbnails.
+ * Never recycles evicted bitmaps because Compose may still hold a reference to an ImageBitmap
+ * wrapping the same underlying Bitmap; letting GC reclaim them avoids "trying to use a recycled bitmap" crashes.
+ */
+private val stylePreviewCache = object : LruCache<String, Bitmap>(STYLE_PREVIEW_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+}
+
+private fun stylePreviewKey(preset: ImportedLayerStyle): String =
+    "${preset.id}:${preset.spec.hashCode()}"
+
+private fun renderStylePreviewCached(preset: ImportedLayerStyle): ImageBitmap? {
+    val key = stylePreviewKey(preset)
+    stylePreviewCache.get(key)?.let { return it.asImageBitmap() }
+    val rendered = runCatching {
+        LayerStyleRenderer.renderStylePreviewBitmap(preset.spec, STYLE_PREVIEW_THUMB_PX)
+    }.getOrNull() ?: return null
+    stylePreviewCache.put(key, rendered)
+    return rendered.asImageBitmap()
+}
 
 private val StyleSwatches = listOf(
     0xFF000000.toInt(),
@@ -305,11 +339,18 @@ fun LayerStylesStudioPanel(
                     }
                 }
 
-                Column(
-                    modifier = Modifier.fillMaxWidth().testTag("style_preset_vertical_list"),
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .testTag("style_preset_vertical_list"),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    filteredStyles.forEach { preset ->
+                    itemsIndexed(
+                        items = filteredStyles,
+                        key = { index, preset -> "${preset.id}:$index" },
+                        contentType = { _, _ -> "style_preset" }
+                    ) { _, preset ->
                         StylePresetCard(
                             preset = preset,
                             isActive = preset.id == layer?.appliedStyleId,
@@ -322,12 +363,14 @@ fun LayerStylesStudioPanel(
                         )
                     }
                     if (filteredStyles.isEmpty()) {
-                        Text(
-                            "Tidak ada style yang cocok.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkMuted,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        item(key = "style_preset_empty") {
+                            Text(
+                                "Tidak ada style yang cocok.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -656,8 +699,16 @@ private fun StylePresetCard(
     onDelete: () -> Unit,
     onExportSingle: () -> Unit
 ) {
-    val thumb = remember(preset.id, preset.spec) {
-        runCatching { LayerStyleRenderer.renderStylePreviewBitmap(preset.spec, 76).asImageBitmap() }.getOrNull()
+    val previewKey = remember(preset.id, preset.spec) { stylePreviewKey(preset) }
+    val thumb by produceState<ImageBitmap?>(
+        initialValue = stylePreviewCache.get(previewKey)?.asImageBitmap(),
+        key1 = previewKey
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                runCatching { renderStylePreviewCached(preset) }.getOrNull()
+            }
+        }
     }
     var menuOpen by remember { mutableStateOf(false) }
     val summary = remember(preset.spec) { preset.spec.summaryLabels().joinToString(" · ").ifBlank { "Tanpa efek" } }
@@ -694,8 +745,9 @@ private fun StylePresetCard(
                 .border(0.75.dp, if (isActive) AccentIvory.copy(alpha = 0.7f) else StudioDivider, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center
         ) {
-            if (thumb != null) {
-                Image(bitmap = thumb, contentDescription = preset.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            val thumbBitmap = thumb
+            if (thumbBitmap != null) {
+                Image(bitmap = thumbBitmap, contentDescription = preset.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Text("fx", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
             }

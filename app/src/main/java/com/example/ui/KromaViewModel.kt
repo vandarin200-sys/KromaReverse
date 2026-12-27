@@ -424,6 +424,49 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var filterPreviewLayerId: String? = null
     private var filterPreviewDocId: String? = null
     private var filterPreviewRenderedBitmap: Bitmap? = null
+    private var actionRunJob: Job? = null
+    private val actionsPersister = LatestValuePersister<List<ActionSet>> { sets ->
+        ActionStyleLibraryRepository.saveActions(getApplication(), sets)
+    }
+    private val stylesPersister = LatestValuePersister<List<ImportedLayerStyle>> { styles ->
+        ActionStyleLibraryRepository.saveStyles(getApplication(), styles)
+    }
+    private val patternsPersister = LatestValuePersister<List<StylePatternItem>> { patterns ->
+        ActionStyleLibraryRepository.savePatterns(getApplication(), patterns)
+    }
+    private val brushesPersister = LatestValuePersister<List<BrushTipPreset>> { brushes ->
+        ActionStyleLibraryRepository.saveBrushes(getApplication(), brushes)
+    }
+
+    /**
+     * Serializes disk persistence per library and coalesces rapid edits to the latest snapshot,
+     * so concurrent/out-of-order writes can never overwrite newer actions/styles/brushes with older data.
+     */
+    private inner class LatestValuePersister<T>(private val save: (T) -> Unit) {
+        private val lock = Any()
+        private var pending: Holder<T>? = null
+        private var job: Job? = null
+
+        fun submit(value: T) {
+            synchronized(lock) {
+                pending = Holder(value)
+                if (job?.isActive == true) return
+                job = viewModelScope.launch(Dispatchers.IO) {
+                    while (true) {
+                        val next = synchronized(lock) {
+                            val item = pending
+                            pending = null
+                            if (item == null) job = null
+                            item
+                        } ?: return@launch
+                        runCatching { save(next.value) }
+                    }
+                }
+            }
+        }
+    }
+
+    private class Holder<T>(val value: T)
 
     private fun undoStackFor(docId: String): ArrayDeque<KromaDocument> =
         undoStacks.getOrPut(docId) { ArrayDeque() }
@@ -619,6 +662,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
             val (projects, fonts, savedActions, savedStyles, savedPatterns, savedBrushes) = withContext(Dispatchers.IO) {
+                // Reload embedded ASL pattern textures saved during import so Pattern Overlay stays faithful after restart.
+                LayerStyleRenderer.setPatternCacheDir(java.io.File(ctx.filesDir, "kroma_libraries/asl_patterns"))
+                LayerStyleRenderer.loadPersistedPatterns()
                 Tuple6(
                     ProjectRepository.seedIfNeeded(ctx),
                     FontRepository.loadAndRegister(ctx),
@@ -2034,62 +2080,131 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isActionPlaybackBusy(): Boolean {
+        if (actionRunJob?.isActive == true) {
+            showHud("Action masih berjalan. Tekan Stop untuk menghentikan.")
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Runs action playback off the main thread so heavy steps (Content-Aware Fill, filters, big layers)
+     * never freeze the UI / trigger ANR. Progress and final state are published through StateFlow
+     * (thread-safe CAS updates); document sync and render scheduling happen back on Main after withContext.
+     */
+    private fun <T> launchActionPlayback(
+        initialLabel: String,
+        work: (reportProgress: (Int, Int, String) -> Unit) -> T,
+        applyResult: (T) -> Unit,
+        hudForResult: (T) -> String? = { null },
+        onFailure: (Throwable) -> Unit = { t ->
+            showHud("Action gagal: ${t.message ?: t.javaClass.simpleName}")
+        }
+    ) {
+        ActionRunner.cancelRequested = false
+        _uiState.update { it.copy(activePlaybackStepLabel = initialLabel, actionPlaybackReport = null) }
+        actionRunJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    work { currentIdx, total, stepName ->
+                        val label = if (currentIdx > 0 && total > 0) "$currentIdx/$total · $stepName" else stepName
+                        _uiState.update { s -> s.copy(activePlaybackStepLabel = label) }
+                    }
+                }
+                applyResult(result)
+                hudForResult(result)?.let { showHud(it) }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(activePlaybackStepLabel = null) }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(activePlaybackStepLabel = null) }
+                onFailure(t)
+            }
+        }
+    }
+
     fun runActionSet(setId: String, fromStepId: String? = null) {
+        if (isActionPlaybackBusy()) return
         val state = _uiState.value
         val doc = state.document ?: return
         val set = state.actionSets.firstOrNull { it.id == setId } ?: return
         pushHistory(doc, "Run Action: ${set.name}")
-        val result = ActionRunner.executeSet(
-            doc = doc,
-            set = set,
-            fromStepId = fromStepId,
-            activeLayerId = state.selectedLayerId,
-            initialSelection = state.selectionState
-        )
-        syncDocInState(result.document, markDirty = true) { s ->
-            val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
-            s.copy(
-                actionSets = nextSets,
-                actionPlaybackReport = result.report,
-                activePlaybackStepLabel = null,
-                selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
-            )
-        }
-        scheduleRender(result.document, immediate = true)
-        val rep = result.report
-        showHud(
-            when {
-                rep.hasFailure -> "Error di '${rep.failedStepName}': ${rep.failureReason}"
-                rep.skippedSteps.isNotEmpty() -> "Selesai · ${rep.executedSteps.size} sukses, ${rep.skippedSteps.size} dilewati"
-                else -> "Action selesai (${rep.executedSteps.size} langkah · ${rep.totalDurationMs} ms)"
+        val activeLayerId = state.selectedLayerId
+        val initialSelection = state.selectionState
+        launchActionPlayback(
+            initialLabel = set.name,
+            work = { reportProgress ->
+                ActionRunner.executeSet(
+                    doc = doc,
+                    set = set,
+                    fromStepId = fromStepId,
+                    activeLayerId = activeLayerId,
+                    initialSelection = initialSelection,
+                    onProgress = reportProgress,
+                    resetCancel = false
+                )
+            },
+            applyResult = { result ->
+                syncDocInState(result.document, markDirty = true) { s ->
+                    val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
+                    s.copy(
+                        actionSets = nextSets,
+                        actionPlaybackReport = result.report,
+                        activePlaybackStepLabel = null,
+                        selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
+                    )
+                }
+                scheduleRender(result.document, immediate = true)
+            },
+            hudForResult = { result ->
+                val rep = result.report
+                when {
+                    rep.hasFailure -> "Error di '${rep.failedStepName}': ${rep.failureReason}"
+                    rep.stoppedEarly -> "Action dihentikan · ${rep.executedSteps.size} langkah selesai"
+                    rep.skippedSteps.isNotEmpty() -> "Selesai · ${rep.executedSteps.size} sukses, ${rep.skippedSteps.size} dilewati"
+                    else -> "Action selesai (${rep.executedSteps.size} langkah · ${rep.totalDurationMs} ms)"
+                }
             }
         )
     }
 
     fun runSingleActionStep(setId: String, stepId: String) {
+        if (isActionPlaybackBusy()) return
         val state = _uiState.value
         val doc = state.document ?: return
         val set = state.actionSets.firstOrNull { it.id == setId } ?: return
         pushHistory(doc, "Run Step")
-        val result = ActionRunner.executeSingleStep(
-            doc = doc,
-            set = set,
-            stepId = stepId,
-            activeLayerId = state.selectedLayerId,
-            initialSelection = state.selectionState
+        val activeLayerId = state.selectedLayerId
+        val initialSelection = state.selectionState
+        launchActionPlayback(
+            initialLabel = set.steps.firstOrNull { it.id == stepId }?.name ?: "Langkah",
+            work = { _ ->
+                ActionRunner.executeSingleStep(
+                    doc = doc,
+                    set = set,
+                    stepId = stepId,
+                    activeLayerId = activeLayerId,
+                    initialSelection = initialSelection,
+                    resetCancel = false
+                )
+            },
+            applyResult = { result ->
+                syncDocInState(result.document, markDirty = true) { s ->
+                    val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
+                    s.copy(
+                        actionSets = nextSets,
+                        actionPlaybackReport = result.report,
+                        activePlaybackStepLabel = null,
+                        selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
+                    )
+                }
+                scheduleRender(result.document, immediate = true)
+            },
+            hudForResult = { result ->
+                if (result.report.hasFailure) "Error: ${result.report.failureReason}" else null
+            }
         )
-        syncDocInState(result.document, markDirty = true) { s ->
-            val nextSets = s.actionSets.map { if (it.id == setId) result.updatedSet else it }
-            s.copy(
-                actionSets = nextSets,
-                actionPlaybackReport = result.report,
-                selectionState = if (result.selectionChanged) result.updatedSelection else s.selectionState
-            )
-        }
-        scheduleRender(result.document, immediate = true)
-        if (result.report.hasFailure) {
-            showHud("Error: ${result.report.failureReason}")
-        }
     }
 
     fun selectBrush(id: String) {
@@ -2109,7 +2224,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistBrushesAsync(brushes: List<BrushTipPreset>) {
-        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveBrushes(getApplication(), brushes) }
+        brushesPersister.submit(brushes.toList())
     }
 
     fun updateBrushSearchQuery(q: String) {
@@ -2209,27 +2324,37 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Gagal membaca $name")
                 return@launch
             }
-            val result = if (ext == "json") {
-                ActionStyleLibraryRepository.deserializeBrushesJson(String(bytes, Charsets.UTF_8))
-            } else {
-                AbrParser.parse(name, bytes)
+            val result = withContext(Dispatchers.Default) {
+                if (ext == "json") {
+                    ActionStyleLibraryRepository.deserializeBrushesJson(String(bytes, Charsets.UTF_8))
+                } else {
+                    AbrParser.parse(name, bytes)
+                }
             }
             result.onSuccess { tips ->
-                _uiState.update { s ->
-                    val next = tips + s.brushes
-                    persistBrushesAsync(next)
-                    val first = tips.first()
-                    s.copy(
-                        brushes = next,
-                        activeBrushId = first.id,
-                        activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
-                        activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
-                        brushHardness = first.hardness.coerceIn(0.05f, 1f),
-                        brushSpacing = first.spacing.coerceIn(0.02f, 1f),
-                        brushScatter = first.scatter.coerceIn(0f, 1f)
-                    )
+                if (tips.isEmpty()) {
+                    showHud("Tidak ada kuas ditemukan di $name")
+                } else {
+                    _uiState.update { s ->
+                        val next = tips + s.brushes
+                        persistBrushesAsync(next)
+                        val first = tips.firstOrNull()
+                        if (first == null) {
+                            s.copy(brushes = next)
+                        } else {
+                            s.copy(
+                                brushes = next,
+                                activeBrushId = first.id,
+                                activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
+                                activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
+                                brushHardness = first.hardness.coerceIn(0.05f, 1f),
+                                brushSpacing = first.spacing.coerceIn(0.02f, 1f),
+                                brushScatter = first.scatter.coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    showHud("Impor berhasil · ${tips.size} kuas dari $name")
                 }
-                showHud("Impor berhasil · ${tips.size} kuas dari $name")
             }.onFailure { err ->
                 showHud("Gagal impor kuas: ${err.message}")
             }
@@ -4890,7 +5015,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             when (ext) {
                 "psd", "psb" -> {
-                    PsdParser.parse(name, bytes).onSuccess { parsed ->
+                    val parsedResult = withContext(Dispatchers.Default) { PsdParser.parse(name, bytes) }
+                    parsedResult.onSuccess { parsed ->
                         activateDocument(parsed, markDirty = false, resetHistory = true)
                         showHud("Parsed ${parsed.sourceFormat} · ${parsed.layers.size} layers")
                     }.onFailure { err ->
@@ -4898,159 +5024,199 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 "atn" -> {
-                    AtnParser.parseAll(name, bytes).onSuccess { rawSets ->
-                        val sets = rawSets.map {
-                            it.copy(category = LibrarySourceCategory.IMPORTED, folderName = name.substringBeforeLast('.'))
-                        }
-                        _uiState.update {
-                            val nextSets = sets + it.actionSets
-                            persistActionsAsync(nextSets)
-                            it.copy(
-                                actionSets = nextSets,
-                                activeActionSetId = sets.first().id,
-                                activeTab = DrawerTab.ACTIONS,
-                                activeInspector = ActiveInspector.ACTION,
-                                drawerExpanded = true,
-                                toolPopoverOpen = false
-                            )
-                        }
-                        val totalSteps = sets.sumOf { it.steps.size }
-                        val unsup = sets.sumOf { s -> s.steps.count { st -> st.op is ActionOp.UnsupportedAdobeStep } }
-                        showHud(
-                            if (unsup > 0) "Impor .atn · ${sets.size} action ($totalSteps langkah, $unsup tidak didukung)"
-                            else "Impor .atn · ${sets.size} action ($totalSteps langkah)"
-                        )
-                    }.onFailure { showHud("ATN error: ${it.message}") }
-                }
-                "json" -> {
-                    val raw = String(bytes, Charsets.UTF_8)
-                    if (ActionStyleLibraryRepository.looksLikeBrushJson(raw)) {
-                        ActionStyleLibraryRepository.deserializeBrushesJson(raw).onSuccess { tips ->
-                            _uiState.update { s ->
-                                val next = tips + s.brushes
-                                persistBrushesAsync(next)
-                                val first = tips.first()
-                                s.copy(
-                                    brushes = next,
-                                    activeBrushId = first.id,
-                                    activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
-                                    activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
-                                    brushHardness = first.hardness.coerceIn(0.05f, 1f),
-                                    brushSpacing = first.spacing.coerceIn(0.02f, 1f),
-                                    brushScatter = first.scatter.coerceIn(0f, 1f),
-                                    activeTab = DrawerTab.ASSETS,
-                                    drawerExpanded = true
-                                )
+                    val parsedResult = withContext(Dispatchers.Default) { AtnParser.parseAll(name, bytes) }
+                    parsedResult.onSuccess { rawSets ->
+                        if (rawSets.isEmpty()) {
+                            showHud("ATN kosong: tidak ada action ditemukan")
+                        } else {
+                            val sets = rawSets.map {
+                                it.copy(category = LibrarySourceCategory.IMPORTED, folderName = name.substringBeforeLast('.'))
                             }
-                            showHud("Impor kuas JSON · ${tips.size} kuas")
-                        }.onFailure { showHud("Format JSON kuas tidak valid: ${it.message}") }
-                    } else {
-                        ActionStyleLibraryRepository.deserializeActionsJson(raw).onSuccess { loaded ->
-                            val tagged = loaded.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
                             _uiState.update {
-                                val nextSets = tagged + it.actionSets
+                                val nextSets = sets + it.actionSets
                                 persistActionsAsync(nextSets)
                                 it.copy(
                                     actionSets = nextSets,
-                                    activeActionSetId = tagged.firstOrNull()?.id ?: it.activeActionSetId,
+                                    activeActionSetId = sets.firstOrNull()?.id ?: it.activeActionSetId,
                                     activeTab = DrawerTab.ACTIONS,
                                     activeInspector = ActiveInspector.ACTION,
-                                    drawerExpanded = true
+                                    drawerExpanded = true,
+                                    toolPopoverOpen = false
                                 )
                             }
-                            showHud("Impor native · ${tagged.size} action")
+                            val totalSteps = sets.sumOf { it.steps.size }
+                            val unsup = sets.sumOf { s -> s.steps.count { st -> st.op is ActionOp.UnsupportedAdobeStep } }
+                            showHud(
+                                if (unsup > 0) "Impor .atn · ${sets.size} action ($totalSteps langkah, $unsup tidak didukung)"
+                                else "Impor .atn · ${sets.size} action ($totalSteps langkah)"
+                            )
+                        }
+                    }.onFailure { showHud("ATN error: ${it.message}") }
+                }
+                "json" -> {
+                    val raw = withContext(Dispatchers.IO) { String(bytes, Charsets.UTF_8) }
+                    if (ActionStyleLibraryRepository.looksLikeBrushJson(raw)) {
+                        val parsedResult = withContext(Dispatchers.Default) { ActionStyleLibraryRepository.deserializeBrushesJson(raw) }
+                        parsedResult.onSuccess { tips ->
+                            if (tips.isEmpty()) {
+                                showHud("JSON kuas kosong: tidak ada kuas untuk diimpor")
+                            } else {
+                                _uiState.update { s ->
+                                    val next = tips + s.brushes
+                                    persistBrushesAsync(next)
+                                    val first = tips.firstOrNull() ?: s.brushes.firstOrNull()
+                                    if (first == null) {
+                                        s.copy(brushes = next)
+                                    } else {
+                                        s.copy(
+                                            brushes = next,
+                                            activeBrushId = first.id,
+                                            activeBrushSizePx = first.diameterPx.coerceIn(1f, 80f),
+                                            activeBrushOpacity = first.opacity.coerceIn(0.05f, 1f),
+                                            brushHardness = first.hardness.coerceIn(0.05f, 1f),
+                                            brushSpacing = first.spacing.coerceIn(0.02f, 1f),
+                                            brushScatter = first.scatter.coerceIn(0f, 1f),
+                                            activeTab = DrawerTab.ASSETS,
+                                            drawerExpanded = true
+                                        )
+                                    }
+                                }
+                                showHud("Impor kuas JSON · ${tips.size} kuas")
+                            }
+                        }.onFailure { showHud("Format JSON kuas tidak valid: ${it.message}") }
+                    } else {
+                        val parsedResult = withContext(Dispatchers.Default) { ActionStyleLibraryRepository.deserializeActionsJson(raw) }
+                        parsedResult.onSuccess { loaded ->
+                            if (loaded.isEmpty()) {
+                                showHud("JSON action kosong: tidak ada action untuk diimpor")
+                            } else {
+                                val tagged = loaded.map { it.copy(category = LibrarySourceCategory.IMPORTED) }
+                                _uiState.update {
+                                    val nextSets = tagged + it.actionSets
+                                    persistActionsAsync(nextSets)
+                                    it.copy(
+                                        actionSets = nextSets,
+                                        activeActionSetId = tagged.firstOrNull()?.id ?: it.activeActionSetId,
+                                        activeTab = DrawerTab.ACTIONS,
+                                        activeInspector = ActiveInspector.ACTION,
+                                        drawerExpanded = true
+                                    )
+                                }
+                                showHud("Impor native · ${tagged.size} action")
+                            }
                         }.onFailure { showHud("Format JSON tidak valid: ${it.message}") }
                     }
                 }
                 "asl" -> {
-                    AslParser.parseLibrary(name, bytes).onSuccess { rawStyles ->
-                        val imported = rawStyles.map {
-                            it.copy(
-                                category = LibrarySourceCategory.IMPORTED,
-                                createdAtMs = System.currentTimeMillis()
-                            )
-                        }
-                        var firstApplied: ImportedLayerStyle? = null
-                        var addedCount = 0
-                        _uiState.update { s ->
-                            val existingByKey = s.importedStyles.associateBy {
-                                it.name.trim().lowercase() to it.sourceFile.trim().lowercase()
+                    val parsedResult = withContext(Dispatchers.Default) { AslParser.parseLibrary(name, bytes) }
+                    parsedResult.onSuccess { rawStyles ->
+                        if (rawStyles.isEmpty()) {
+                            showHud("ASL kosong: tidak ada layer style yang bisa diimpor")
+                        } else {
+                            val imported = rawStyles.map {
+                                it.copy(
+                                    category = LibrarySourceCategory.IMPORTED,
+                                    createdAtMs = System.currentTimeMillis()
+                                )
                             }
-                            val mergedNew = mutableListOf<ImportedLayerStyle>()
-                            val replacedKeys = mutableSetOf<Pair<String, String>>()
-                            imported.forEach { st ->
-                                val key = st.name.trim().lowercase() to st.sourceFile.trim().lowercase()
-                                val existing = existingByKey[key]
-                                if (existing != null) {
-                                    replacedKeys.add(key)
-                                    val updated = existing.copy(spec = st.spec, category = LibrarySourceCategory.IMPORTED)
-                                    mergedNew.add(updated)
-                                    if (firstApplied == null) firstApplied = updated
-                                } else {
-                                    mergedNew.add(st)
-                                    addedCount++
-                                    if (firstApplied == null) firstApplied = st
+                            var firstApplied: ImportedLayerStyle? = null
+                            var addedCount = 0
+                            _uiState.update { s ->
+                                val existingByKey = s.importedStyles.associateBy {
+                                    it.name.trim().lowercase() to it.sourceFile.trim().lowercase()
                                 }
+                                val mergedNew = mutableListOf<ImportedLayerStyle>()
+                                val replacedKeys = mutableSetOf<Pair<String, String>>()
+                                imported.forEach { st ->
+                                    val key = st.name.trim().lowercase() to st.sourceFile.trim().lowercase()
+                                    val existing = existingByKey[key]
+                                    if (existing != null) {
+                                        replacedKeys.add(key)
+                                        val updated = existing.copy(spec = st.spec, category = LibrarySourceCategory.IMPORTED)
+                                        mergedNew.add(updated)
+                                        if (firstApplied == null) firstApplied = updated
+                                    } else {
+                                        mergedNew.add(st)
+                                        addedCount++
+                                        if (firstApplied == null) firstApplied = st
+                                    }
+                                }
+                                val remaining = s.importedStyles.filterNot {
+                                    (it.name.trim().lowercase() to it.sourceFile.trim().lowercase()) in replacedKeys
+                                }
+                                val nextStyles = mergedNew + remaining
+                                persistStylesAsync(nextStyles)
+                                s.copy(
+                                    importedStyles = nextStyles,
+                                    activeTab = DrawerTab.STYLES,
+                                    activeInspector = ActiveInspector.STYLE,
+                                    drawerExpanded = true,
+                                    toolPopoverOpen = false
+                                )
                             }
-                            val remaining = s.importedStyles.filterNot {
-                                (it.name.trim().lowercase() to it.sourceFile.trim().lowercase()) in replacedKeys
-                            }
-                            val nextStyles = mergedNew + remaining
-                            persistStylesAsync(nextStyles)
-                            s.copy(
-                                importedStyles = nextStyles,
-                                activeTab = DrawerTab.STYLES,
-                                activeInspector = ActiveInspector.STYLE,
-                                drawerExpanded = true,
-                                toolPopoverOpen = false
+                            firstApplied?.let { applyImportedStyle(it) }
+                            showHud(
+                                if (addedCount > 0) "Impor .asl · $addedCount gaya baru tersimpan permanen"
+                                else "Impor .asl · ${imported.size} gaya diperbarui & tersimpan"
                             )
                         }
-                        firstApplied?.let { applyImportedStyle(it) }
-                        showHud(
-                            if (addedCount > 0) "Impor .asl · $addedCount gaya baru tersimpan permanen"
-                            else "Impor .asl · ${imported.size} gaya diperbarui & tersimpan"
-                        )
                     }.onFailure { showHud("ASL error: ${it.message}") }
                 }
                 "abr" -> {
-                    AbrParser.parse(name, bytes).onSuccess { tips ->
-                        _uiState.update {
-                            val next = tips + it.brushes
-                            persistBrushesAsync(next)
-                            val first = tips.firstOrNull()
-                            it.copy(
-                                brushes = next,
-                                activeBrushId = first?.id ?: it.activeBrushId,
-                                activeBrushSizePx = first?.diameterPx?.coerceIn(1f, 80f) ?: it.activeBrushSizePx,
-                                activeBrushOpacity = first?.opacity?.coerceIn(0.05f, 1f) ?: it.activeBrushOpacity,
-                                brushHardness = first?.hardness?.coerceIn(0.05f, 1f) ?: it.brushHardness,
-                                brushSpacing = first?.spacing?.coerceIn(0.02f, 1f) ?: it.brushSpacing,
-                                brushScatter = first?.scatter?.coerceIn(0f, 1f) ?: it.brushScatter,
-                                activeTab = DrawerTab.ASSETS,
-                                drawerExpanded = true
-                            )
+                    val parsedResult = withContext(Dispatchers.Default) { AbrParser.parse(name, bytes) }
+                    parsedResult.onSuccess { tips ->
+                        if (tips.isEmpty()) {
+                            showHud("ABR kosong: tidak ada kuas ditemukan")
+                        } else {
+                            _uiState.update {
+                                val next = tips + it.brushes
+                                persistBrushesAsync(next)
+                                val first = tips.firstOrNull()
+                                it.copy(
+                                    brushes = next,
+                                    activeBrushId = first?.id ?: it.activeBrushId,
+                                    activeBrushSizePx = first?.diameterPx?.coerceIn(1f, 80f) ?: it.activeBrushSizePx,
+                                    activeBrushOpacity = first?.opacity?.coerceIn(0.05f, 1f) ?: it.activeBrushOpacity,
+                                    brushHardness = first?.hardness?.coerceIn(0.05f, 1f) ?: it.brushHardness,
+                                    brushSpacing = first?.spacing?.coerceIn(0.02f, 1f) ?: it.brushSpacing,
+                                    brushScatter = first?.scatter?.coerceIn(0f, 1f) ?: it.brushScatter,
+                                    activeTab = DrawerTab.ASSETS,
+                                    drawerExpanded = true
+                                )
+                            }
+                            showHud("Impor .abr · ${tips.size} kuas tersimpan")
                         }
-                        showHud("Impor .abr · ${tips.size} kuas tersimpan")
                     }.onFailure { showHud("ABR error: ${it.message}") }
                 }
                 "grd" -> {
-                    GrdParser.parse(name, bytes).onSuccess { grads ->
-                        _uiState.update {
-                            it.copy(gradients = grads + it.gradients, activeTab = DrawerTab.ASSETS, drawerExpanded = true)
+                    val parsedResult = withContext(Dispatchers.Default) { GrdParser.parse(name, bytes) }
+                    parsedResult.onSuccess { grads ->
+                        if (grads.isEmpty()) {
+                            showHud("GRD kosong: tidak ada gradient ditemukan")
+                        } else {
+                            _uiState.update {
+                                it.copy(gradients = grads + it.gradients, activeTab = DrawerTab.ASSETS, drawerExpanded = true)
+                            }
+                            showHud("Imported .grd · ${grads.size} ramps")
                         }
-                        showHud("Imported .grd · ${grads.size} ramps")
                     }.onFailure { showHud("GRD error: ${it.message}") }
                 }
                 "pat" -> {
-                    PatParser.parse(name, bytes).onSuccess { pats ->
-                        _uiState.update {
-                            it.copy(patterns = pats + it.patterns, activeTab = DrawerTab.ASSETS, drawerExpanded = true)
+                    val parsedResult = withContext(Dispatchers.Default) { PatParser.parse(name, bytes) }
+                    parsedResult.onSuccess { pats ->
+                        if (pats.isEmpty()) {
+                            showHud("PAT kosong: tidak ada pattern ditemukan")
+                        } else {
+                            _uiState.update {
+                                it.copy(patterns = pats + it.patterns, activeTab = DrawerTab.ASSETS, drawerExpanded = true)
+                            }
+                            showHud("Imported .pat · ${pats.size} tiles")
                         }
-                        showHud("Imported .pat · ${pats.size} tiles")
                     }.onFailure { showHud("PAT error: ${it.message}") }
                 }
                 "cube" -> {
-                    CubeLutParser.parse(name, bytes).onSuccess { lut ->
+                    val parsedResult = withContext(Dispatchers.Default) { CubeLutParser.parse(name, bytes) }
+                    parsedResult.onSuccess { lut ->
                         _uiState.update { it.copy(luts = listOf(lut) + it.luts) }
                         updateActiveAdjustment(recordUndo = true) { it.copy(lutId = lut.id, lutIntensity = 0.78f) }
                         showHud("Applied 3D LUT · ${lut.size}³")
@@ -6407,15 +6573,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     // ADVANCED ACTIONS STUDIO: RECORDING, EDITING, FOLDERS, PLAYBACK & EXPORT
     // =========================================================================
     private fun persistActionsAsync(sets: List<ActionSet>) {
-        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveActions(getApplication(), sets) }
+        actionsPersister.submit(sets.toList())
     }
 
     private fun persistStylesAsync(styles: List<ImportedLayerStyle>) {
-        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.saveStyles(getApplication(), styles) }
+        stylesPersister.submit(styles.toList())
     }
 
     private fun persistPatternsAsync(patterns: List<StylePatternItem>) {
-        viewModelScope.launch(Dispatchers.IO) { ActionStyleLibraryRepository.savePatterns(getApplication(), patterns) }
+        patternsPersister.submit(patterns.toList())
     }
 
     fun recordActionIfActive(
@@ -6485,62 +6651,114 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Menghentikan playback…")
     }
 
+    private data class FolderPlaybackResult(
+        val document: KromaDocument,
+        val updatedSets: Map<String, ActionSet>,
+        val report: ActionPlaybackReport,
+        val selection: CanvasSelection?,
+        val selectionChanged: Boolean
+    )
+
     fun playEntireFolder(folderName: String) {
+        if (isActionPlaybackBusy()) return
         val state = _uiState.value
         val doc = state.document ?: return
         val actionsInFolder = state.actionSets.filter { it.folderName == folderName }
         if (actionsInFolder.isEmpty()) return
         pushHistory(doc, "Run Set: $folderName")
-        var curDoc = doc
-        var curSelection = state.selectionState
-        var selectionChanged = false
-        val executedAll = mutableListOf<String>()
-        val skippedAll = mutableListOf<String>()
-        val updatedMap = mutableMapOf<String, ActionSet>()
-        var totalMs = 0L
-        var failName: String? = null
-        var failReason: String? = null
-        for (act in actionsInFolder) {
-            val res = ActionRunner.executeSet(
-                doc = curDoc,
-                set = act,
-                activeLayerId = state.selectedLayerId,
-                initialSelection = curSelection
-            )
-            curDoc = res.document
-            if (res.selectionChanged) {
-                curSelection = res.updatedSelection
-                selectionChanged = true
+        val activeLayerId = state.selectedLayerId
+        val initialSelection = state.selectionState
+        launchActionPlayback(
+            initialLabel = "Set: $folderName",
+            work = { reportProgress ->
+                var curDoc = doc
+                var curSelection = initialSelection
+                var selectionChanged = false
+                val executedAll = mutableListOf<String>()
+                val skippedAll = mutableListOf<String>()
+                val pendingAll = mutableListOf<String>()
+                val updatedMap = mutableMapOf<String, ActionSet>()
+                var totalMs = 0L
+                var failName: String? = null
+                var failReason: String? = null
+                var stoppedEarly = false
+                for ((idx, act) in actionsInFolder.withIndex()) {
+                    if (ActionRunner.cancelRequested) {
+                        stoppedEarly = true
+                        for (rest in actionsInFolder.drop(idx)) pendingAll += rest.steps.map { it.name }
+                        break
+                    }
+                    reportProgress(idx + 1, actionsInFolder.size, act.name)
+                    val res = ActionRunner.executeSet(
+                        doc = curDoc,
+                        set = act,
+                        activeLayerId = activeLayerId,
+                        initialSelection = curSelection,
+                        resetCancel = false,
+                        onProgress = { ci, ct, sn ->
+                            reportProgress(idx + 1, actionsInFolder.size, "${act.name} · $ci/$ct $sn")
+                        }
+                    )
+                    curDoc = res.document
+                    if (res.selectionChanged) {
+                        curSelection = res.updatedSelection
+                        selectionChanged = true
+                    }
+                    updatedMap[act.id] = res.updatedSet
+                    executedAll += res.report.executedSteps
+                    skippedAll += res.report.skippedSteps
+                    pendingAll += res.report.pendingSteps
+                    totalMs += res.report.totalDurationMs
+                    if (res.report.hasFailure) {
+                        failName = "${act.name} → ${res.report.failedStepName}"
+                        failReason = res.report.failureReason
+                        break
+                    }
+                    if (res.report.stoppedEarly || ActionRunner.cancelRequested) {
+                        stoppedEarly = true
+                        for (rest in actionsInFolder.drop(idx + 1)) pendingAll += rest.steps.map { it.name }
+                        break
+                    }
+                }
+                FolderPlaybackResult(
+                    document = curDoc,
+                    updatedSets = updatedMap,
+                    report = ActionPlaybackReport(
+                        actionName = "Set: $folderName",
+                        totalSteps = actionsInFolder.sumOf { it.steps.size },
+                        executedSteps = executedAll,
+                        skippedSteps = skippedAll,
+                        pendingSteps = pendingAll,
+                        failedStepName = failName,
+                        failureReason = failReason,
+                        totalDurationMs = totalMs,
+                        stoppedEarly = stoppedEarly
+                    ),
+                    selection = curSelection,
+                    selectionChanged = selectionChanged
+                )
+            },
+            applyResult = { result ->
+                syncDocInState(result.document, markDirty = true) { s ->
+                    s.copy(
+                        actionSets = s.actionSets.map { result.updatedSets[it.id] ?: it },
+                        actionPlaybackReport = result.report,
+                        activePlaybackStepLabel = null,
+                        selectionState = if (result.selectionChanged) result.selection else s.selectionState
+                    )
+                }
+                scheduleRender(result.document, immediate = true)
+            },
+            hudForResult = { result ->
+                val rep = result.report
+                when {
+                    rep.hasFailure -> "Gagal di '${rep.failedStepName}': ${rep.failureReason}"
+                    rep.stoppedEarly -> "Set '$folderName' dihentikan (${rep.executedSteps.size} langkah)"
+                    rep.skippedSteps.isNotEmpty() -> "Set '$folderName' selesai · ${rep.executedSteps.size} sukses, ${rep.skippedSteps.size} dilewati"
+                    else -> "Set '$folderName' selesai (${rep.executedSteps.size} langkah)"
+                }
             }
-            updatedMap[act.id] = res.updatedSet
-            executedAll += res.report.executedSteps
-            skippedAll += res.report.skippedSteps
-            totalMs += res.report.totalDurationMs
-            if (res.report.hasFailure) {
-                failName = "${act.name} → ${res.report.failedStepName}"
-                failReason = res.report.failureReason
-                break
-            }
-        }
-        val report = ActionPlaybackReport(
-            actionName = "Set: $folderName",
-            totalSteps = actionsInFolder.sumOf { it.steps.size },
-            executedSteps = executedAll,
-            skippedSteps = skippedAll,
-            pendingSteps = emptyList(),
-            failedStepName = failName,
-            failureReason = failReason,
-            totalDurationMs = totalMs
         )
-        syncDocInState(curDoc, markDirty = true) { s ->
-            s.copy(
-                actionSets = s.actionSets.map { updatedMap[it.id] ?: it },
-                actionPlaybackReport = report,
-                selectionState = if (selectionChanged) curSelection else s.selectionState
-            )
-        }
-        scheduleRender(curDoc, immediate = true)
-        showHud("Set '$folderName' selesai (${executedAll.size} langkah)")
     }
 
     fun dismissPlaybackReport() {

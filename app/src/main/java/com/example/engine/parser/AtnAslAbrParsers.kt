@@ -10,6 +10,7 @@ import com.example.engine.model.BevelStyle
 import com.example.engine.model.BlendMode
 import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.CompatibilityTier
+import com.example.engine.model.ContourCurve
 import com.example.engine.model.CurvePoint
 import com.example.engine.model.ExtraDropShadow
 import com.example.engine.model.ExtraGradientOverlay
@@ -201,7 +202,7 @@ object AtnParser {
                 val lefx = (entries["Lefx"] as? DescriptorValue.ObjVal)
                     ?: (targetObj?.entries?.get("Lefx") as? DescriptorValue.ObjVal)
                     ?: targetObj
-                val spec = if (lefx != null) AslParser.extractStyleFromDescriptor(lefx)
+                val spec = if (lefx != null) AslParser.extractStyleFromDescriptor(lefx, respectMasterSwitch = true)
                 else LayerStyleSpec(dropShadowEnabled = true)
                 val summary = spec.summaryLabels().joinToString(" · ").ifBlank { "Lefx descriptor" }
                 ActionStep(
@@ -239,7 +240,8 @@ object AtnParser {
             }
 
             // --- 3. Brightness / Contrast ---
-            norm.contains("brgc") || norm.contains("brtc") || norm.contains("cnt") -> {
+            // NOTE: do NOT fuzzy-match "cnt": it swallowed selection "contract"/"cntc" events.
+            norm.contains("brgc") || norm.contains("brtc") || norm.contains("bright") || norm.contains("contrast") -> {
                 val br = (entries.num("Brgh") ?: 0.0).toFloat() / 150f
                 val ct = (entries.num("Cntr") ?: 24.0).toFloat() / 100f
                 val exp = (br * 1.1f).coerceIn(-1.5f, 1.5f)
@@ -280,7 +282,10 @@ object AtnParser {
             }
 
             // --- 5. Exposure ---
-            norm.contains("exp") -> {
+            // NOTE: do NOT fuzzy-match bare "exp": it swallowed "expand"/"export" events.
+            // "expand" (selection enlarge) also contains "expa" and MUST reach the selection branch below.
+            (norm.contains("expa") && !norm.contains("expand") && !norm.contains("expn")) ||
+                norm.contains("exps") || norm.contains("exposure") || norm == "exp" -> {
                 val ev = (entries.num("Exps") ?: entries.num("exps") ?: 0.25).toFloat().coerceIn(-2f, 2f)
                 ActionStep(
                     name = name,
@@ -592,7 +597,7 @@ object AtnParser {
             }
 
             // --- 19. Selection Expand / Contract / Inverse / Delete ---
-            norm == "expand" || norm == "expn" -> {
+            norm == "expand" || norm == "expn" || norm.startsWith("expand") -> {
                 val px = (entries.num("By  ") ?: 2.0).toFloat().coerceIn(0.5f, 128f)
                 ActionStep(
                     name = "Expand ${px.roundToInt()}px",
@@ -772,7 +777,7 @@ object AtnParser {
                     paramsSummary = "Export manual ($fmtLabel)"
                 )
             }
-            norm == "export" || norm == "expr" -> {
+            norm == "export" || norm == "expr" || norm.startsWith("export") -> {
                 val usng = entries["Usng"] as? DescriptorValue.ObjVal
                 val fmt = (usng?.entries?.get("Fmt ") as? DescriptorValue.EnumVal)?.valueId?.trim().orEmpty().ifBlank { "JPG" }
                 val qlty = usng?.entries?.num("Qlty")?.toInt()
@@ -917,7 +922,7 @@ object AslParser {
                     ImportedLayerStyle(
                         name = nestedName,
                         sourceFile = fileName,
-                        spec = extractStyleFromDescriptor(lefx)
+                        spec = extractStyleFromDescriptor(lefx, respectMasterSwitch = true)
                     )
                 )
             }
@@ -932,7 +937,7 @@ object AslParser {
                             ImportedLayerStyle(
                                 name = extractStyleName(second) ?: nestedName,
                                 sourceFile = fileName,
-                                spec = extractStyleFromDescriptor(lefx2)
+                                spec = extractStyleFromDescriptor(lefx2, respectMasterSwitch = true)
                             )
                         )
                     }
@@ -998,8 +1003,9 @@ object AslParser {
                                 val cl = pr.readInt()
                                 val cb = pr.readInt()
                                 val cr = pr.readInt()
-                                val chW = (cr - cl).coerceAtLeast(1)
-                                val chH = (cb - ct).coerceAtLeast(1)
+                                // Clamp channel dimensions: malformed descriptors must never trigger a huge allocation.
+                                val chW = (cr - cl).coerceIn(1, 1024)
+                                val chH = (cb - ct).coerceIn(1, 1024)
                                 pr.skip(2) // depth2
                                 val comp = pr.readUByte()
                                 val planeSize = chW * chH
@@ -1054,8 +1060,9 @@ object AslParser {
 
     /** Backward-compatible single-style parser returning the first parsed style. */
     fun parse(fileName: String, bytes: ByteArray): Result<Pair<String, LayerStyleSpec>> =
-        parseLibrary(fileName, bytes).map { list ->
-            val first = list.first()
+        parseLibrary(fileName, bytes).mapCatching { list ->
+            val first = list.firstOrNull()
+                ?: throw IllegalArgumentException("Tidak ada layer style yang ditemukan di '$fileName'.")
             first.name to first.spec
         }
 
@@ -1093,7 +1100,7 @@ object AslParser {
             r.position = (idx + 8).coerceAtMost(bytes.size)
             val desc = AdobeDescriptorParser.readDescriptor(r)
             if (desc != null) {
-                val spec = extractStyleFromDescriptor(desc)
+                val spec = extractStyleFromDescriptor(desc, respectMasterSwitch = true)
                 if (spec.hasAnyActive()) {
                     idxCount++
                     results.add(
@@ -1126,7 +1133,7 @@ object AslParser {
             val obj = item as? DescriptorValue.ObjVal ?: return@mapIndexedNotNull null
             val c = parseColor(obj.entries["Clr "] as? DescriptorValue.ObjVal, -1)
             if (c == -1) return@mapIndexedNotNull null
-            val lctn = obj.entries.num("Lctn")
+            val lctn = obj.entries.num("Lctn")?.takeIf { it.isFinite() }
             val pos = if (lctn != null) (lctn / 4096.0).toFloat().coerceIn(0f, 1f)
             else if (clrList.size <= 1) 0f else idx.toFloat() / (clrList.size - 1).toFloat()
             GradientColorStop(pos, c)
@@ -1135,8 +1142,10 @@ object AslParser {
         val trnList = (gradObj?.entries?.get("Trns") as? DescriptorValue.ListVal)?.items.orEmpty()
         val opStops = trnList.mapNotNull { item ->
             val obj = item as? DescriptorValue.ObjVal ?: return@mapNotNull null
-            val op = ((obj.entries.num("Opct") ?: 100.0) / 100.0).toFloat().coerceIn(0f, 1f)
-            val lctn = ((obj.entries.num("Lctn") ?: 0.0) / 4096.0).toFloat().coerceIn(0f, 1f)
+            val rawOp = obj.entries.num("Opct")?.takeIf { it.isFinite() } ?: 100.0
+            val op = (rawOp / 100.0).toFloat().coerceIn(0f, 1f)
+            val rawLctn = obj.entries.num("Lctn")?.takeIf { it.isFinite() } ?: 0.0
+            val lctn = (rawLctn / 4096.0).toFloat().coerceIn(0f, 1f)
             GradientOpacityStop(lctn, op)
         }.sortedBy { it.position }
 
@@ -1154,9 +1163,33 @@ object AslParser {
     private fun cleanPresetName(raw: String): String =
         raw.substringAfterLast('=').trim()
 
-    fun extractStyleFromDescriptor(desc: DescriptorValue.ObjVal): LayerStyleSpec {
+    /** Finite Float coercion: descriptor NaN/Infinity values fall back safely instead of poisoning Canvas math. */
+    private fun finiteFloat(value: Double?, fallback: Float): Float =
+        value?.takeIf { it.isFinite() }?.toFloat() ?: fallback
+
+    /** Maps an Adobe Photoshop contour ("TrnS" shape curve descriptor) to a KromaReverse ContourCurve. */
+    private fun parseContour(obj: DescriptorValue.ObjVal?): ContourCurve {
+        val nm = ((obj?.entries?.get("Nm  ") as? DescriptorValue.TextVal)?.value ?: "").trim().lowercase()
+        return when {
+            nm.startsWith("gauss") -> ContourCurve.GAUSSIAN
+            nm.startsWith("cone") -> ContourCurve.CONE
+            nm.contains("ring") -> ContourCurve.RING
+            nm.startsWith("saw") -> ContourCurve.SAW_TOOTH
+            nm.startsWith("step") || nm.startsWith("rounded") -> ContourCurve.ROUNDED_STEPS
+            else -> ContourCurve.LINEAR
+        }
+    }
+
+    /**
+     * Extracts a full LayerStyleSpec from a Photoshop Lefx descriptor.
+     * [respectMasterSwitch] hides all effects when the style's master "Fx" switch is off (ASL presets / ATN setd).
+     * PSD layers keep the parsed effects and store visibility separately in LayerNode.effectsVisible.
+     */
+    fun extractStyleFromDescriptor(desc: DescriptorValue.ObjVal, respectMasterSwitch: Boolean = false): LayerStyleSpec {
         val entries = desc.entries
-        val globalLight = (entries["gagl"] as? DescriptorValue.DoubleVal)?.value?.toFloat() ?: 120f
+        val globalLight = finiteFloat((entries["gagl"] as? DescriptorValue.DoubleVal)?.value, 120f)
+        val masterFxOn = (entries["masterFXSwitch"] as? DescriptorValue.BoolVal)?.value ?: true
+        if (respectMasterSwitch && !masterFxOn) return LayerStyleSpec(globalLightAngleDeg = globalLight)
 
         // Drop Shadow (single + dropShadowMulti)
         val dsList = buildList {
@@ -1174,9 +1207,11 @@ object AslParser {
         val dropDist = firstDs?.let { (it.entries.num("Dstn") ?: 12.0).toFloat().coerceIn(0f, 160f) } ?: 12f
         val dropSpread = firstDs?.let { ((it.entries.num("Ckmt") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f) } ?: 0f
         val dropBlur = firstDs?.let { (it.entries.num("blur") ?: 18.0).toFloat().coerceIn(0f, 120f) } ?: 18f
-        val dropAngle = firstDs?.let { (it.entries.num("lagl") ?: globalLight.toDouble()).toFloat() } ?: 135f
+        val dropAngle = firstDs?.let { finiteFloat(it.entries.num("lagl"), globalLight) } ?: 135f
         val dropUseGlobal = firstDs?.let { (it.entries["uglg"] as? DescriptorValue.BoolVal)?.value ?: false } ?: true
         val dropColor = firstDs?.let { parseColor(it.entries["Clr "] as? DescriptorValue.ObjVal, Color.BLACK) } ?: Color.BLACK
+        val dropNoise = firstDs?.let { ((it.entries.num("Nose") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f) } ?: 0f
+        val dropContour = parseContour(firstDs?.entries?.get("TrnS") as? DescriptorValue.ObjVal)
         val extraDropShadows = if (dsList.size > 1) {
             dsList.drop(1).map { ds ->
                 val useGl = (ds.entries["uglg"] as? DescriptorValue.BoolVal)?.value ?: false
@@ -1184,7 +1219,7 @@ object AslParser {
                     color = parseColor(ds.entries["Clr "] as? DescriptorValue.ObjVal, Color.BLACK),
                     opacity = ((ds.entries.num("Opct") ?: 50.0) / 100.0).toFloat().coerceIn(0f, 1f),
                     blend = adobeBlendModeFromEnum((ds.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Mltp"),
-                    angleDeg = if (useGl) globalLight else (ds.entries.num("lagl") ?: globalLight.toDouble()).toFloat(),
+                    angleDeg = if (useGl) globalLight else finiteFloat(ds.entries.num("lagl"), globalLight),
                     distancePx = (ds.entries.num("Dstn") ?: 8.0).toFloat().coerceIn(0f, 160f),
                     spread = ((ds.entries.num("Ckmt") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f),
                     blurPx = (ds.entries.num("blur") ?: 12.0).toFloat().coerceIn(0f, 120f)
@@ -1201,15 +1236,21 @@ object AslParser {
         var innerShadowUseGlobal = true
         var innerShadowDist = 6f
         var innerShadowBlur = 10f
+        var innerShadowChoke = 0f
+        var innerShadowNoise = 0f
+        var innerShadowContour = ContourCurve.LINEAR
         (entries["IrSh"] as? DescriptorValue.ObjVal)?.let { ir ->
             innerShadowEnabled = ((ir.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true)
             innerShadowColor = parseColor(ir.entries["Clr "] as? DescriptorValue.ObjVal, Color.BLACK)
             innerShadowOpacity = ((ir.entries.num("Opct") ?: 35.0) / 100.0).toFloat().coerceIn(0f, 1f)
             innerShadowBlend = adobeBlendModeFromEnum((ir.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Mltp")
             innerShadowUseGlobal = (ir.entries["uglg"] as? DescriptorValue.BoolVal)?.value ?: false
-            innerShadowAngle = (ir.entries.num("lagl") ?: globalLight.toDouble()).toFloat()
+            innerShadowAngle = finiteFloat(ir.entries.num("lagl"), globalLight)
             innerShadowDist = (ir.entries.num("Dstn") ?: 6.0).toFloat().coerceIn(0f, 100f)
+            innerShadowChoke = ((ir.entries.num("Ckmt") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
             innerShadowBlur = (ir.entries.num("blur") ?: 10.0).toFloat().coerceIn(1f, 100f)
+            innerShadowNoise = ((ir.entries.num("Nose") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+            innerShadowContour = parseContour(ir.entries["TrnS"] as? DescriptorValue.ObjVal)
         }
 
         // Outer Glow (supports solid color + gradient glow!)
@@ -1222,6 +1263,9 @@ object AslParser {
         var outerGlowTech = GlowTechnique.SOFTER
         var outerGlowSpread = 0f
         var outerGlowBlur = 20f
+        var outerGlowNoise = 0f
+        var outerGlowContour = ContourCurve.LINEAR
+        var outerGlowRange = 0.5f
         (entries["OrGl"] as? DescriptorValue.ObjVal)?.let { og ->
             outerGlowEnabled = ((og.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true)
             outerGlowColor = parseColor(og.entries["Clr "] as? DescriptorValue.ObjVal, outerGlowColor)
@@ -1235,6 +1279,9 @@ object AslParser {
             outerGlowTech = if ((og.entries["GlwT"] as? DescriptorValue.EnumVal)?.valueId?.trim() == "PrBL") GlowTechnique.PRECISE else GlowTechnique.SOFTER
             outerGlowSpread = ((og.entries.num("Ckmt") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
             outerGlowBlur = (og.entries.num("blur") ?: 20.0).toFloat().coerceIn(1f, 120f)
+            outerGlowNoise = ((og.entries.num("Nose") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+            outerGlowContour = parseContour(og.entries["TrnS"] as? DescriptorValue.ObjVal)
+            outerGlowRange = ((og.entries.num("Inpr") ?: 50.0) / 100.0).toFloat().coerceIn(0f, 1f)
         }
 
         // Inner Glow (supports solid color + gradient + source!)
@@ -1247,6 +1294,10 @@ object AslParser {
         var innerGlowTech = GlowTechnique.SOFTER
         var innerGlowSource = InnerGlowSource.EDGE
         var innerGlowBlur = 12f
+        var innerGlowChoke = 0f
+        var innerGlowNoise = 0f
+        var innerGlowContour = ContourCurve.LINEAR
+        var innerGlowRange = 0.5f
         (entries["IrGl"] as? DescriptorValue.ObjVal)?.let { ig ->
             innerGlowEnabled = ((ig.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true)
             innerGlowColor = parseColor(ig.entries["Clr "] as? DescriptorValue.ObjVal, Color.WHITE)
@@ -1259,7 +1310,11 @@ object AslParser {
             innerGlowBlend = adobeBlendModeFromEnum((ig.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Scrn")
             innerGlowTech = if ((ig.entries["GlwT"] as? DescriptorValue.EnumVal)?.valueId?.trim() == "PrBL") GlowTechnique.PRECISE else GlowTechnique.SOFTER
             innerGlowSource = if ((ig.entries["glwS"] as? DescriptorValue.EnumVal)?.valueId?.trim() == "SrcC") InnerGlowSource.CENTER else InnerGlowSource.EDGE
+            innerGlowChoke = ((ig.entries.num("Ckmt") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
             innerGlowBlur = (ig.entries.num("blur") ?: 12.0).toFloat().coerceIn(1f, 100f)
+            innerGlowNoise = ((ig.entries.num("Nose") ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+            innerGlowContour = parseContour(ig.entries["TrnS"] as? DescriptorValue.ObjVal)
+            innerGlowRange = ((ig.entries.num("Inpr") ?: 50.0) / 100.0).toFloat().coerceIn(0f, 1f)
         }
 
         // Color Overlay
@@ -1294,10 +1349,11 @@ object AslParser {
             GradientOpacityStop(0f, 1f), GradientOpacityStop(1f, 1f)
         )
         val gradOpacity = firstGr?.let { ((it.entries.num("Opct") ?: 45.0) / 100.0).toFloat().coerceIn(0f, 1f) } ?: 0.45f
-        val gradAngle = firstGr?.let { (it.entries.num("Angl") ?: 90.0).toFloat() } ?: 90f
+        val gradAngle = firstGr?.let { finiteFloat(it.entries.num("Angl"), 90f) } ?: 90f
         val gradScale = firstGr?.let { ((it.entries.num("Scl ") ?: 100.0) / 100.0).toFloat().coerceIn(0.1f, 3f) } ?: 1f
         val gradReverse = firstGr?.let { (it.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false } ?: false
         val gradStyle = parseGradientStyle((firstGr?.entries?.get("Type") as? DescriptorValue.EnumVal)?.valueId)
+        val gradAlign = (firstGr?.entries?.get("Algn") as? DescriptorValue.BoolVal)?.value ?: true
         val gradBlend = firstGr?.let { adobeBlendModeFromEnum((it.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Ovrl") } ?: BlendMode.OVERLAY
         val extraGradients = if (grList.size > 1) {
             grList.drop(1).map { gr ->
@@ -1308,7 +1364,7 @@ object AslParser {
                     colorStops = safeStops,
                     style = parseGradientStyle((gr.entries["Type"] as? DescriptorValue.EnumVal)?.valueId),
                     opacity = ((gr.entries.num("Opct") ?: 100.0) / 100.0).toFloat().coerceIn(0f, 1f),
-                    angleDeg = (gr.entries.num("Angl") ?: 90.0).toFloat(),
+                    angleDeg = finiteFloat(gr.entries.num("Angl"), 90f),
                     scale = ((gr.entries.num("Scl ") ?: 100.0) / 100.0).toFloat().coerceIn(0.1f, 3f),
                     reverse = (gr.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false,
                     blend = adobeBlendModeFromEnum((gr.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Nrml")
@@ -1344,15 +1400,17 @@ object AslParser {
         var satinDist = 11f
         var satinBlur = 14f
         var satinInvert = true
+        var satinContour = ContourCurve.LINEAR
         (entries["ChFX"] as? DescriptorValue.ObjVal)?.let { sf ->
             satinEnabled = ((sf.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true)
             satinColor = parseColor(sf.entries["Clr "] as? DescriptorValue.ObjVal, Color.BLACK)
             satinBlend = adobeBlendModeFromEnum((sf.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Mltp")
             satinOpacity = ((sf.entries.num("Opct") ?: 35.0) / 100.0).toFloat().coerceIn(0f, 1f)
-            satinAngle = (sf.entries.num("lagl") ?: 19.0).toFloat()
+            satinAngle = finiteFloat(sf.entries.num("lagl"), 19f)
             satinDist = (sf.entries.num("Dstn") ?: 11.0).toFloat().coerceIn(0f, 100f)
             satinBlur = (sf.entries.num("blur") ?: 14.0).toFloat().coerceIn(1f, 100f)
             satinInvert = (sf.entries["Invr"] as? DescriptorValue.BoolVal)?.value ?: true
+            satinContour = parseContour(sf.entries["TrnS"] as? DescriptorValue.ObjVal)
         }
 
         // Stroke (single + frameFXMulti + Gradient strokes!)
@@ -1376,13 +1434,13 @@ object AslParser {
             "Ptrn" -> StrokeFillType.PATTERN
             else -> StrokeFillType.COLOR
         }
-        val (stGStops, _) = parseGradientStops(firstSt?.entries?.get("Grad") as? DescriptorValue.ObjVal)
+        val (stGStops, stGOStops) = parseGradientStops(firstSt?.entries?.get("Grad") as? DescriptorValue.ObjVal)
         val strokeGradCols = if (stGStops.size >= 2) stGStops.map { it.color }.toIntArray() else intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())
-        val strokeGradAngle = firstSt?.let { (it.entries.num("Angl") ?: 90.0).toFloat() } ?: 90f
+        val strokeGradAngle = firstSt?.let { finiteFloat(it.entries.num("Angl"), 90f) } ?: 90f
         val strokeGradRev = firstSt?.let { (it.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false } ?: false
         val extraStrokes = if (stList.size > 1) {
             stList.drop(1).map { st ->
-                val (scs, _) = parseGradientStops(st.entries["Grad"] as? DescriptorValue.ObjVal)
+                val (scs, scOps) = parseGradientStops(st.entries["Grad"] as? DescriptorValue.ObjVal)
                 val fType = when ((st.entries["PntT"] as? DescriptorValue.EnumVal)?.valueId?.trim()) {
                     "GrFl" -> StrokeFillType.GRADIENT
                     "Ptrn" -> StrokeFillType.PATTERN
@@ -1397,7 +1455,8 @@ object AslParser {
                     fillType = fType,
                     gradientColors = if (scs.size >= 2) scs.map { it.color }.toIntArray() else intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt()),
                     gradientStops = scs,
-                    gradientAngleDeg = (st.entries.num("Angl") ?: 90.0).toFloat(),
+                    gradientOpacityStops = scOps,
+                    gradientAngleDeg = finiteFloat(st.entries.num("Angl"), 90f),
                     gradientReverse = (st.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false
                 )
             }
@@ -1423,6 +1482,7 @@ object AslParser {
         var bevelTexEnabled = false
         var bevelTexDepth = 0.35f
         var bevelTexPatId = ""
+        var bevelGlossContour = ContourCurve.LINEAR
         (entries["ebbl"] as? DescriptorValue.ObjVal)?.let { bv ->
             bevelEnabled = ((bv.entries["enab"] as? DescriptorValue.BoolVal)?.value ?: true)
             bevelStyle = when ((bv.entries["bvlS"] as? DescriptorValue.EnumVal)?.valueId?.trim()) {
@@ -1437,8 +1497,8 @@ object AslParser {
             bevelSize = (bv.entries.num("blur") ?: 6.0).toFloat().coerceIn(1f, 60f)
             bevelSoften = (bv.entries.num("Sftn") ?: 0.0).toFloat().coerceIn(0f, 16f)
             bevelUseGlobal = (bv.entries["uglg"] as? DescriptorValue.BoolVal)?.value ?: false
-            bevelAngle = (bv.entries.num("lagl") ?: globalLight.toDouble()).toFloat()
-            bevelAlt = (bv.entries.num("Lald") ?: 30.0).toFloat()
+            bevelAngle = finiteFloat(bv.entries.num("lagl"), globalLight)
+            bevelAlt = finiteFloat(bv.entries.num("Lald"), 30f)
             bevelHiMode = adobeBlendModeFromEnum((bv.entries["hglM"] as? DescriptorValue.EnumVal)?.valueId ?: "Scrn")
             bevelHiColor = parseColor(bv.entries["hglC"] as? DescriptorValue.ObjVal, Color.WHITE)
             bevelHi = ((bv.entries.num("hglO") ?: 65.0) / 100.0).toFloat().coerceIn(0f, 1f)
@@ -1449,6 +1509,7 @@ object AslParser {
             bevelTexDepth = ((bv.entries.num("textureDepth") ?: 100.0) / 100.0).toFloat().coerceIn(0f, 1f)
             val ptrn = bv.entries["Ptrn"] as? DescriptorValue.ObjVal
             bevelTexPatId = (ptrn?.entries?.get("Idnt") as? DescriptorValue.TextVal)?.value?.trim().orEmpty()
+            bevelGlossContour = parseContour(bv.entries["TrnS"] as? DescriptorValue.ObjVal)
         }
 
         return LayerStyleSpec(
@@ -1461,6 +1522,8 @@ object AslParser {
             dropShadowDistancePx = dropDist,
             dropShadowSpread = dropSpread,
             dropShadowBlurPx = dropBlur,
+            dropShadowContour = dropContour,
+            dropShadowNoise = dropNoise,
             innerShadowEnabled = innerShadowEnabled,
             innerShadowColor = innerShadowColor,
             innerShadowOpacity = innerShadowOpacity,
@@ -1468,7 +1531,10 @@ object AslParser {
             innerShadowAngleDeg = innerShadowAngle,
             innerShadowUseGlobalLight = innerShadowUseGlobal,
             innerShadowDistancePx = innerShadowDist,
+            innerShadowChoke = innerShadowChoke,
             innerShadowBlurPx = innerShadowBlur,
+            innerShadowContour = innerShadowContour,
+            innerShadowNoise = innerShadowNoise,
             outerGlowEnabled = outerGlowEnabled,
             outerGlowColor = outerGlowColor,
             outerGlowUseGradient = outerGlowUseGrad,
@@ -1478,6 +1544,9 @@ object AslParser {
             outerGlowTechnique = outerGlowTech,
             outerGlowSpread = outerGlowSpread,
             outerGlowBlurPx = outerGlowBlur,
+            outerGlowContour = outerGlowContour,
+            outerGlowRange = outerGlowRange,
+            outerGlowNoise = outerGlowNoise,
             innerGlowEnabled = innerGlowEnabled,
             innerGlowColor = innerGlowColor,
             innerGlowUseGradient = innerGlowUseGrad,
@@ -1486,7 +1555,11 @@ object AslParser {
             innerGlowBlend = innerGlowBlend,
             innerGlowTechnique = innerGlowTech,
             innerGlowSource = innerGlowSource,
+            innerGlowChoke = innerGlowChoke,
             innerGlowBlurPx = innerGlowBlur,
+            innerGlowContour = innerGlowContour,
+            innerGlowRange = innerGlowRange,
+            innerGlowNoise = innerGlowNoise,
             colorOverlayEnabled = colorOverlayEnabled,
             colorOverlayColor = colorOverlayColor,
             colorOverlayOpacity = colorOverlayOpacity,
@@ -1499,6 +1572,7 @@ object AslParser {
             gradientOverlayOpacity = gradOpacity,
             gradientOverlayAngleDeg = gradAngle,
             gradientOverlayScale = gradScale,
+            gradientOverlayAlignWithLayer = gradAlign,
             gradientOverlayReverse = gradReverse,
             gradientOverlayBlend = gradBlend,
             patternOverlayEnabled = patEnabled,
@@ -1514,6 +1588,7 @@ object AslParser {
             satinAngleDeg = satinAngle,
             satinDistancePx = satinDist,
             satinBlurPx = satinBlur,
+            satinContour = satinContour,
             satinInvert = satinInvert,
             strokeEnabled = strokeEnabled,
             strokeColor = strokeColor,
@@ -1524,6 +1599,7 @@ object AslParser {
             strokeFillType = strokeFillType,
             strokeGradientColors = strokeGradCols,
             strokeGradientStops = stGStops,
+            strokeGradientOpacityStops = stGOStops,
             strokeGradientAngleDeg = strokeGradAngle,
             strokeGradientReverse = strokeGradRev,
             bevelEmbossDeclared = bevelEnabled,
@@ -1536,6 +1612,7 @@ object AslParser {
             bevelAngleDeg = bevelAngle,
             bevelAltitudeDeg = bevelAlt,
             bevelUseGlobalLight = bevelUseGlobal,
+            bevelGlossContour = bevelGlossContour,
             bevelHighlightMode = bevelHiMode,
             bevelHighlightColor = bevelHiColor,
             bevelHighlightOpacity = bevelHi,

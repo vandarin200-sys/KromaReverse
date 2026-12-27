@@ -342,6 +342,12 @@ object ActionStyleLibraryRepository {
         put("stOn", s.strokeEnabled); put("stClr", s.strokeColor); put("stW", s.strokeWidthPx)
         put("stOp", s.strokeOpacity); put("stPos", s.strokePosition.name); put("stBm", s.strokeBlend.name)
         put("stFill", s.strokeFillType.name); put("stGC", JSONArray(s.strokeGradientColors.toList()))
+        put("stGStops", JSONArray().apply {
+            s.strokeGradientStops.forEach { put(JSONObject().apply { put("p", it.position); put("c", it.color) }) }
+        })
+        put("stGOStops", JSONArray().apply {
+            s.strokeGradientOpacityStops.forEach { put(JSONObject().apply { put("p", it.position); put("o", it.opacity) }) }
+        })
         put("stGAng", s.strokeGradientAngleDeg); put("stGRev", s.strokeGradientReverse)
         put("stPat", s.strokePatternKind.name)
         put("poName", s.patternOverlayName)
@@ -372,6 +378,12 @@ object ActionStyleLibraryRepository {
                         put("c", st.color); put("w", st.widthPx); put("op", st.opacity)
                         put("pos", st.position.name); put("bm", st.blend.name); put("fill", st.fillType.name)
                         put("gc", JSONArray(st.gradientColors.toList())); put("ang", st.gradientAngleDeg); put("rev", st.gradientReverse)
+                        put("gso", JSONArray().apply {
+                            st.gradientStops.forEach { so -> put(JSONObject().apply { put("p", so.position); put("c", so.color) }) }
+                        })
+                        put("goo", JSONArray().apply {
+                            st.gradientOpacityStops.forEach { so -> put(JSONObject().apply { put("p", so.position); put("o", so.opacity) }) }
+                        })
                     })
                 }
             })
@@ -409,6 +421,20 @@ object ActionStyleLibraryRepository {
                 GradientOpacityStop(so.optDouble("p", 0.0).toFloat(), so.optDouble("o", 1.0).toFloat())
             }
         }?.takeIf { it.size >= 2 } ?: listOf(GradientOpacityStop(0f, 1f), GradientOpacityStop(1f, 1f))
+
+        val stStops = o.optJSONArray("stGStops")?.let { a ->
+            List(a.length()) { idx ->
+                val so = a.optJSONObject(idx) ?: JSONObject()
+                GradientColorStop(so.optDouble("p", 0.0).toFloat(), so.optInt("c", 0xFFFFFFFF.toInt()))
+            }
+        }?.takeIf { it.size >= 2 }.orEmpty()
+
+        val stOStops = o.optJSONArray("stGOStops")?.let { a ->
+            List(a.length()) { idx ->
+                val so = a.optJSONObject(idx) ?: JSONObject()
+                GradientOpacityStop(so.optDouble("p", 0.0).toFloat(), so.optDouble("o", 1.0).toFloat())
+            }
+        }?.takeIf { it.size >= 2 }.orEmpty()
 
         return LayerStyleSpec(
             generalBlendMode = bm("generalBlendMode", BlendMode.NORMAL),
@@ -519,6 +545,8 @@ object ActionStyleLibraryRepository {
             strokeBlend = bm("stBm", BlendMode.NORMAL),
             strokeFillType = runCatching { StrokeFillType.valueOf(o.optString("stFill")) }.getOrDefault(StrokeFillType.COLOR),
             strokeGradientColors = intArr("stGC", intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())),
+            strokeGradientStops = stStops,
+            strokeGradientOpacityStops = stOStops,
             strokeGradientAngleDeg = o.optDouble("stGAng", 90.0).toFloat(),
             strokeGradientReverse = o.optBoolean("stGRev", false),
             strokePatternKind = pat("stPat", PatternStyleKind.HALFTONE),
@@ -566,6 +594,18 @@ object ActionStyleLibraryRepository {
                     val st = a.optJSONObject(i) ?: JSONObject()
                     val gc = st.optJSONArray("gc")?.let { ga -> IntArray(ga.length()) { ga.optInt(it) } }?.takeIf { it.size >= 2 }
                         ?: intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())
+                    val gStops = st.optJSONArray("gso")?.let { ga ->
+                        List(ga.length()) { idx ->
+                            val so = ga.optJSONObject(idx) ?: JSONObject()
+                            GradientColorStop(so.optDouble("p", 0.0).toFloat(), so.optInt("c", 0xFFFFFFFF.toInt()))
+                        }
+                    }?.takeIf { it.size >= 2 }.orEmpty()
+                    val gOStops = st.optJSONArray("goo")?.let { ga ->
+                        List(ga.length()) { idx ->
+                            val so = ga.optJSONObject(idx) ?: JSONObject()
+                            GradientOpacityStop(so.optDouble("p", 0.0).toFloat(), so.optDouble("o", 1.0).toFloat())
+                        }
+                    }?.takeIf { it.size >= 2 }.orEmpty()
                     com.example.engine.model.ExtraStroke(
                         color = st.optInt("c", 0xFFFFFFFF.toInt()),
                         widthPx = st.optDouble("w", 2.0).toFloat(),
@@ -574,6 +614,8 @@ object ActionStyleLibraryRepository {
                         blend = runCatching { BlendMode.valueOf(st.optString("bm")) }.getOrDefault(BlendMode.NORMAL),
                         fillType = runCatching { StrokeFillType.valueOf(st.optString("fill")) }.getOrDefault(StrokeFillType.COLOR),
                         gradientColors = gc,
+                        gradientStops = gStops,
+                        gradientOpacityStops = gOStops,
                         gradientAngleDeg = st.optDouble("ang", 90.0).toFloat(),
                         gradientReverse = st.optBoolean("rev", false)
                     )
