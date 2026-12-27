@@ -355,6 +355,8 @@ data class ToolVisibilityConfig(
             CanvasTool.LOUPE -> ToolVisibilityGroup.PAINT
 
             CanvasTool.REMOVE,
+            CanvasTool.SPOT_HEAL,
+            CanvasTool.HEALING_BRUSH,
             CanvasTool.CLONE,
             CanvasTool.DODGE,
             CanvasTool.BURN,

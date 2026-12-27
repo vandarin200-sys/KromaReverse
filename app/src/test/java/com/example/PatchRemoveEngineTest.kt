@@ -620,4 +620,177 @@ class PatchRemoveEngineTest {
 
         bmp.recycle()
     }
+
+    @Test
+    fun analyzeRegion_routesSpotMangaHalftoneAndComplexAccurately() {
+        val rw = 64
+        val rh = 64
+        val n = rw * rh
+        val hole = BooleanArray(n)
+        val excl = BooleanArray(n)
+        val r = IntArray(n)
+        val g = IntArray(n)
+        val b = IntArray(n)
+        val a = IntArray(n) { 255 }
+
+        // 1. Small colorful spot -> SPOT_FAST
+        for (y in 0 until rh) {
+            for (x in 0 until rw) {
+                val i = y * rw + x
+                r[i] = 180; g[i] = 110; b[i] = 75
+                if (x in 28..35 && y in 28..35) hole[i] = true
+            }
+        }
+        val spot = com.example.engine.retouch.OnnxLamaEngine.analyzeRegion(rw, rh, hole, excl, r, g, b, a, lamaAvailable = false)
+        assertTrue("Expected small spot detection", spot.isSmallSpot)
+        assertEquals(com.example.engine.retouch.RemoveAlgorithmMode.SPOT_FAST, spot.recommendedMode)
+
+        // 2. Monochrome halftone checkerboard -> PATCH_MATCH
+        hole.fill(false)
+        for (y in 0 until rh) {
+            for (x in 0 until rw) {
+                val i = y * rw + x
+                val v = if (((x / 2) + (y / 2)) % 2 == 0) 240 else 30
+                r[i] = v; g[i] = v; b[i] = v
+                if (x in 16..48 && y in 16..48) hole[i] = true
+            }
+        }
+        val halftone = com.example.engine.retouch.OnnxLamaEngine.analyzeRegion(rw, rh, hole, excl, r, g, b, a, lamaAvailable = true)
+        assertTrue("Expected halftone detection", halftone.isHalftoneLike || halftone.isMangaLike)
+
+        // 3. Large colorful complex region with LaMa available -> LAMA_ONNX or HYBRID
+        hole.fill(false)
+        for (y in 0 until rh) {
+            for (x in 0 until rw) {
+                val i = y * rw + x
+                r[i] = ((x * 4) % 255)
+                g[i] = ((y * 5) % 255)
+                b[i] = (((x + y) * 3) % 255)
+                if (x in 8..56 && y in 8..56) hole[i] = true
+            }
+        }
+        val complex = com.example.engine.retouch.OnnxLamaEngine.analyzeRegion(rw, rh, hole, excl, r, g, b, a, lamaAvailable = true)
+        assertTrue(
+            "Expected LaMa/Hybrid routing for large color hole, got ${complex.recommendedMode}",
+            complex.recommendedMode == com.example.engine.retouch.RemoveAlgorithmMode.LAMA_ONNX ||
+                complex.recommendedMode == com.example.engine.retouch.RemoveAlgorithmMode.HYBRID
+        )
+    }
+
+    @Test
+    fun spotHealDab_removesSmallDarkBlemishOnUniformBackground() {
+        val w = 80
+        val h = 80
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.rgb(210, 190, 170))
+        // Place dark dust blemish in center
+        for (y in 36..43) {
+            for (x in 36..43) {
+                bmp.setPixel(x, y, Color.rgb(20, 18, 16))
+            }
+        }
+        val out = PatchRemoveEngine.spotHealDab(
+            target = bmp,
+            normX = 0.5f,
+            normY = 0.5f,
+            radiusNorm = 0.12f,
+            hardness = 0.7f
+        )
+        val center = out.getPixel(40, 40)
+        assertTrue("Expected healed center near warm background, got R=${Color.red(center)} G=${Color.green(center)} B=${Color.blue(center)}",
+            Color.red(center) > 165 && Color.green(center) > 145 && Color.blue(center) > 125
+        )
+        bmp.recycle()
+        if (out !== bmp) out.recycle()
+    }
+
+    @Test
+    fun healingBrushDab_harmonizesSourceLightingToDestinationTone() {
+        val w = 100
+        val h = 100
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        // Left half: dark blue-grey skin tone; right half: bright warm tone
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                bmp.setPixel(x, y, if (x < 50) Color.rgb(70, 75, 85) else Color.rgb(210, 195, 180))
+            }
+        }
+        val out = PatchRemoveEngine.healingBrushDab(
+            target = bmp,
+            srcNormX = 0.25f,
+            srcNormY = 0.5f,
+            dstNormX = 0.75f,
+            dstNormY = 0.5f,
+            radiusNorm = 0.14f,
+            hardness = 0.6f,
+            opacity = 1f,
+            flow = 1f
+        )
+        val healed = out.getPixel(75, 50)
+        val lum = 0.299f * Color.red(healed) + 0.587f * Color.green(healed) + 0.114f * Color.blue(healed)
+        assertTrue("Expected Healing Brush to adapt dark source to bright destination tone (lum=$lum)", lum > 155f)
+        bmp.recycle()
+        if (out !== bmp) out.recycle()
+    }
+
+    @Test
+    fun removeMaskArrayWithOptions_supportsMultiRegionProgressMorphologyAndCancel() {
+        val w = 120
+        val h = 80
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.rgb(40, 80, 120))
+        // Two disconnected white blobs
+        val mask = BooleanArray(w * h)
+        for (y in 20..30) {
+            for (x in 15..25) {
+                bmp.setPixel(x, y, Color.WHITE)
+                mask[y * w + x] = true
+            }
+        }
+        for (y in 50..60) {
+            for (x in 90..100) {
+                bmp.setPixel(x, y, Color.WHITE)
+                mask[y * w + x] = true
+            }
+        }
+
+        // Verify expand/shrink morphology
+        val expanded = PatchRemoveEngine.applyMorphology(mask, w, h, 2)
+        val shrunk = PatchRemoveEngine.applyMorphology(mask, w, h, -2)
+        assertTrue(expanded.count { it } > mask.count { it })
+        assertTrue(shrunk.count { it } < mask.count { it })
+
+        // Verify cancellation immediately aborts without mutating
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(true)
+        val cancelledOut = PatchRemoveEngine.removeMaskArrayWithOptions(
+            source = bmp,
+            mask = mask,
+            cancelled = cancelFlag
+        )
+        assertTrue("Expected cancelled flag to be honored", cancelledOut.cancelled)
+
+        // Verify multi-region processing + progress callbacks + complete removal
+        val progressEvents = mutableListOf<Float>()
+        val out = PatchRemoveEngine.removeMaskArrayWithOptions(
+            source = bmp,
+            mask = mask,
+            settings = com.example.engine.retouch.RemoveToolSettings(
+                algorithmMode = com.example.engine.retouch.RemoveAlgorithmMode.AUTO,
+                expandPx = 1,
+                featherPx = 4
+            ),
+            onProgress = { p, _, _ -> progressEvents.add(p) }
+        )
+        assertTrue("Expected progress events to be emitted", progressEvents.isNotEmpty())
+        assertTrue("Expected final progress >= 0.99", progressEvents.last() >= 0.99f)
+        assertTrue("Expected elapsedMs > 0", out.elapsedMs > 0L)
+
+        val p1 = out.bitmap.getPixel(20, 25)
+        val p2 = out.bitmap.getPixel(95, 55)
+        assertTrue("Blob 1 should match blue background, got $p1", Color.blue(p1) > Color.red(p1))
+        assertTrue("Blob 2 should match blue background, got $p2", Color.blue(p2) > Color.red(p2))
+
+        bmp.recycle()
+        out.bitmap.recycle()
+    }
 }

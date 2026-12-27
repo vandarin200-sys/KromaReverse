@@ -85,6 +85,36 @@ object NativeRustRemoveEngine {
         colB: IntArray,
         colA: IntArray,
         featherPx: Int = 4
+    ): Boolean = inpaintRoiEx(
+        rw = rw,
+        rh = rh,
+        holeMask = holeMask,
+        excludedDonor = excludedDonor,
+        colR = colR,
+        colG = colG,
+        colB = colB,
+        colA = colA,
+        featherPx = featherPx,
+        modeCode = RemoveAlgorithmMode.AUTO.code,
+        qualityCode = RetouchQualityPreset.BALANCED.code
+    )
+
+    /**
+     * Extended JNI call passing explicit [modeCode] (matching [RemoveAlgorithmMode.code]) and
+     * [qualityCode] (matching [RetouchQualityPreset.code]) to the Rust orchestrator.
+     */
+    fun inpaintRoiEx(
+        rw: Int,
+        rh: Int,
+        holeMask: BooleanArray,
+        excludedDonor: BooleanArray,
+        colR: IntArray,
+        colG: IntArray,
+        colB: IntArray,
+        colA: IntArray,
+        featherPx: Int = 4,
+        modeCode: Int = RemoveAlgorithmMode.AUTO.code,
+        qualityCode: Int = RetouchQualityPreset.BALANCED.code
     ): Boolean {
         if (!isLoaded) return false
         val n = rw * rh
@@ -103,9 +133,13 @@ object NativeRustRemoveEngine {
         }
 
         val ok = try {
-            nativeInpaintRoi(argb, rw, rh, holeBytes, excludedBytes, featherPx)
+            nativeInpaintRoiEx(argb, rw, rh, holeBytes, excludedBytes, featherPx, modeCode, qualityCode)
         } catch (_: UnsatisfiedLinkError) {
-            false
+            try {
+                nativeInpaintRoi(argb, rw, rh, holeBytes, excludedBytes, featherPx)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
         if (!ok) return false
 
@@ -137,5 +171,16 @@ object NativeRustRemoveEngine {
         holeArr: ByteArray,
         excludedArr: ByteArray,
         featherPx: Int
+    ): Boolean
+
+    private external fun nativeInpaintRoiEx(
+        pixelsArr: IntArray,
+        width: Int,
+        height: Int,
+        holeArr: ByteArray,
+        excludedArr: ByteArray,
+        featherPx: Int,
+        modeCode: Int,
+        qualityCode: Int
     ): Boolean
 }

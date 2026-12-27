@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,10 +63,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +89,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -249,12 +255,12 @@ fun TextCanvasOverlay(
                         boxHitPadPx = boxHitPad
                     )
                     if (mode == TextTransformHandle.NONE) return@awaitEachGesture
-                    down.consume()
-
-                    activeHandle = mode
                     if (mode != TextTransformHandle.MOVE) {
+                        down.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
+
+                    activeHandle = mode
 
                     val activePointerId = down.id
                     val pivotX = matrix.centerX
@@ -287,7 +293,6 @@ fun TextCanvasOverlay(
                                 break
                             }
                             val ch = event.changes.firstOrNull { it.id == activePointerId && it.pressed } ?: break
-                            ch.consume()
                             val rawPos = ch.position
                             if ((rawPos - lastRawPos).getDistance() < 0.35f) continue
                             lastRawPos = rawPos
@@ -297,8 +302,11 @@ fun TextCanvasOverlay(
                             if (!transformStarted) {
                                 val threshold = if (mode == TextTransformHandle.MOVE) moveSlopPx else 1.5f
                                 if (distFromDown < threshold) continue
+                                ch.consume()
                                 transformStarted = true
                                 latestOnTransformStart?.invoke()
+                            } else {
+                                ch.consume()
                             }
 
                             when (mode) {
@@ -444,7 +452,8 @@ fun TextCanvasOverlay(
         val halfH = scaledH * 0.5f
         val widthGap = 24.dp.toPx()
         val handleR = 13.dp.toPx()
-        val cornerR = 6.5.dp.toPx()
+        val isCompactBox = minOf(scaledW, scaledH) < 56.dp.toPx()
+        val cornerR = if (isCompactBox) 4.2.dp.toPx() else 6.dp.toPx()
 
         withTransform({
             translate(cx, cy)
@@ -539,6 +548,140 @@ fun TextCanvasOverlay(
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
         }
+        }
+    }
+}
+
+/**
+ * Floating ibisPaint-style "Tambah Teks" tooltip bubble pinned to the tapped document point.
+ * Stays accurately positioned across pan, zoom, and canvas rotation while clamping inside the viewport.
+ */
+@Composable
+fun AddTextPromptPill(
+    normX: Float,
+    normY: Float,
+    docWidth: Int,
+    docHeight: Int,
+    zoom: Float,
+    panOffset: Offset,
+    viewportTransform: CanvasViewportTransform,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    var vpSize by remember { mutableStateOf(IntSize.Zero) }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { vpSize = it }
+    ) {
+        if (vpSize.width > 0 && vpSize.height > 0) {
+            val rect = if (viewportTransform.isValid &&
+                abs(viewportTransform.viewportWidthPx - vpSize.width) < 2f &&
+                abs(viewportTransform.viewportHeightPx - vpSize.height) < 2f
+            ) {
+                Rect(
+                    viewportTransform.docLeft,
+                    viewportTransform.docTop,
+                    viewportTransform.docLeft + viewportTransform.docWidthPx,
+                    viewportTransform.docTop + viewportTransform.docHeightPx
+                )
+            } else {
+                val pad = with(density) { 18.dp.toPx() }
+                val availW = (vpSize.width - pad * 2f).coerceAtLeast(1f)
+                val availH = (vpSize.height - pad * 2f).coerceAtLeast(1f)
+                val fitScale = minOf(
+                    availW / docWidth.toFloat().coerceAtLeast(1f),
+                    availH / docHeight.toFloat().coerceAtLeast(1f)
+                )
+                val drawW = docWidth * fitScale * zoom
+                val drawH = docHeight * fitScale * zoom
+                val left = (vpSize.width - drawW) * 0.5f + panOffset.x
+                val top = (vpSize.height - drawH) * 0.5f + panOffset.y
+                Rect(left, top, left + drawW, top + drawH)
+            }
+
+            val rawX = rect.left + normX * rect.width
+            val rawY = rect.top + normY * rect.height
+            val (anchorX, anchorY) = if (abs(viewportTransform.rotationDeg) > 0.02f) {
+                SelectionEngine.rotatePoint(rawX, rawY, rect.center.x, rect.center.y, viewportTransform.rotationDeg)
+            } else {
+                rawX to rawY
+            }
+
+            val estW = if (pillSize.width > 0) pillSize.width else with(density) { 132.dp.roundToPx() }
+            val estH = if (pillSize.height > 0) pillSize.height else with(density) { 52.dp.roundToPx() }
+            val margin = with(density) { 10.dp.roundToPx() }
+            val minTop = with(density) { 64.dp.roundToPx() }
+            val px = (anchorX - estW * 0.5f).roundToInt()
+                .coerceIn(margin, (vpSize.width - estW - margin).coerceAtLeast(margin))
+            val aboveY = (anchorY - estH - with(density) { 8.dp.roundToPx() }).roundToInt()
+            val belowY = (anchorY + with(density) { 12.dp.roundToPx() }).roundToInt()
+            val py = if (aboveY < minTop) {
+                belowY.coerceAtMost((vpSize.height - estH - with(density) { 72.dp.roundToPx() }).coerceAtLeast(minTop))
+            } else aboveY
+
+            val showCaretBelow = py < anchorY
+
+            Column(
+                modifier = Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(px, py) }
+                    .onSizeChanged { pillSize = it },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (!showCaretBelow) {
+                    Canvas(modifier = Modifier.size(width = 14.dp, height = 7.dp)) {
+                        val p = Path().apply {
+                            moveTo(size.width * 0.5f, 0f)
+                            lineTo(size.width, size.height)
+                            lineTo(0f, size.height)
+                            close()
+                        }
+                        drawPath(p, color = StudioCard)
+                    }
+                }
+                Surface(
+                    onClick = onConfirm,
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioCard.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, AccentCoral.copy(alpha = 0.72f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("add_text_prompt_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TextFields,
+                            contentDescription = "Tambah Teks",
+                            tint = AccentCoral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Tambah Teks",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = InkPrimary
+                        )
+                    }
+                }
+                if (showCaretBelow) {
+                    Canvas(modifier = Modifier.size(width = 14.dp, height = 7.dp)) {
+                        val p = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width, 0f)
+                            lineTo(size.width * 0.5f, size.height)
+                            close()
+                        }
+                        drawPath(p, color = StudioCard)
+                    }
+                }
+            }
         }
     }
 }

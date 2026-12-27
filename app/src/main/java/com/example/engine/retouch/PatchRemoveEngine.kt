@@ -2,12 +2,14 @@ package com.example.engine.retouch
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -52,7 +54,19 @@ object PatchRemoveEngine {
 
     data class RemoveOutput(
         val bitmap: Bitmap,
-        val analysis: NeighborAnalysis
+        val analysis: NeighborAnalysis,
+        val metrics: RegionMetrics? = null,
+        val elapsedMs: Long = 0L,
+        val engineTag: String = analysis.summaryLabel,
+        val cancelled: Boolean = false
+    )
+
+    private data class ComponentBounds(
+        val minX: Int,
+        val minY: Int,
+        val maxX: Int,
+        val maxY: Int,
+        val pixelIndices: IntArray
     )
 
     fun removeMaskedRegion(
@@ -75,25 +89,37 @@ object PatchRemoveEngine {
         brushRadiusNorm: Float = 0.045f,
         featherPx: Int = 2,
         contextReference: Bitmap? = null
+    ): RemoveOutput = removeMaskedRegionWithOptions(
+        source = source,
+        maskPointsNorm = maskPointsNorm,
+        brushRadiusNorm = brushRadiusNorm,
+        settings = RemoveToolSettings(featherPx = featherPx),
+        contextReference = contextReference
+    )
+
+    fun removeMaskedRegionWithOptions(
+        source: Bitmap,
+        maskPointsNorm: List<Pair<Float, Float>>,
+        brushRadiusNorm: Float = 0.045f,
+        settings: RemoveToolSettings = RemoveToolSettings(),
+        contextReference: Bitmap? = null,
+        activeOnnxModelPath: String? = null,
+        cancelled: AtomicBoolean? = null,
+        onProgress: ((progress: Float, stageLabel: String, engineBadge: String) -> Unit)? = null
     ): RemoveOutput {
         val emptyAnalysis = NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0)
         if (maskPointsNorm.isEmpty() || source.isRecycled) return RemoveOutput(source, emptyAnalysis)
+        if (cancelled?.get() == true) return RemoveOutput(source, emptyAnalysis, cancelled = true)
+        onProgress?.invoke(0.05f, "Membuat mask area hapus…", "Persiapan")
+
         val w = source.width
         val h = source.height
-        val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
-        val pixels = IntArray(w * h)
-        mutable.getPixels(pixels, 0, w, 0, 0, w, h)
-
         val mask = BooleanArray(w * h)
         val radPx = (brushRadiusNorm * min(w, h)).coerceIn(8f, 110f)
         val radSq = radPx * radPx
         val maxLinkDistNorm = max(0.06f, brushRadiusNorm * 2.4f)
 
-        var minX = w
-        var minY = h
-        var maxX = 0
-        var maxY = 0
-
+        var anyHit = false
         fun stampDisc(cx: Int, cy: Int) {
             val rInt = radPx.toInt()
             val y0 = max(0, cy - rInt)
@@ -108,10 +134,7 @@ object PatchRemoveEngine {
                     val dx = (x - cx).toFloat()
                     if (dx * dx + dySq <= radSq) {
                         mask[rowOff + x] = true
-                        if (x < minX) minX = x
-                        if (x > maxX) maxX = x
-                        if (y < minY) minY = y
-                        if (y > maxY) maxY = y
+                        anyHit = true
                     }
                 }
             }
@@ -139,18 +162,20 @@ object PatchRemoveEngine {
             stampDisc(cx, cy)
             prevPt = pt
         }
-        if (minX > maxX || minY > maxY) return RemoveOutput(mutable, emptyAnalysis)
-        mutable.recycle()
-        return removeMaskArrayWithReport(
+        if (!anyHit) return RemoveOutput(source, emptyAnalysis)
+        return removeMaskArrayWithOptions(
             source = source,
             mask = mask,
-            featherPx = featherPx,
-            contextReference = contextReference
+            settings = settings,
+            contextReference = contextReference,
+            activeOnnxModelPath = activeOnnxModelPath,
+            cancelled = cancelled,
+            onProgress = onProgress
         )
     }
 
     /**
-     * Runs the exact same offline 3-layer structural inpainting pipeline on an arbitrary
+     * Runs the exact same offline structural + local AI inpainting pipeline on an arbitrary
      * pixel selection mask (used by Photoshop Action `Content-Aware Fill` / `cafWorkspace`).
      */
     fun removeMaskArrayWithReport(
@@ -158,251 +183,500 @@ object PatchRemoveEngine {
         mask: BooleanArray,
         featherPx: Int = 2,
         contextReference: Bitmap? = null
+    ): RemoveOutput = removeMaskArrayWithOptions(
+        source = source,
+        mask = mask,
+        settings = RemoveToolSettings(featherPx = featherPx),
+        contextReference = contextReference
+    )
+
+    /**
+     * Full hybrid offline Remove / Retouch orchestrator:
+     * - Applies optional mask Expand/Shrink morphology.
+     * - Splits disconnected brushed holes into compact ROIs (lower RAM, higher LaMa detail).
+     * - Stage 0: `PanelBoundaryInpainter` reconstructs straight comic panel borders/gutters cleanly.
+     * - Stage 1: Smart router (`OnnxLamaEngine.analyzeRegion`) chooses between:
+     *   - Local **LaMa ONNX** (`OnnxLamaEngine`, when a `.onnx` model is installed/loaded)
+     *   - Native **Rust** PatchMatch + Gradient SSD + Poisson (`NativeRustRemoveEngine.inpaintRoiEx`)
+     *   - Pure-Kotlin `ContourImagineEngine` fallback (JVM tests / builds without `.so`)
+     * - Reports live progress/stage strings and honors cancellation safely.
+     */
+    fun removeMaskArrayWithOptions(
+        source: Bitmap,
+        mask: BooleanArray,
+        settings: RemoveToolSettings = RemoveToolSettings(),
+        contextReference: Bitmap? = null,
+        activeOnnxModelPath: String? = null,
+        cancelled: AtomicBoolean? = null,
+        onProgress: ((progress: Float, stageLabel: String, engineBadge: String) -> Unit)? = null
     ): RemoveOutput {
+        val startNs = System.nanoTime()
         val emptyAnalysis = NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0)
         if (source.isRecycled || mask.size != source.width * source.height) {
             return RemoveOutput(source, emptyAnalysis)
         }
+        if (cancelled?.get() == true) {
+            return RemoveOutput(source, emptyAnalysis, cancelled = true)
+        }
         val w = source.width
         val h = source.height
+        val effectiveMask = if (settings.expandPx != 0) {
+            applyMorphology(mask, w, h, settings.expandPx.coerceIn(-12, 16))
+        } else {
+            mask
+        }
+
+        val components = splitConnectedComponents(effectiveMask, w, h)
+        if (components.isEmpty()) return RemoveOutput(source, emptyAnalysis)
+        if (cancelled?.get() == true) return RemoveOutput(source, emptyAnalysis, cancelled = true)
+
         val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
         val pixels = IntArray(w * h)
         mutable.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        var minX = w
-        var minY = h
-        var maxX = 0
-        var maxY = 0
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                if (mask[row + x]) {
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
-                }
-            }
-        }
-        if (minX > maxX || minY > maxY) return RemoveOutput(mutable, emptyAnalysis)
-
-        val holeW = maxX - minX + 1
-        val holeH = maxY - minY + 1
-        val pad = max(44, min(116, max(holeW, holeH) / 2 + 28))
-        val rx0 = max(0, minX - pad)
-        val ry0 = max(0, minY - pad)
-        val rx1 = min(w - 1, maxX + pad)
-        val ry1 = min(h - 1, maxY + pad)
-        val rw = rx1 - rx0 + 1
-        val rh = ry1 - ry0 + 1
-        val roiSize = rw * rh
-
-        val lMinX = minX - rx0
-        val lMinY = minY - ry0
-        val lMaxX = maxX - rx0
-        val lMaxY = maxY - ry0
-
-        // Optional scaled composite of other visible layers for neighborhood context on sparse layers
         val ctxScaled: Bitmap? = contextReference
             ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             ?.let { if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true) }
-        val ctxPixels = if (ctxScaled != null) {
-            IntArray(roiSize).also { ctxScaled.getPixels(it, 0, rw, rx0, ry0, rw, rh) }
+        val ctxFullPixels = if (ctxScaled != null) {
+            IntArray(w * h).also { ctxScaled.getPixels(it, 0, w, 0, 0, w, h) }
         } else null
         if (ctxScaled != null && ctxScaled !== contextReference) {
             ctxScaled.recycle()
         }
 
-        val origHole = BooleanArray(roiSize)
-        val filled = BooleanArray(roiSize)
-        val originalUntouched = BooleanArray(roiSize)
-        val barrierMask = BooleanArray(roiSize) // Stage 0 gutter/border barrier isolated from Stage 1
-        val colR = IntArray(roiSize)
-        val colG = IntArray(roiSize)
-        val colB = IntArray(roiSize)
-        val colA = IntArray(roiSize)
-        val ownAlpha = IntArray(roiSize)
+        val lamaCandidatePath = activeOnnxModelPath?.takeIf { it.isNotBlank() }
+        val lamaRequested = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX ||
+            settings.algorithmMode == RemoveAlgorithmMode.HYBRID ||
+            settings.algorithmMode == RemoveAlgorithmMode.AUTO
 
-        var fallbackR = 0L
-        var fallbackG = 0L
-        var fallbackB = 0L
-        var fallbackA = 0L
-        var fallbackCount = 0
-        var ownDonorCount = 0
+        var lastAnalysis = emptyAnalysis
+        var lastMetrics: RegionMetrics? = null
+        val engineLabels = LinkedHashSet<String>()
+        val featherPx = settings.featherPx.coerceIn(1, 12)
+        val quality = settings.qualityPreset
 
-        for (y in 0 until rh) {
-            val srcRow = (ry0 + y) * w + rx0
-            val dstRow = y * rw
-            for (x in 0 until rw) {
-                val i = dstRow + x
-                val c = pixels[srcRow + x]
-                val oa = Color.alpha(c)
-                val or = Color.red(c)
-                val og = Color.green(c)
-                val ob = Color.blue(c)
-                val inHole = mask[srcRow + x]
-
-                origHole[i] = inHole
-                ownAlpha[i] = oa
-                colR[i] = or
-                colG[i] = og
-                colB[i] = ob
-                colA[i] = oa
-
-                if (!inHole && oa > 16) {
-                    filled[i] = true
-                    originalUntouched[i] = true
-                    fallbackR += or; fallbackG += og; fallbackB += ob; fallbackA += oa
-                    fallbackCount++; ownDonorCount++
-                } else if (!inHole && ctxPixels != null && Color.alpha(ctxPixels[i]) > 16) {
-                    val cc = ctxPixels[i]
-                    colR[i] = Color.red(cc)
-                    colG[i] = Color.green(cc)
-                    colB[i] = Color.blue(cc)
-                    colA[i] = Color.alpha(cc)
-                    filled[i] = true
-                    originalUntouched[i] = true
-                    fallbackR += colR[i]; fallbackG += colG[i]; fallbackB += colB[i]; fallbackA += colA[i]
-                    fallbackCount++
-                }
-            }
+        // Lazy-load ONNX LaMa session only if user actually installed a model and requested an AI mode
+        var lamaReady = false
+        if (lamaCandidatePath != null && lamaRequested) {
+            onProgress?.invoke(0.10f, "Memuat model LaMa AI lokal…", "LaMa ONNX")
+            lamaReady = OnnxLamaEngine.ensureSessionLoaded(lamaCandidatePath, settings.useNnapi)
         }
 
-        if (fallbackCount == 0) {
+        val totalComps = components.size
+        for ((compIdx, comp) in components.withIndex()) {
+            if (cancelled?.get() == true) {
+                mutable.recycle()
+                return RemoveOutput(source, emptyAnalysis, cancelled = true)
+            }
+            val baseP = 0.12f + (compIdx.toFloat() / totalComps.toFloat()) * 0.80f
+            val spanP = 0.80f / totalComps.toFloat()
+            val regionLabel = if (totalComps > 1) " (area ${compIdx + 1}/$totalComps)" else ""
+
+            val holeW = comp.maxX - comp.minX + 1
+            val holeH = comp.maxY - comp.minY + 1
+            val padBase = max(44, min(140, max(holeW, holeH) / 2 + 32))
+            val pad = padBase.coerceAtMost(max(44, quality.maxContextDim / 6))
+            val rx0 = max(0, comp.minX - pad)
+            val ry0 = max(0, comp.minY - pad)
+            val rx1 = min(w - 1, comp.maxX + pad)
+            val ry1 = min(h - 1, comp.maxY + pad)
+            val rw = rx1 - rx0 + 1
+            val rh = ry1 - ry0 + 1
+            val roiSize = rw * rh
+
+            val lMinX = comp.minX - rx0
+            val lMinY = comp.minY - ry0
+            val lMaxX = comp.maxX - rx0
+            val lMaxY = comp.maxY - ry0
+
+            val origHole = BooleanArray(roiSize)
+            val filled = BooleanArray(roiSize)
+            val originalUntouched = BooleanArray(roiSize)
+            val barrierMask = BooleanArray(roiSize)
+            val colR = IntArray(roiSize)
+            val colG = IntArray(roiSize)
+            val colB = IntArray(roiSize)
+            val colA = IntArray(roiSize)
+
+            // Mark strictly this component's hole pixels
+            for (fullIdx in comp.pixelIndices) {
+                val py = fullIdx / w
+                val px = fullIdx - py * w
+                origHole[(py - ry0) * rw + (px - rx0)] = true
+            }
+
+            var fallbackR = 0L
+            var fallbackG = 0L
+            var fallbackB = 0L
+            var fallbackA = 0L
+            var fallbackCount = 0
+            var ownDonorCount = 0
+
             for (y in 0 until rh) {
-                val rowOff = (ry0 + y) * w + rx0
-                val dstOff = y * rw
+                val srcRow = (ry0 + y) * w + rx0
+                val dstRow = y * rw
                 for (x in 0 until rw) {
-                    if (origHole[dstOff + x]) pixels[rowOff + x] = Color.TRANSPARENT
+                    val i = dstRow + x
+                    val c = pixels[srcRow + x]
+                    val oa = Color.alpha(c)
+                    val or = Color.red(c)
+                    val og = Color.green(c)
+                    val ob = Color.blue(c)
+                    val inHole = origHole[i]
+                    val inOtherHole = !inHole && effectiveMask[srcRow + x]
+
+                    colR[i] = or
+                    colG[i] = og
+                    colB[i] = ob
+                    colA[i] = oa
+
+                    if (!inHole && !inOtherHole && oa > 16) {
+                        filled[i] = true
+                        originalUntouched[i] = true
+                        fallbackR += or; fallbackG += og; fallbackB += ob; fallbackA += oa
+                        fallbackCount++; ownDonorCount++
+                    } else if (!inHole && !inOtherHole && ctxFullPixels != null && Color.alpha(ctxFullPixels[srcRow + x]) > 16) {
+                        val cc = ctxFullPixels[srcRow + x]
+                        colR[i] = Color.red(cc)
+                        colG[i] = Color.green(cc)
+                        colB[i] = Color.blue(cc)
+                        colA[i] = Color.alpha(cc)
+                        filled[i] = true
+                        originalUntouched[i] = true
+                        fallbackR += colR[i]; fallbackG += colG[i]; fallbackB += colB[i]; fallbackA += colA[i]
+                        fallbackCount++
+                    }
                 }
             }
-            mutable.setPixels(pixels, 0, w, 0, 0, w, h)
-            return RemoveOutput(mutable, emptyAnalysis)
-        }
 
-        if (ownDonorCount == 0 && ctxPixels != null) {
-            val maskFloat = FloatArray(roiSize) { if (origHole[it]) 1f else 0f }
-            val softErase = featherMaskBox(maskFloat, rw, rh, featherPx.coerceIn(1, 3))
+            if (fallbackCount == 0) {
+                for (y in 0 until rh) {
+                    val rowOff = (ry0 + y) * w + rx0
+                    val dstOff = y * rw
+                    for (x in 0 until rw) {
+                        if (origHole[dstOff + x]) pixels[rowOff + x] = Color.TRANSPARENT
+                    }
+                }
+                continue
+            }
+
+            if (ownDonorCount == 0 && ctxFullPixels != null) {
+                val maskFloat = FloatArray(roiSize) { if (origHole[it]) 1f else 0f }
+                val softErase = featherMaskBox(maskFloat, rw, rh, featherPx.coerceIn(1, 3))
+                for (y in 0 until rh) {
+                    val rowOff = (ry0 + y) * w + rx0
+                    val dstOff = y * rw
+                    for (x in 0 until rw) {
+                        val i = dstOff + x
+                        val t = softErase[i]
+                        if (t <= 0.01f) continue
+                        val orig = pixels[rowOff + x]
+                        val na = (Color.alpha(orig) * (1f - t)).toInt().coerceIn(0, 255)
+                        pixels[rowOff + x] = if (na <= 1) Color.TRANSPARENT else Color.argb(na, Color.red(orig), Color.green(orig), Color.blue(orig))
+                    }
+                }
+                engineLabels += "Feather Bersih"
+                continue
+            }
+
+            val meanR = (fallbackR.toFloat() / fallbackCount) / 255f
+            val meanG = (fallbackG.toFloat() / fallbackCount) / 255f
+            val meanB = (fallbackB.toFloat() / fallbackCount) / 255f
+            val fallbackAInt = (fallbackA.toFloat() / fallbackCount).toInt().coerceIn(0, 255)
+
+            onProgress?.invoke(baseP + spanP * 0.12f, "Menganalisis tekstur & garis$regionLabel…", "Router AI")
+            val analysis = analyzeNeighborRing(
+                colR, colG, colB, originalUntouched, origHole, rw, rh,
+                meanR, meanG, meanB, fallbackCount
+            )
+            lastAnalysis = analysis
+
+            // Stage 0: Reconstruct crisp straight panel borders / solid gutters first
+            val boundary = PanelBoundaryInpainter.tryReconstruct(
+                rw = rw, rh = rh,
+                minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
+                origHole = origHole, originalUntouched = originalUntouched,
+                filled = filled, barrierMask = barrierMask,
+                colR = colR, colG = colG, colB = colB, colA = colA,
+                ownDonorCount = ownDonorCount, fallbackA = fallbackAInt
+            )
+
+            // Stage 1: Remaining artwork-side hole pixels
+            val artHole = BooleanArray(roiSize)
+            var remaining = 0
+            for (i in 0 until roiSize) {
+                if (origHole[i] && !filled[i]) {
+                    artHole[i] = true
+                    remaining++
+                }
+            }
+
+            if (remaining > 0) {
+                val excludedDonor = BooleanArray(roiSize)
+                if (boundary.applied) {
+                    for (i in 0 until roiSize) {
+                        if (barrierMask[i]) {
+                            excludedDonor[i] = true
+                        } else if (originalUntouched[i] &&
+                            PanelBoundaryInpainter.rgbDist(
+                                colR[i], colG[i], colB[i],
+                                boundary.gutterR, boundary.gutterG, boundary.gutterB
+                            ) <= 22f
+                        ) {
+                            excludedDonor[i] = true
+                        }
+                    }
+                }
+
+                val metrics = OnnxLamaEngine.analyzeRegion(
+                    rw = rw,
+                    rh = rh,
+                    holeMask = artHole,
+                    excludedDonor = excludedDonor,
+                    colR = colR,
+                    colG = colG,
+                    colB = colB,
+                    colA = colA,
+                    lamaAvailable = lamaReady
+                )
+                lastMetrics = metrics
+
+                val effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
+                    metrics.recommendedMode
+                } else {
+                    settings.algorithmMode
+                }
+
+                val useLama = lamaReady && (
+                    effectiveMode == RemoveAlgorithmMode.LAMA_ONNX ||
+                        effectiveMode == RemoveAlgorithmMode.HYBRID
+                    )
+
+                var lamaOk = false
+                if (useLama) {
+                    val engineBadge = if (settings.useNnapi) "LaMa ONNX · NNAPI" else "LaMa ONNX · CPU"
+                    onProgress?.invoke(baseP + spanP * 0.28f, "Rekonstruksi LaMa AI$regionLabel…", engineBadge)
+                    lamaOk = OnnxLamaEngine.inpaintRoi(
+                        rw = rw,
+                        rh = rh,
+                        holeMask = artHole,
+                        colR = colR,
+                        colG = colG,
+                        colB = colB,
+                        colA = colA,
+                        featherPx = featherPx,
+                        cancelled = cancelled,
+                        onProgress = { subP, subMsg ->
+                            onProgress?.invoke(baseP + spanP * (0.25f + subP * 0.55f), "$subMsg$regionLabel", engineBadge)
+                        }
+                    )
+                    if (cancelled?.get() == true) {
+                        mutable.recycle()
+                        return RemoveOutput(source, emptyAnalysis, cancelled = true)
+                    }
+                    if (lamaOk) {
+                        engineLabels += engineBadge
+                    }
+                }
+
+                if (!lamaOk) {
+                    val rustBadge = if (NativeRustRemoveEngine.isLoaded) {
+                        "Rust · ${effectiveMode.label}"
+                    } else {
+                        "Hybrid · ${effectiveMode.label}"
+                    }
+                    onProgress?.invoke(
+                        baseP + spanP * 0.48f,
+                        "Menjalankan ${effectiveMode.label}$regionLabel…",
+                        rustBadge
+                    )
+                    val rustApplied = NativeRustRemoveEngine.inpaintRoiEx(
+                        rw = rw,
+                        rh = rh,
+                        holeMask = artHole,
+                        excludedDonor = excludedDonor,
+                        colR = colR,
+                        colG = colG,
+                        colB = colB,
+                        colA = colA,
+                        featherPx = featherPx.coerceIn(1, 8),
+                        modeCode = effectiveMode.code,
+                        qualityCode = quality.code
+                    )
+                    if (rustApplied) {
+                        engineLabels += NativeRustRemoveEngine.lastEngineTag
+                    } else {
+                        val imagine = ContourImagineEngine.reconstruct(
+                            rw = rw, rh = rh,
+                            minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
+                            artHole = artHole,
+                            origHole = origHole,
+                            originalUntouched = originalUntouched,
+                            excludedDonor = excludedDonor,
+                            barrierMask = barrierMask,
+                            colR = colR, colG = colG, colB = colB, colA = colA,
+                            fallbackA = fallbackAInt,
+                            enableTexture = effectiveMode != RemoveAlgorithmMode.SPOT_FAST
+                        )
+                        engineLabels += imagine.summaryTag
+                    }
+                }
+            } else if (boundary.applied) {
+                engineLabels += if (boundary.hasStroke) "garis panel & tepi lurus" else "tepi panel bersih"
+            }
+
+            // Write reconstructed pixels strictly inside this component's hole
             for (y in 0 until rh) {
                 val rowOff = (ry0 + y) * w + rx0
                 val dstOff = y * rw
                 for (x in 0 until rw) {
                     val i = dstOff + x
-                    val t = softErase[i]
-                    if (t <= 0.01f) continue
-                    val orig = pixels[rowOff + x]
-                    val na = (Color.alpha(orig) * (1f - t)).toInt().coerceIn(0, 255)
-                    pixels[rowOff + x] = if (na <= 1) Color.TRANSPARENT else Color.argb(na, Color.red(orig), Color.green(orig), Color.blue(orig))
+                    if (!origHole[i]) continue
+                    pixels[rowOff + x] = Color.argb(
+                        colA[i].coerceIn(0, 255),
+                        colR[i].coerceIn(0, 255),
+                        colG[i].coerceIn(0, 255),
+                        colB[i].coerceIn(0, 255)
+                    )
                 }
             }
-            mutable.setPixels(pixels, 0, w, 0, 0, w, h)
-            return RemoveOutput(mutable, NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0))
         }
 
-        val meanR = (fallbackR.toFloat() / fallbackCount) / 255f
-        val meanG = (fallbackG.toFloat() / fallbackCount) / 255f
-        val meanB = (fallbackB.toFloat() / fallbackCount) / 255f
-        val fallbackAInt = (fallbackA.toFloat() / fallbackCount).toInt().coerceIn(0, 255)
-
-        val analysis = analyzeNeighborRing(
-            colR, colG, colB, originalUntouched, origHole, rw, rh,
-            meanR, meanG, meanB, fallbackCount
+        onProgress?.invoke(0.96f, "Menyusun pratinjau hasil…", engineLabels.firstOrNull() ?: "Offline AI")
+        mutable.setPixels(pixels, 0, w, 0, 0, w, h)
+        val combinedTag = if (engineLabels.isEmpty()) lastAnalysis.summaryLabel else engineLabels.joinToString(" + ")
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val finalAnalysis = lastAnalysis.copy(summaryOverride = combinedTag)
+        onProgress?.invoke(1f, "Selesai", combinedTag)
+        return RemoveOutput(
+            bitmap = mutable,
+            analysis = finalAnalysis,
+            metrics = lastMetrics,
+            elapsedMs = elapsedMs,
+            engineTag = combinedTag
         )
+    }
 
-        // Stage 0: Reconstruct crisp straight panel borders / solid gutters first
-        val boundary = PanelBoundaryInpainter.tryReconstruct(
-            rw = rw, rh = rh,
-            minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
-            origHole = origHole, originalUntouched = originalUntouched,
-            filled = filled, barrierMask = barrierMask,
-            colR = colR, colG = colG, colB = colB, colA = colA,
-            ownDonorCount = ownDonorCount, fallbackA = fallbackAInt
-        )
-
-        // Stage 1: Identify remaining artwork-side hole pixels
-        val artHole = BooleanArray(roiSize)
-        var remaining = 0
-        for (i in 0 until roiSize) {
-            if (origHole[i] && !filled[i]) {
-                artHole[i] = true
-                remaining++
+    /** Fast binary mask Expand (`deltaPx > 0`) or Shrink (`deltaPx < 0`) using square-neighborhood passes. */
+    fun applyMorphology(mask: BooleanArray, w: Int, h: Int, deltaPx: Int): BooleanArray {
+        val steps = abs(deltaPx).coerceAtMost(16)
+        if (steps == 0 || mask.size != w * h) return mask
+        val dilate = deltaPx > 0
+        var src = mask.copyOf()
+        var dst = BooleanArray(w * h)
+        repeat(steps) {
+            for (y in 0 until h) {
+                val row = y * w
+                val y0 = max(0, y - 1)
+                val y1 = min(h - 1, y + 1)
+                for (x in 0 until w) {
+                    val x0 = max(0, x - 1)
+                    val x1 = min(w - 1, x + 1)
+                    var out = if (dilate) false else true
+                    outer@ for (ny in y0..y1) {
+                        val nRow = ny * w
+                        for (nx in x0..x1) {
+                            val v = src[nRow + nx]
+                            if (dilate && v) {
+                                out = true
+                                break@outer
+                            } else if (!dilate && !v) {
+                                out = false
+                                break@outer
+                            }
+                        }
+                    }
+                    dst[row + x] = out
+                }
             }
+            val tmp = src
+            src = dst
+            dst = tmp
         }
+        return src
+    }
 
-        var summaryOverride: String? = null
-        if (remaining > 0) {
-            // Mark untouched solid-gutter pixels so Stage 1 NEVER leaks gutter color into artwork
-            val excludedDonor = BooleanArray(roiSize)
-            if (boundary.applied) {
-                for (i in 0 until roiSize) {
-                    if (barrierMask[i]) {
-                        excludedDonor[i] = true
-                    } else if (originalUntouched[i] &&
-                        PanelBoundaryInpainter.rgbDist(
-                            colR[i], colG[i], colB[i],
-                            boundary.gutterR, boundary.gutterG, boundary.gutterB
-                        ) <= 22f
-                    ) {
-                        excludedDonor[i] = true
+    /** Splits disconnected brushed holes into compact bounding boxes (capped at 12 largest). */
+    private fun splitConnectedComponents(mask: BooleanArray, w: Int, h: Int): List<ComponentBounds> {
+        val n = w * h
+        val visited = BooleanArray(n)
+        val queue = IntArray(n.coerceAtMost(262_144))
+        val components = mutableListOf<ComponentBounds>()
+
+        for (i in 0 until n) {
+            if (!mask[i] || visited[i]) continue
+            var head = 0
+            var tail = 0
+            visited[i] = true
+            val indices = ArrayList<Int>(64)
+            if (tail < queue.size) queue[tail++] = i
+            indices.add(i)
+
+            var minX = i % w
+            var maxX = minX
+            var minY = i / w
+            var maxY = minY
+
+            while (head < tail) {
+                val cur = queue[head++]
+                val cy = cur / w
+                val cx = cur - cy * w
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+
+                if (cx > 0) {
+                    val nb = cur - 1
+                    if (mask[nb] && !visited[nb]) {
+                        visited[nb] = true; indices.add(nb)
+                        if (tail < queue.size) queue[tail++] = nb
+                    }
+                }
+                if (cx + 1 < w) {
+                    val nb = cur + 1
+                    if (mask[nb] && !visited[nb]) {
+                        visited[nb] = true; indices.add(nb)
+                        if (tail < queue.size) queue[tail++] = nb
+                    }
+                }
+                if (cy > 0) {
+                    val nb = cur - w
+                    if (mask[nb] && !visited[nb]) {
+                        visited[nb] = true; indices.add(nb)
+                        if (tail < queue.size) queue[tail++] = nb
+                    }
+                }
+                if (cy + 1 < h) {
+                    val nb = cur + w
+                    if (mask[nb] && !visited[nb]) {
+                        visited[nb] = true; indices.add(nb)
+                        if (tail < queue.size) queue[tail++] = nb
                     }
                 }
             }
-
-            // Stage 1: Native Rust PatchMatch + Gradient SSD + Poisson Blending (offline)
-            // Falls back cleanly to pure-Kotlin ContourImagineEngine when libkroma_remove_rs.so isn't packaged.
-            val rustApplied = NativeRustRemoveEngine.inpaintRoi(
-                rw = rw,
-                rh = rh,
-                holeMask = artHole,
-                excludedDonor = excludedDonor,
-                colR = colR,
-                colG = colG,
-                colB = colB,
-                colA = colA,
-                featherPx = featherPx.coerceIn(1, 8)
-            )
-            summaryOverride = if (rustApplied) {
-                NativeRustRemoveEngine.lastEngineTag
-            } else {
-                val imagine = ContourImagineEngine.reconstruct(
-                    rw = rw, rh = rh,
-                    minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
-                    artHole = artHole,
-                    origHole = origHole,
-                    originalUntouched = originalUntouched,
-                    excludedDonor = excludedDonor,
-                    barrierMask = barrierMask,
-                    colR = colR, colG = colG, colB = colB, colA = colA,
-                    fallbackA = fallbackAInt,
-                    enableTexture = true
-                )
-                imagine.summaryTag
-            }
-        } else if (boundary.applied) {
-            summaryOverride = if (boundary.hasStroke) "garis panel & tepi lurus" else "tepi panel bersih"
-        }
-
-        val finalAnalysis = if (summaryOverride != null) {
-            analysis.copy(summaryOverride = summaryOverride)
-        } else analysis
-
-        // Write reconstructed pixels back cleanly (zero dark-rim bleed on Stage 0 gutter/border!)
-        for (y in 0 until rh) {
-            val rowOff = (ry0 + y) * w + rx0
-            val dstOff = y * rw
-            for (x in 0 until rw) {
-                val i = dstOff + x
-                if (!origHole[i]) continue
-                pixels[rowOff + x] = Color.argb(
-                    colA[i].coerceIn(0, 255),
-                    colR[i].coerceIn(0, 255),
-                    colG[i].coerceIn(0, 255),
-                    colB[i].coerceIn(0, 255)
-                )
+            if (indices.isNotEmpty()) {
+                components += ComponentBounds(minX, minY, maxX, maxY, indices.toIntArray())
             }
         }
-        mutable.setPixels(pixels, 0, w, 0, 0, w, h)
-        return RemoveOutput(mutable, finalAnalysis)
+        return if (components.size <= 12) components else listOf(mergeAllComponents(components))
+    }
+
+    private fun mergeAllComponents(list: List<ComponentBounds>): ComponentBounds {
+        var minX = Int.MAX_VALUE; var minY = Int.MAX_VALUE
+        var maxX = 0; var maxY = 0; var total = 0
+        for (c in list) {
+            minX = min(minX, c.minX); minY = min(minY, c.minY)
+            maxX = max(maxX, c.maxX); maxY = max(maxY, c.maxY)
+            total += c.pixelIndices.size
+        }
+        val merged = IntArray(total)
+        var off = 0
+        for (c in list) {
+            c.pixelIndices.copyInto(merged, off)
+            off += c.pixelIndices.size
+        }
+        return ComponentBounds(minX, minY, maxX, maxY, merged)
     }
 
     private fun analyzeNeighborRing(
@@ -462,6 +736,284 @@ object PatchRemoveEngine {
     }
 
     /**
+     * Instant Spot Healing Brush dab for dust, blemishes, scratches, and small text marks.
+     * Samples the surrounding untouched ring using inverse-distance harmonic weights +
+     * subtle local edge preservation so single taps heal immediately without a modal wait.
+     */
+    fun spotHealDab(
+        target: Bitmap,
+        normX: Float,
+        normY: Float,
+        radiusNorm: Float = 0.036f,
+        hardness: Float = 0.55f,
+        sourceSnapshot: Bitmap? = null
+    ): Bitmap {
+        if (target.isRecycled) return target
+        val w = target.width
+        val h = target.height
+        val mutable = if (target.isMutable && target.config == Bitmap.Config.ARGB_8888) {
+            target
+        } else {
+            target.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        val sampleBmp = sourceSnapshot?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: mutable
+
+        val radPx = (radiusNorm * min(w, h)).coerceIn(6f, 64f)
+        val rInt = radPx.toInt() + 1
+        val pad = (radPx * 0.75f).toInt().coerceIn(6, 28)
+        val cx = (normX.coerceIn(0f, 1f) * (w - 1)).toInt()
+        val cy = (normY.coerceIn(0f, 1f) * (h - 1)).toInt()
+
+        val x0 = max(0, cx - rInt - pad)
+        val y0 = max(0, cy - rInt - pad)
+        val x1 = min(w - 1, cx + rInt + pad)
+        val y1 = min(h - 1, cy + rInt + pad)
+        val rw = x1 - x0 + 1
+        val rh = y1 - y0 + 1
+        if (rw < 4 || rh < 4) return mutable
+
+        val dstBuf = IntArray(rw * rh)
+        val srcBuf = IntArray(rw * rh)
+        mutable.getPixels(dstBuf, 0, rw, x0, y0, rw, rh)
+        sampleBmp.getPixels(srcBuf, 0, rw, x0, y0, rw, rh)
+
+        val lcx = cx - x0
+        val lcy = cy - y0
+        val innerR = radPx * 0.92f
+        val outerR = radPx + pad * 0.85f
+        val ringR = ArrayList<Int>(128)
+        val ringG = ArrayList<Int>(128)
+        val ringB = ArrayList<Int>(128)
+        val ringX = ArrayList<Int>(128)
+        val ringY = ArrayList<Int>(128)
+
+        val stride = if (radPx > 24f) 2 else 1
+        for (ry in 0 until rh step stride) {
+            val dy = (ry - lcy).toFloat()
+            for (rx in 0 until rw step stride) {
+                val dx = (rx - lcx).toFloat()
+                val d = sqrt(dx * dx + dy * dy)
+                if (d < radPx * 1.05f || d > outerR) continue
+                val c = srcBuf[ry * rw + rx]
+                if (Color.alpha(c) <= 16) continue
+                ringX.add(rx)
+                ringY.add(ry)
+                ringR.add(Color.red(c))
+                ringG.add(Color.green(c))
+                ringB.add(Color.blue(c))
+            }
+        }
+        if (ringR.isEmpty()) return mutable
+
+        val hardInner = hardness.coerceIn(0.1f, 0.95f) * 0.85f
+        val ringSize = ringR.size
+        val sampleStep = max(1, ringSize / 48)
+        val outBuf = dstBuf.copyOf()
+
+        for (ry in 0 until rh) {
+            val dy = (ry - lcy).toFloat()
+            val dySq = dy * dy
+            val rowOff = ry * rw
+            for (rx in 0 until rw) {
+                val dx = (rx - lcx).toFloat()
+                val dist = sqrt(dx * dx + dySq)
+                if (dist >= radPx) continue
+                val normD = dist / radPx
+                val blend = if (normD <= hardInner) 1f else (1f - (normD - hardInner) / (1f - hardInner)).coerceIn(0f, 1f)
+                if (blend <= 0.01f) continue
+
+                var wSum = 0.0
+                var rSum = 0.0
+                var gSum = 0.0
+                var bSum = 0.0
+                var k = 0
+                while (k < ringSize) {
+                    val sx = ringX[k]
+                    val sy = ringY[k]
+                    val ddx = (rx - sx).toDouble()
+                    val ddy = (ry - sy).toDouble()
+                    val wt = 1.0 / (ddx * ddx + ddy * ddy + 12.0)
+                    wSum += wt
+                    rSum += ringR[k] * wt
+                    gSum += ringG[k] * wt
+                    bSum += ringB[k] * wt
+                    k += sampleStep
+                }
+                if (wSum <= 1e-6) continue
+                val estR = (rSum / wSum).toFloat()
+                val estG = (gSum / wSum).toFloat()
+                val estB = (bSum / wSum).toFloat()
+
+                // Subtle deterministic micro-texture from the opposing ring side so healed spots never look plastic
+                val mirrorX = (lcx + (lcx - rx) * 1.45f).roundToInt().coerceIn(0, rw - 1)
+                val mirrorY = (lcy + (lcy - ry) * 1.45f).roundToInt().coerceIn(0, rh - 1)
+                val mDist = hypot((mirrorX - lcx).toFloat(), (mirrorY - lcy).toFloat())
+                val texR: Float
+                val texG: Float
+                val texB: Float
+                if (mDist >= innerR && Color.alpha(srcBuf[mirrorY * rw + mirrorX]) > 16) {
+                    val mc = srcBuf[mirrorY * rw + mirrorX]
+                    val nL = srcBuf[mirrorY * rw + max(0, mirrorX - 1)]
+                    val nR = srcBuf[mirrorY * rw + min(rw - 1, mirrorX + 1)]
+                    val nT = srcBuf[max(0, mirrorY - 1) * rw + mirrorX]
+                    val nB = srcBuf[min(rh - 1, mirrorY + 1) * rw + mirrorX]
+                    val avgR = (Color.red(nL) + Color.red(nR) + Color.red(nT) + Color.red(nB)) * 0.25f
+                    val avgG = (Color.green(nL) + Color.green(nR) + Color.green(nT) + Color.green(nB)) * 0.25f
+                    val avgB = (Color.blue(nL) + Color.blue(nR) + Color.blue(nT) + Color.blue(nB)) * 0.25f
+                    texR = (Color.red(mc) - avgR) * 0.55f
+                    texG = (Color.green(mc) - avgG) * 0.55f
+                    texB = (Color.blue(mc) - avgB) * 0.55f
+                } else {
+                    texR = 0f; texG = 0f; texB = 0f
+                }
+
+                val origC = dstBuf[rowOff + rx]
+                val oa = Color.alpha(origC)
+                val outR = (Color.red(origC) * (1f - blend) + (estR + texR) * blend).roundToInt().coerceIn(0, 255)
+                val outG = (Color.green(origC) * (1f - blend) + (estG + texG) * blend).roundToInt().coerceIn(0, 255)
+                val outB = (Color.blue(origC) * (1f - blend) + (estB + texB) * blend).roundToInt().coerceIn(0, 255)
+                outBuf[rowOff + rx] = Color.argb(if (oa == 0) 255 else oa, outR, outG, outB)
+            }
+        }
+        mutable.setPixels(outBuf, 0, rw, x0, y0, rw, rh)
+        return mutable
+    }
+
+    /**
+     * Photoshop-style Healing Brush dab:
+     * Preserves source **texture & structure** while matching the destination area's **lighting & color**
+     * via ring mean offset harmonization (prevents obvious lighting patches on skin, paper, or paint).
+     */
+    fun healingBrushDab(
+        target: Bitmap,
+        srcNormX: Float,
+        srcNormY: Float,
+        dstNormX: Float,
+        dstNormY: Float,
+        radiusNorm: Float = 0.045f,
+        hardness: Float = 0.5f,
+        opacity: Float = 1f,
+        flow: Float = 1f,
+        sourceSnapshot: Bitmap? = null
+    ): Bitmap {
+        if (target.isRecycled) return target
+        val w = target.width
+        val h = target.height
+        val mutable = if (target.isMutable && target.config == Bitmap.Config.ARGB_8888) {
+            target
+        } else {
+            target.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        val sampleBmp = sourceSnapshot?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: mutable
+
+        val radPx = (radiusNorm * min(w, h)).coerceIn(6f, 110f)
+        val rInt = radPx.toInt() + 1
+        val cx = (dstNormX.coerceIn(0f, 1f) * (w - 1)).toInt()
+        val cy = (dstNormY.coerceIn(0f, 1f) * (h - 1)).toInt()
+        val dxOff = ((srcNormX - dstNormX) * (w - 1)).toInt()
+        val dyOff = ((srcNormY - dstNormY) * (h - 1)).toInt()
+
+        val x0 = max(0, cx - rInt)
+        val y0 = max(0, cy - rInt)
+        val x1 = min(w - 1, cx + rInt)
+        val y1 = min(h - 1, cy + rInt)
+        val roiW = x1 - x0 + 1
+        val roiH = y1 - y0 + 1
+        if (roiW <= 2 || roiH <= 2) return mutable
+
+        val dstBuf = IntArray(roiW * roiH)
+        mutable.getPixels(dstBuf, 0, roiW, x0, y0, roiW, roiH)
+
+        val sx0 = (x0 + dxOff).coerceIn(0, w - 1)
+        val sy0 = (y0 + dyOff).coerceIn(0, h - 1)
+        val sx1 = (x1 + dxOff).coerceIn(0, w - 1)
+        val sy1 = (y1 + dyOff).coerceIn(0, h - 1)
+        val srcRoiW = sx1 - sx0 + 1
+        val srcRoiH = sy1 - sy0 + 1
+        val srcBuf = IntArray(srcRoiW * srcRoiH)
+        sampleBmp.getPixels(srcBuf, 0, srcRoiW, sx0, sy0, srcRoiW, srcRoiH)
+
+        // Compute mean RGB along destination & source boundary rings for seamless lighting/tone transfer
+        var dSumR = 0.0; var dSumG = 0.0; var dSumB = 0.0
+        var sSumR = 0.0; var sSumG = 0.0; var sSumB = 0.0
+        var ringCount = 0
+        for (ry in 0 until roiH) {
+            val y = y0 + ry
+            val dy = (y - cy).toFloat()
+            val sy = (y + dyOff).coerceIn(sy0, sy1) - sy0
+            val srcRow = sy * srcRoiW
+            val dstRow = ry * roiW
+            for (rx in 0 until roiW) {
+                val x = x0 + rx
+                val dx = (x - cx).toFloat()
+                val dist = sqrt(dx * dx + dy * dy) / radPx
+                if (dist < 0.72f || dist > 1.0f) continue
+                val sx = (x + dxOff).coerceIn(sx0, sx1) - sx0
+                val dc = dstBuf[dstRow + rx]
+                val sc = srcBuf[srcRow + sx]
+                if (Color.alpha(dc) <= 16 || Color.alpha(sc) <= 16) continue
+                dSumR += Color.red(dc); dSumG += Color.green(dc); dSumB += Color.blue(dc)
+                sSumR += Color.red(sc); sSumG += Color.green(sc); sSumB += Color.blue(sc)
+                ringCount++
+            }
+        }
+        val shiftR = if (ringCount >= 4) ((dSumR - sSumR) / ringCount).toFloat().coerceIn(-110f, 110f) else 0f
+        val shiftG = if (ringCount >= 4) ((dSumG - sSumG) / ringCount).toFloat().coerceIn(-110f, 110f) else 0f
+        val shiftB = if (ringCount >= 4) ((dSumB - sSumB) / ringCount).toFloat().coerceIn(-110f, 110f) else 0f
+
+        val inner = hardness.coerceIn(0.05f, 0.96f) * 0.88f
+        val maxAlpha = (opacity.coerceIn(0.05f, 1f) * flow.coerceIn(0.08f, 1f)).coerceIn(0.04f, 1f)
+
+        for (ry in 0 until roiH) {
+            val y = y0 + ry
+            val dy = (y - cy).toFloat()
+            val dySq = dy * dy
+            val sy = (y + dyOff).coerceIn(sy0, sy1) - sy0
+            val srcRow = sy * srcRoiW
+            val dstRow = ry * roiW
+            for (rx in 0 until roiW) {
+                val x = x0 + rx
+                val dx = (x - cx).toFloat()
+                val dist = sqrt(dx * dx + dySq) / radPx
+                if (dist >= 1f) continue
+
+                val falloff = if (dist <= inner) 1f else (1f - (dist - inner) / (1f - inner)).coerceIn(0f, 1f)
+                // Smooth radial ramp prevents hard seam at perimeter while keeping center crisp
+                val smoothFalloff = falloff * falloff * (3f - 2f * falloff)
+                val brushA = smoothFalloff * maxAlpha
+
+                val sx = (x + dxOff).coerceIn(sx0, sx1) - sx0
+                val srcC = srcBuf[srcRow + sx]
+                val sa = (Color.alpha(srcC) / 255f) * brushA
+                if (sa <= 0.004f) continue
+
+                val dstC = dstBuf[dstRow + rx]
+                val da = Color.alpha(dstC) / 255f
+                val outA = max(da, sa)
+                if (outA <= 0.004f) continue
+
+                // Bias source color shift smoothly so inner pixels adopt destination lighting
+                val biasStrength = (1f - (dist * 0.25f)).coerceIn(0.65f, 1f)
+                val sr = (Color.red(srcC) + shiftR * biasStrength).coerceIn(0f, 255f)
+                val sg = (Color.green(srcC) + shiftG * biasStrength).coerceIn(0f, 255f)
+                val sb = (Color.blue(srcC) + shiftB * biasStrength).coerceIn(0f, 255f)
+
+                val dr = Color.red(dstC).toFloat()
+                val dg = Color.green(dstC).toFloat()
+                val db = Color.blue(dstC).toFloat()
+
+                val outR = (dr * (1f - sa) + sr * sa).roundToInt().coerceIn(0, 255)
+                val outG = (dg * (1f - sa) + sg * sa).roundToInt().coerceIn(0, 255)
+                val outB = (db * (1f - sa) + sb * sa).roundToInt().coerceIn(0, 255)
+
+                dstBuf[dstRow + rx] = Color.argb((outA * 255f).roundToInt().coerceIn(0, 255), outR, outG, outB)
+            }
+        }
+        mutable.setPixels(dstBuf, 0, roiW, x0, y0, roiW, roiH)
+        return mutable
+    }
+
+    /**
      * Fast ROI-only feathered Clone Stamp dab with SrcOver alpha compositing.
      * Pass [sourceSnapshot] from stroke start to avoid copying newly painted pixels onto themselves.
      */
@@ -474,6 +1026,7 @@ object PatchRemoveEngine {
         radiusNorm: Float = 0.045f,
         hardness: Float = 0.55f,
         opacity: Float = 1f,
+        flow: Float = 1f,
         sourceSnapshot: Bitmap? = null
     ): Bitmap {
         if (target.isRecycled) return target
@@ -514,7 +1067,7 @@ object PatchRemoveEngine {
         sampleBmp.getPixels(srcBuf, 0, srcRoiW, sx0, sy0, srcRoiW, srcRoiH)
 
         val inner = hardness.coerceIn(0.05f, 0.98f) * 0.9f
-        val maxAlpha = opacity.coerceIn(0.05f, 1f)
+        val maxAlpha = (opacity.coerceIn(0.05f, 1f) * flow.coerceIn(0.08f, 1f)).coerceIn(0.04f, 1f)
 
         for (ry in 0 until roiH) {
             val y = y0 + ry

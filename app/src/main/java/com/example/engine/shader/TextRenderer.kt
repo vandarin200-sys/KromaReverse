@@ -90,7 +90,7 @@ object TextRenderer {
     ): MeasuredBox {
         val scale = (refWidthPx / 960f).coerceAtLeast(0.05f)
         val fontSize = (state.fontSizePx * scale).coerceAtLeast(8f)
-        val padding = if (state.bgEnabled) (state.bgPaddingPx * scale).coerceAtLeast(4f) else (8f * scale)
+        val padding = if (state.bgEnabled) (state.bgPaddingPx * scale).coerceAtLeast(4f) else (6f * scale)
         val maxBoxW = (state.boxWidthNorm * refWidthPx).coerceAtLeast(fontSize * 1.4f + padding * 2f)
         val wrapW = (maxBoxW - padding * 2f).coerceAtLeast(fontSize).roundToInt()
 
@@ -150,7 +150,7 @@ object TextRenderer {
                 )
             } else {
                 // Multi-line: keep wrapW when user aligns left/center/right across lines, but measure tight box width
-                val tightW = maxLineW.roundToInt().coerceAtLeast(1)
+                val tightW = kotlin.math.ceil(maxLineW.toDouble()).toInt().coerceAtLeast(1)
                 var offsetCursor = 0
                 paragraphs.map { para ->
                     val safePara = para.ifEmpty { " " }

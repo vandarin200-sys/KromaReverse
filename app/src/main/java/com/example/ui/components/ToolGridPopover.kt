@@ -25,8 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.AutoFixOff
+import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material.icons.rounded.BackHand
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Category
@@ -114,6 +116,8 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
             icon = Icons.Rounded.AutoFixNormal,
             groupTools = listOf(
                 CanvasTool.REMOVE,
+                CanvasTool.SPOT_HEAL,
+                CanvasTool.HEALING_BRUSH,
                 CanvasTool.CLONE,
                 CanvasTool.DODGE,
                 CanvasTool.BURN,
@@ -173,7 +177,13 @@ private val PopoverToolGridRows: List<List<PopoverToolEntry>> = listOf(
 /** Shared tool group sets so UI visibility checks stay consistent across all surfaces. */
 val PaintGroupTools: List<CanvasTool> = listOf(CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE)
 val RetouchGroupTools: List<CanvasTool> = listOf(
-    CanvasTool.REMOVE, CanvasTool.CLONE, CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE
+    CanvasTool.REMOVE,
+    CanvasTool.SPOT_HEAL,
+    CanvasTool.HEALING_BRUSH,
+    CanvasTool.CLONE,
+    CanvasTool.DODGE,
+    CanvasTool.BURN,
+    CanvasTool.SPONGE
 )
 val SelectionGroupTools: List<CanvasTool> = listOf(
     CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.LASSO, CanvasTool.MAGIC_SELECT
@@ -219,6 +229,8 @@ fun iconForCanvasTool(tool: CanvasTool): ImageVector = when (tool) {
     CanvasTool.BRUSH -> Icons.Rounded.Draw
     CanvasTool.ERASER -> Icons.Rounded.AutoFixOff
     CanvasTool.REMOVE -> Icons.Rounded.AutoFixNormal
+    CanvasTool.SPOT_HEAL -> Icons.Rounded.AutoFixHigh
+    CanvasTool.HEALING_BRUSH -> Icons.Rounded.Healing
     CanvasTool.CLONE -> Icons.Rounded.ControlPointDuplicate
     CanvasTool.DODGE -> Icons.Rounded.WbSunny
     CanvasTool.BURN -> Icons.Rounded.DarkMode

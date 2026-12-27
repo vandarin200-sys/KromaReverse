@@ -138,6 +138,9 @@ fun BottomToolBar(
     brushColor: Int,
     brushMaskMode: Boolean = false,
     removePointCount: Int,
+    removeSettings: com.example.engine.retouch.RemoveToolSettings = com.example.engine.retouch.RemoveToolSettings(),
+    removePreview: com.example.engine.retouch.RemovePreviewState? = null,
+    removeProcessingActive: Boolean = false,
     cloneSourceLocked: Boolean,
     cloneSettingSource: Boolean = false,
     toneRange: ToneRange = ToneRange.MIDTONES,
@@ -194,6 +197,13 @@ fun BottomToolBar(
     onUndoRemoveStroke: () -> Unit,
     onApplyRemove: () -> Unit,
     onClearRemove: () -> Unit,
+    onToggleRemoveEraseMask: () -> Unit = {},
+    onCycleRemoveMode: () -> Unit = {},
+    onOpenRetouchSettings: () -> Unit = {},
+    onToggleRemovePreviewCompare: () -> Unit = {},
+    onRerunRemovePreview: () -> Unit = {},
+    onDiscardRemovePreview: () -> Unit = {},
+    onCommitRemovePreview: () -> Unit = {},
     onPickCloneSource: () -> Unit,
     onToggleCloneLock: () -> Unit,
     onToggleMaskMode: () -> Unit,
@@ -329,9 +339,21 @@ fun BottomToolBar(
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
 
-            // Active Remove-object stroke commit actions (shown only after strokes are painted)
+            // Pending non-destructive Remove Before/After preview bar (takes priority)
+            removePreview != null -> {
+                RemovePreviewBar(
+                    preview = removePreview,
+                    onToggleCompare = onToggleRemovePreviewCompare,
+                    onRerun = onRerunRemovePreview,
+                    onDiscard = onDiscardRemovePreview,
+                    onCommit = onCommitRemovePreview
+                )
+                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+            }
+
+            // Enhanced Remove-object contextual bar (Mask / Erase Mask / Mode / Settings / Apply)
             !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
-                activeTool == CanvasTool.REMOVE && removePointCount > 0 -> {
+                (activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.HEALING_BRUSH || activeTool == CanvasTool.CLONE) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -342,9 +364,41 @@ fun BottomToolBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
-                    StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
-                    StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
+                    if (activeTool == CanvasTool.REMOVE) {
+                        StudioPillButton(
+                            text = if (removeSettings.eraseMaskMode) "Hapus Mask" else "Kuas Mask",
+                            selected = removeSettings.eraseMaskMode,
+                            onClick = onToggleRemoveEraseMask,
+                            tag = "remove_erase_mask_toggle"
+                        )
+                        StudioPillButton(
+                            text = removeSettings.algorithmMode.label,
+                            selected = false,
+                            onClick = onCycleRemoveMode,
+                            tag = "remove_mode_cycle_btn"
+                        )
+                        StudioPillButton("AI", false, onOpenRetouchSettings, "remove_settings_btn")
+                        if (removePointCount > 0 && !removeProcessingActive) {
+                            Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                            StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
+                            StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
+                            StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
+                        }
+                    } else {
+                        StudioPillButton(
+                            text = if (cloneSettingSource) "Pilih Sumber…" else "Sumber",
+                            selected = cloneSettingSource,
+                            onClick = onPickCloneSource,
+                            tag = "clone_pick_source_btn"
+                        )
+                        StudioPillButton(
+                            text = if (cloneSourceLocked) "Tetap" else "Sejajar",
+                            selected = cloneSourceLocked,
+                            onClick = onToggleCloneLock,
+                            tag = "clone_lock_toggle_btn"
+                        )
+                        StudioPillButton("Opsi", false, onOpenRetouchSettings, "retouch_settings_btn")
+                    }
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }

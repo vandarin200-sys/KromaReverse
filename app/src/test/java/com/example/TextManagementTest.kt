@@ -500,4 +500,65 @@ class TextManagementTest {
         val (_, styles, _) = TextManagementRepository.importStylesJson(json).getOrThrow()
         assertTrue(styles.first().allCaps)
     }
+
+    @Test
+    fun `text tool detaches selection on outside tap and creates next text layer above current`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = KromaViewModel(app)
+        vm.createBlankProject(800, 1000, "DetachTextTest")
+        vm.selectTool(com.example.engine.model.CanvasTool.TEXT)
+
+        // 1. Tap empty canvas -> shows floating "Tambah Teks" prompt
+        vm.handleTextToolCanvasTap(0.5f, 0.35f)
+        assertNotNull(vm.uiState.value.pendingAddTextNorm)
+        assertNull(vm.uiState.value.activeTextEditor)
+
+        // 2. Confirm prompt -> opens new text editor, type "test", commit
+        vm.confirmAddTextAtPrompt()
+        assertNull(vm.uiState.value.pendingAddTextNorm)
+        assertNotNull(vm.uiState.value.activeTextEditor)
+        vm.updateTextEditor { it.copy(text = "test") }
+        vm.commitTextEditor()
+        var wait = 0
+        while (vm.uiState.value.activeTextEditor != null && wait < 200) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25)
+            wait++
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val firstLayerId = vm.uiState.value.selectedLayerId
+        assertNotNull(firstLayerId)
+        assertFalse(vm.uiState.value.textSelectionDetached)
+
+        // 3. Tap outside text box -> detaches rectangle while KEEPING selectedLayerId on first text layer
+        vm.handleTextToolCanvasTap(0.92f, 0.92f)
+        assertTrue(vm.uiState.value.textSelectionDetached)
+        assertEquals(firstLayerId, vm.uiState.value.selectedLayerId)
+        assertNull(vm.uiState.value.pendingAddTextNorm)
+
+        // 4. Tap empty canvas again -> shows "Tambah Teks" prompt
+        vm.handleTextToolCanvasTap(0.5f, 0.7f)
+        assertNotNull(vm.uiState.value.pendingAddTextNorm)
+
+        // 5. Confirm prompt and commit second text layer -> inserted strictly ABOVE first text layer
+        vm.confirmAddTextAtPrompt()
+        vm.updateTextEditor { it.copy(text = "baru") }
+        vm.commitTextEditor()
+        wait = 0
+        while (vm.uiState.value.activeTextEditor != null && wait < 200) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25)
+            wait++
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val layers = vm.uiState.value.document!!.layers
+        val secondLayerId = vm.uiState.value.selectedLayerId!!
+        val idx1 = layers.indexOfFirst { it.id == firstLayerId }
+        val idx2 = layers.indexOfFirst { it.id == secondLayerId }
+        assertTrue("Expected first text layer to remain", idx1 >= 0)
+        assertEquals("Expected second text layer directly above first", idx1 + 1, idx2)
+        assertFalse(vm.uiState.value.textSelectionDetached)
+    }
 }

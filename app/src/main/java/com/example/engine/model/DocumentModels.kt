@@ -797,6 +797,8 @@ enum class CanvasTool(val label: String) {
     BRUSH("Kuas"),
     ERASER("Hapus"),
     REMOVE("Hapus Objek"),
+    SPOT_HEAL("Spot Heal"),
+    HEALING_BRUSH("Healing"),
     CLONE("Clone"),
     DODGE("Dodge"),
     BURN("Burn"),

@@ -55,14 +55,24 @@ import com.example.engine.comic.ComicPanelPreset
 import com.example.engine.comic.ComicSheetTab
 import com.example.engine.comic.SpeechBubbleStyle
 import com.example.engine.comic.VectorPathState
+import com.example.engine.retouch.LocalAiModelInfo
+import com.example.engine.retouch.LocalAiModelKind
+import com.example.engine.retouch.OnnxLamaEngine
+import com.example.engine.retouch.PatchRemoveEngine
 import com.example.engine.retouch.PerspectiveTransformEngine
 import com.example.engine.retouch.QuadCornersNorm
 import com.example.engine.retouch.QuadTransformMode
 import com.example.engine.retouch.QuadTransformState
+import com.example.engine.retouch.RemoveAlgorithmMode
+import com.example.engine.retouch.RemovePreviewState
+import com.example.engine.retouch.RemoveProcessingState
+import com.example.engine.retouch.RemoveToolSettings
+import com.example.engine.retouch.RetouchQualityPreset
 import com.example.engine.retouch.SpongeMode
 import com.example.engine.retouch.ToneRange
 import com.example.engine.retouch.ToneRetouchEngine
 import com.example.engine.retouch.ToneRetouchMode
+import java.util.concurrent.atomic.AtomicBoolean
 import com.example.engine.model.ActionOp
 import com.example.engine.model.ActionPlaybackReport
 import com.example.engine.model.ActionSet
@@ -219,6 +229,12 @@ data class KromaUiState(
     val removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
     val removeBrushRadiusNorm: Float = 0.048f,
     val showRetouchMaskOverlay: Boolean = true,
+    val removeToolSettings: RemoveToolSettings = RemoveToolSettings(),
+    val removeProcessing: RemoveProcessingState = RemoveProcessingState(),
+    val removePreview: RemovePreviewState? = null,
+    val retouchSettingsOpen: Boolean = false,
+    val localAiModels: List<LocalAiModelInfo> = emptyList(),
+    val activeOnnxModelId: String? = null,
     val cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
     val cloneSourceLocked: Boolean = false,
     val cloneSettingSource: Boolean = false,
@@ -251,6 +267,10 @@ data class KromaUiState(
     // Post-commit interactive rotate/resize/move state for the currently selected TYPE_LAYER
     val activeTextTransform: TextBoxState? = null,
     val transformingTextLayerId: String? = null,
+    // True when user taps outside the active text rectangle to detach/hide it while staying on the text layer
+    val textSelectionDetached: Boolean = false,
+    // Anchors the floating "Tambah Teks" tooltip pill after tapping empty canvas in Text tool
+    val pendingAddTextNorm: Pair<Float, Float>? = null,
     // Remembered active font applied automatically when creating new text layers
     val lastUsedFontOption: com.example.engine.model.TextFontOption = com.example.engine.model.TextFontOption.SANS_BOLD,
     val lastUsedCustomFontId: String? = null,
@@ -359,12 +379,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var textTransformInitialDoc: KromaDocument? = null
     private val removeStrokeHistory = mutableListOf<Int>()
     private var lastRemoveNorm: Pair<Float, Float>? = null
+    private var removeJob: Job? = null
+    private var removeCancelled = AtomicBoolean(false)
+    private var lastAppliedRemovePoints: List<Pair<Float, Float>> = emptyList()
+    private var lastAppliedRemoveLayerId: String? = null
     private var cloneStrokeStarted = false
     private var cloneStrokeDstStart: Pair<Float, Float>? = null
     private var cloneStrokeSrcStart: Pair<Float, Float>? = null
     private var cloneSourceSnapshot: Bitmap? = null
     private var cloneWorkingBitmap: Bitmap? = null
     private var cloneTargetLayerIdx: Int = -1
+    private var spotHealStrokeStarted = false
+    private var spotHealWorkingBitmap: Bitmap? = null
+    private var spotHealTargetLayerIdx: Int = -1
     private var toneStrokeStarted = false
     private var toneWorkingBitmap: Bitmap? = null
     private var toneTargetLayerIdx: Int = -1
@@ -424,6 +451,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     textQueueUndoMeta[it.id]?.clear()
                     textQueueRedoMeta[it.id]?.clear()
                 }
+                OnnxLamaEngine.release()
                 if (level >= 20) {
                     val cacheDir = getApplication<Application>().cacheDir
                     viewModelScope.launch(Dispatchers.IO) {
@@ -442,6 +470,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             level >= 10 -> {
                 // RUNNING_LOW: keep at most 1 WARM proxy and halve pool/brush caches
+                OnnxLamaEngine.release()
                 BufferPool.trimTo(adaptiveBudget.maxBufferPoolBytes / 2L)
                 trimBrushPreviewCache(clearAll = false)
                 timelapseByDoc.keys.toList().filter { it != activeId }.forEach { timelapseByDoc.remove(it) }
@@ -476,6 +505,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         timelapseJob?.cancel()
         hudJob?.cancel()
         filterPreviewJob?.cancel()
+        removeJob?.cancel()
+        removeCancelled.set(true)
+        OnnxLamaEngine.release()
         warmProxyCache.clear()
         sessionDocCache.clear()
         undoStacks.clear()
@@ -1380,6 +1412,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         activeTextEditor = if (resolvedTool == CanvasTool.TEXT) it.activeTextEditor else null,
                         activeTextTransform = if (resolvedTool == CanvasTool.TEXT || resolvedTool == CanvasTool.PAN) it.activeTextTransform else null,
                         transformingTextLayerId = if (resolvedTool == CanvasTool.TEXT || resolvedTool == CanvasTool.PAN) it.transformingTextLayerId else null,
+                        textSelectionDetached = if (resolvedTool == CanvasTool.TEXT) false else it.textSelectionDetached,
+                        pendingAddTextNorm = if (resolvedTool == CanvasTool.TEXT) it.pendingAddTextNorm else null,
                         maskPaintReveal = if (resolvedTool == CanvasTool.ERASER) false else it.maskPaintReveal,
                         cloneSettingSource = if (resolvedTool == CanvasTool.CLONE) it.cloneSettingSource else false,
                         cropFrame = if (resolvedTool == CanvasTool.CROP) CropFrameState() else it.cropFrame,
@@ -1387,7 +1421,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 when (resolvedTool) {
-                    CanvasTool.TEXT -> showHud("Ketuk kanvas sekali untuk teks")
+                    CanvasTool.TEXT -> showHud("Ketuk teks untuk memilih, ketuk kosong untuk tambah")
                     CanvasTool.BRUSH -> showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Kuas siap · gambar di kanvas")
                     CanvasTool.FILL -> showHud("Ketuk area di kanvas untuk mengisi warna")
                     CanvasTool.MAGIC_SELECT -> showHud("Ketuk area warna yang ingin diseleksi")
@@ -1470,6 +1504,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 selectedLayerId = id,
                 activeTextTransform = if (hadTransform) null else it.activeTextTransform,
                 transformingTextLayerId = if (hadTransform) null else it.transformingTextLayerId,
+                textSelectionDetached = false,
+                pendingAddTextNorm = null,
                 lastUsedFontOption = selectedTextState?.fontOption ?: it.lastUsedFontOption,
                 lastUsedCustomFontId = if (selectedTextState != null) selectedTextState.customFontId else it.lastUsedCustomFontId,
                 lastUsedCustomFontName = if (selectedTextState != null) selectedTextState.customFontName else it.lastUsedCustomFontName,
@@ -2543,55 +2579,173 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (hitExisting != null) {
             editTextLayer(hitExisting.id)
         } else {
-            textEditInitialDoc = null
-            val validCustom = state.lastUsedCustomFontId?.let { cid ->
-                state.customFonts.firstOrNull { it.id == cid }
-            }
-            val tm = state.textManagement
-            val base = TextBoxState(
-                id = UUID.randomUUID().toString(),
-                editingLayerId = null,
-                text = "",
-                centerNormX = TextScriptEngine.safeNormCenter(normX),
-                centerNormY = TextScriptEngine.safeNormCenter(normY),
-                align = tm.settings.defaultAlign,
-                textColor = state.activeBrushColor,
-                fontOption = state.lastUsedFontOption,
-                customFontId = validCustom?.id,
-                customFontName = validCustom?.name,
-                fontWeight = state.lastUsedFontWeight,
-                bold = state.lastUsedBold,
-                italic = state.lastUsedItalic,
-                activeTab = TextPanelTab.TEXT
+            openNewTextEditorAt(normX, normY)
+        }
+    }
+
+    /**
+     * ibisPaint-style single-tap Text Tool handler:
+     * - If a text rectangle is currently attached (visible) and user taps outside it:
+     *   detaches/hides the rectangle EVEN while staying on the text layer!
+     * - If detached and user taps directly on an existing text layer: selects and re-attaches its rectangle.
+     * - If detached (or on a non-text layer) and user taps empty canvas: shows the floating "Tambah Teks" pill
+     *   at the tapped location. Tapping that pill opens a new text layer directly above the current layer.
+     */
+    fun handleTextToolCanvasTap(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        if (state.activeTextEditor != null || isCommittingText) return
+
+        val docW = doc.width.toFloat().coerceAtLeast(1f)
+        val docH = doc.height.toFloat().coerceAtLeast(1f)
+        val tapX = normX * docW
+        val tapY = normY * docH
+
+        val hitExisting = doc.layers.lastOrNull { layer ->
+            if (!layer.visible || layer.locked || layer.kind != LayerKind.TYPE_LAYER) return@lastOrNull false
+            val ts = layer.textState ?: return@lastOrNull false
+            val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
+            val m = ts.buildTransformMatrix(0f, 0f, docW, docH)
+            m.containsScreenPoint(
+                screenX = tapX,
+                screenY = tapY,
+                unscaledHalfW = measured.widthPx * 0.5f,
+                unscaledHalfH = measured.heightPx * 0.5f,
+                extraPadPx = docW * 0.025f
             )
+        }
 
-            // Smart Text Insertion when Auto Text Insertion is enabled and an unprocessed queue line exists
-            val smartLine = if (tm.settings.autoTextInsertion) pickActiveQueueLineForInsertion(tm) else null
-            val initial = if (smartLine != null) {
-                buildSmartTextStateForLine(base, smartLine, tm, docW)
-            } else {
-                base
-            }
+        val currentSelectedText = doc.layers.firstOrNull {
+            it.id == state.selectedLayerId &&
+                it.kind == LayerKind.TYPE_LAYER &&
+                it.visible &&
+                !it.locked &&
+                it.textState != null &&
+                it.textState.text.isNotEmpty()
+        }
+        val isAttachedToText = currentSelectedText != null && !state.textSelectionDetached
 
-            _uiState.update {
-                it.copy(
-                    activeTextEditor = initial,
-                    textManagement = if (smartLine != null && smartLine.index != it.textManagement.activeLineIndex) {
-                        it.textManagement.copy(
-                            activeLineIndex = smartLine.index,
-                            activePageNumber = smartLine.pageNumber
+        when {
+            isAttachedToText && hitExisting != null -> {
+                if (hitExisting.id == currentSelectedText.id) {
+                    editTextLayer(hitExisting.id)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            selectedLayerId = hitExisting.id,
+                            textSelectionDetached = false,
+                            pendingAddTextNorm = null
                         )
-                    } else it.textManagement,
-                    drawerExpanded = false,
-                    toolPopoverOpen = false,
-                    colorPickerOpen = false,
-                    activeInspector = ActiveInspector.NONE
-                )
+                    }
+                }
             }
-            if (smartLine != null) {
-                val pfx = smartLine.matchedPrefixText?.let { "$it → " } ?: ""
-                showHud("Teks antrean dimasukkan · $pfx${smartLine.cleanText.take(20)}")
+            isAttachedToText -> {
+                // Tapping outside detaches the text rectangle while keeping selectedLayerId on the current text layer
+                // so the next new text layer created sits right ABOVE it.
+                _uiState.update {
+                    it.copy(
+                        textSelectionDetached = true,
+                        pendingAddTextNorm = null
+                    )
+                }
             }
+            hitExisting != null -> {
+                // Re-attach the tapped text layer's dashed rectangle
+                _uiState.update {
+                    it.copy(
+                        selectedLayerId = hitExisting.id,
+                        textSelectionDetached = false,
+                        pendingAddTextNorm = null
+                    )
+                }
+            }
+            else -> {
+                // Show floating "Tambah Teks" tooltip at tapped spot
+                _uiState.update {
+                    it.copy(
+                        pendingAddTextNorm = TextScriptEngine.safeNormCenter(normX) to TextScriptEngine.safeNormCenter(normY)
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmAddTextAtPrompt() {
+        val pt = _uiState.value.pendingAddTextNorm ?: return
+        _uiState.update { it.copy(pendingAddTextNorm = null) }
+        openNewTextEditorAt(pt.first, pt.second)
+    }
+
+    fun dismissAddTextPrompt() {
+        if (_uiState.value.pendingAddTextNorm != null) {
+            _uiState.update { it.copy(pendingAddTextNorm = null) }
+        }
+    }
+
+    fun detachTextSelection() {
+        _uiState.update {
+            it.copy(
+                textSelectionDetached = true,
+                pendingAddTextNorm = null
+            )
+        }
+    }
+
+    private fun openNewTextEditorAt(normX: Float, normY: Float) {
+        val state = _uiState.value
+        if (state.activeTextEditor != null || isCommittingText) return
+        val doc = state.document ?: return
+        val docW = doc.width.toFloat().coerceAtLeast(1f)
+        textEditInitialDoc = null
+        val validCustom = state.lastUsedCustomFontId?.let { cid ->
+            state.customFonts.firstOrNull { it.id == cid }
+        }
+        val tm = state.textManagement
+        val base = TextBoxState(
+            id = UUID.randomUUID().toString(),
+            editingLayerId = null,
+            text = "",
+            centerNormX = TextScriptEngine.safeNormCenter(normX),
+            centerNormY = TextScriptEngine.safeNormCenter(normY),
+            align = tm.settings.defaultAlign,
+            textColor = state.activeBrushColor,
+            fontOption = state.lastUsedFontOption,
+            customFontId = validCustom?.id,
+            customFontName = validCustom?.name,
+            fontWeight = state.lastUsedFontWeight,
+            bold = state.lastUsedBold,
+            italic = state.lastUsedItalic,
+            activeTab = TextPanelTab.TEXT
+        )
+
+        // Smart Text Insertion when Auto Text Insertion is enabled and an unprocessed queue line exists
+        val smartLine = if (tm.settings.autoTextInsertion) pickActiveQueueLineForInsertion(tm) else null
+        val initial = if (smartLine != null) {
+            buildSmartTextStateForLine(base, smartLine, tm, docW)
+        } else {
+            base
+        }
+
+        _uiState.update {
+            it.copy(
+                activeTextEditor = initial,
+                textSelectionDetached = false,
+                pendingAddTextNorm = null,
+                textManagement = if (smartLine != null && smartLine.index != it.textManagement.activeLineIndex) {
+                    it.textManagement.copy(
+                        activeLineIndex = smartLine.index,
+                        activePageNumber = smartLine.pageNumber
+                    )
+                } else it.textManagement,
+                drawerExpanded = false,
+                toolPopoverOpen = false,
+                colorPickerOpen = false,
+                activeInspector = ActiveInspector.NONE
+            )
+        }
+        if (smartLine != null) {
+            val pfx = smartLine.matchedPrefixText?.let { "$it → " } ?: ""
+            showHud("Teks antrean dimasukkan · $pfx${smartLine.cleanText.take(20)}")
         }
     }
 
@@ -2613,6 +2767,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 activeTextEditor = editor,
                 activeTextTransform = null,
                 transformingTextLayerId = null,
+                textSelectionDetached = false,
+                pendingAddTextNorm = null,
                 lastUsedFontOption = ts.fontOption,
                 lastUsedCustomFontId = ts.customFontId,
                 lastUsedCustomFontName = ts.customFontName,
@@ -2767,6 +2923,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(
                         activeTextEditor = null,
                         selectedLayerId = targetId,
+                        textSelectionDetached = false,
+                        pendingAddTextNorm = null,
                         lastUsedFontOption = editor.fontOption,
                         lastUsedCustomFontId = editor.customFontId,
                         lastUsedCustomFontName = editor.customFontName,
@@ -3777,17 +3935,132 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Sumber Clone diatur")
     }
 
+    fun toggleRetouchSettingsSheet(open: Boolean) {
+        if (open) refreshLocalAiModels()
+        _uiState.update { it.copy(retouchSettingsOpen = open) }
+    }
+
+    fun updateRemoveToolSettings(settings: RemoveToolSettings) {
+        _uiState.update {
+            it.copy(
+                removeToolSettings = settings,
+                cloneSourceLocked = !settings.cloneAligned
+            )
+        }
+    }
+
+    fun toggleRemoveEraseMaskMode() {
+        _uiState.update { s ->
+            val next = !s.removeToolSettings.eraseMaskMode
+            s.copy(removeToolSettings = s.removeToolSettings.copy(eraseMaskMode = next))
+        }
+    }
+
+    fun cycleRemoveAlgorithmMode() {
+        val entries = RemoveAlgorithmMode.entries
+        _uiState.update { s ->
+            val idx = entries.indexOf(s.removeToolSettings.algorithmMode)
+            val next = entries[(idx + 1) % entries.size]
+            s.copy(removeToolSettings = s.removeToolSettings.copy(algorithmMode = next))
+        }
+        val label = _uiState.value.removeToolSettings.algorithmMode.label
+        showHud("Mode Hapus: $label")
+    }
+
+    fun refreshLocalAiModels() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val models = OnnxLamaEngine.listAvailableModels(ctx)
+            _uiState.update { s ->
+                val activeId = s.activeOnnxModelId
+                val stillValid = activeId != null && models.any { it.id == activeId && it.kind == LocalAiModelKind.LAMA_ONNX }
+                val autoOnnx = if (stillValid) activeId else models.firstOrNull { it.kind == LocalAiModelKind.LAMA_ONNX }?.id
+                s.copy(localAiModels = models, activeOnnxModelId = autoOnnx)
+            }
+        }
+    }
+
+    fun selectActiveOnnxModel(modelId: String?) {
+        if (modelId == null) OnnxLamaEngine.release()
+        _uiState.update { it.copy(activeOnnxModelId = modelId) }
+        val name = _uiState.value.localAiModels.firstOrNull { it.id == modelId }?.name ?: "Hybrid Rust Lokal"
+        showHud("Mesin AI: $name")
+    }
+
+    fun importLocalAiModel(context: Context, uri: Uri) {
+        val displayName = resolveDisplayName(context, uri)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    removeProcessing = RemoveProcessingState(
+                        active = true,
+                        stageLabel = "Menyalin & memvalidasi model lokal…",
+                        progress = 0.35f,
+                        engineBadge = "Offline Import",
+                        canCancel = false,
+                        indeterminate = true
+                    )
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                OnnxLamaEngine.importModelFromUri(context, uri, displayName)
+            }
+            _uiState.update { it.copy(removeProcessing = RemoveProcessingState()) }
+            result.onSuccess { info ->
+                refreshLocalAiModels()
+                if (info.kind == LocalAiModelKind.LAMA_ONNX) {
+                    _uiState.update { it.copy(activeOnnxModelId = info.id) }
+                }
+                showHud("Model lokal siap: ${info.name}")
+            }.onFailure { err ->
+                showHud(err.message ?: "Gagal mengimpor model lokal")
+            }
+        }
+    }
+
+    fun deleteLocalAiModel(info: LocalAiModelInfo) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = OnnxLamaEngine.deleteModel(info)
+            if (ok) {
+                refreshLocalAiModels()
+                withContext(Dispatchers.Main) {
+                    showHud("Model dihapus: ${info.name}")
+                }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
     fun beginRemoveStroke() {
         val count = _uiState.value.removeMaskPoints.size
-        if (removeStrokeHistory.isEmpty() || removeStrokeHistory.last() != count) {
-            removeStrokeHistory.add(count)
+        if (!_uiState.value.removeToolSettings.eraseMaskMode) {
+            if (removeStrokeHistory.isEmpty() || removeStrokeHistory.last() != count) {
+                removeStrokeHistory.add(count)
+            }
         }
         lastRemoveNorm = null
     }
 
     fun appendRemoveStrokePoint(normX: Float, normY: Float) {
+        val eraseMode = _uiState.value.removeToolSettings.eraseMaskMode
         _uiState.update { s ->
             val target = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
+            if (eraseMode) {
+                val r = s.removeBrushRadiusNorm.coerceAtLeast(0.02f) * 1.15f
+                val rSq = r * r
+                val filtered = s.removeMaskPoints.filterNot { pt ->
+                    val dx = pt.first - target.first
+                    val dy = pt.second - target.second
+                    dx * dx + dy * dy <= rSq
+                }
+                lastRemoveNorm = target
+                return@update s.copy(removeMaskPoints = filtered)
+            }
             val prev = lastRemoveNorm
             val added = if (prev != null) {
                 val dx = target.first - prev.first
@@ -3814,8 +4087,71 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearRemoveMask() {
         removeStrokeHistory.clear()
         lastRemoveNorm = null
-        _uiState.update { it.copy(removeMaskPoints = emptyList()) }
+        _uiState.update {
+            it.copy(
+                removeMaskPoints = emptyList(),
+                removeToolSettings = it.removeToolSettings.copy(eraseMaskMode = false)
+            )
+        }
         showHud("Masker hapus dibersihkan")
+    }
+
+    fun cancelRemoveProcessing() {
+        removeCancelled.set(true)
+        removeJob?.cancel()
+        _uiState.update { it.copy(removeProcessing = RemoveProcessingState(), isRendering = false) }
+        showHud("Proses hapus dibatalkan")
+    }
+
+    fun toggleRemovePreviewCompare() {
+        _uiState.update { s ->
+            val p = s.removePreview ?: return@update s
+            s.copy(removePreview = p.copy(showBefore = !p.showBefore))
+        }
+    }
+
+    fun discardRemovePreview() {
+        _uiState.update { it.copy(removePreview = null) }
+        showHud("Pratinjau dibatalkan")
+    }
+
+    fun commitRemovePreview() {
+        val state = _uiState.value
+        val preview = state.removePreview ?: return
+        val doc = state.document ?: return
+        val idx = doc.layers.indexOfFirst { it.id == preview.layerId }
+        if (idx < 0) {
+            _uiState.update { it.copy(removePreview = null) }
+            return
+        }
+        pushHistory(doc, "Hapus Objek")
+        val nextLayers = doc.layers.toMutableList()
+        nextLayers[idx] = nextLayers[idx].copy(bitmap = preview.resultBitmap)
+        val nextDoc = doc.copy(layers = nextLayers)
+        removeStrokeHistory.clear()
+        lastRemoveNorm = null
+        lastAppliedRemovePoints = emptyList()
+        lastAppliedRemoveLayerId = null
+        syncDocInState(nextDoc, markDirty = true) {
+            it.copy(removeMaskPoints = emptyList(), removePreview = null)
+        }
+        scheduleRender(nextDoc, immediate = true)
+        showHud("Disimpan (${preview.engineUsed}) · ${preview.layerName}")
+    }
+
+    fun rerunRemovePreview() {
+        val state = _uiState.value
+        val preview = state.removePreview ?: return
+        if (lastAppliedRemovePoints.isEmpty()) {
+            discardRemovePreview()
+            return
+        }
+        val doc = state.document ?: return
+        val idx = doc.layers.indexOfFirst { it.id == (lastAppliedRemoveLayerId ?: preview.layerId) }
+        if (idx < 0) return
+        val points = lastAppliedRemovePoints
+        _uiState.update { it.copy(removePreview = null, removeMaskPoints = points) }
+        applyRemoveStroke()
     }
 
     private fun resolveRetouchLayerIndex(doc: KromaDocument, selectedId: String?): Int? {
@@ -3860,42 +4196,158 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val srcBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
         val pointsSnapshot = state.removeMaskPoints.toList()
         val radiusNorm = state.removeBrushRadiusNorm
+        val settings = state.removeToolSettings
         val lutMap = state.luts.associateBy { it.id }
-        val hasNeighborLayers = doc.layers.size > 1
+        val hasNeighborLayers = settings.sampleAllLayers && doc.layers.size > 1
+        val activeOnnxPath = state.localAiModels
+            .firstOrNull { it.id == state.activeOnnxModelId && it.kind == LocalAiModelKind.LAMA_ONNX }
+            ?.filePath
+            ?: state.localAiModels.firstOrNull { it.kind == LocalAiModelKind.LAMA_ONNX }?.filePath
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRendering = true) }
-            pushHistory(doc, "Hapus Objek")
+        removeJob?.cancel()
+        removeCancelled = AtomicBoolean(false)
+        val cancelFlag = removeCancelled
+        lastAppliedRemovePoints = pointsSnapshot
+        lastAppliedRemoveLayerId = targetLayer.id
+
+        removeJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    removeProcessing = RemoveProcessingState(
+                        active = true,
+                        stageLabel = "Menyiapkan area & konteks…",
+                        progress = 0.04f,
+                        engineBadge = if (activeOnnxPath != null) "LaMa AI Lokal" else settings.algorithmMode.label,
+                        canCancel = true
+                    )
+                )
+            }
             val result = withContext(Dispatchers.Default) {
                 val contextBmp = if (hasNeighborLayers) {
                     CompositorEngine.composite(
                         doc = doc,
                         lutCatalog = lutMap,
-                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(adaptiveBudget.maxRemoveContextDim),
+                        maxDim = maxOf(srcBmp.width, srcBmp.height)
+                            .coerceAtMost(minOf(adaptiveBudget.maxRemoveContextDim, settings.qualityPreset.maxContextDim)),
                         showFallbackWireframe = false,
                         excludedLayerIds = setOf(targetLayer.id),
                         maxPixels = adaptiveBudget.previewMaxPixelsHq
                     )
                 } else null
-                val output = com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
+                val output = PatchRemoveEngine.removeMaskedRegionWithOptions(
                     source = srcBmp,
                     maskPointsNorm = pointsSnapshot,
                     brushRadiusNorm = radiusNorm,
-                    featherPx = 6,
-                    contextReference = contextBmp
+                    settings = settings,
+                    contextReference = contextBmp,
+                    activeOnnxModelPath = activeOnnxPath,
+                    cancelled = cancelFlag,
+                    onProgress = { progress, stageLabel, engineBadge ->
+                        if (!cancelFlag.get()) {
+                            _uiState.update { s ->
+                                s.copy(
+                                    removeProcessing = RemoveProcessingState(
+                                        active = true,
+                                        stageLabel = stageLabel,
+                                        progress = progress.coerceIn(0f, 1f),
+                                        engineBadge = engineBadge,
+                                        canCancel = true
+                                    )
+                                )
+                            }
+                        }
+                    }
                 )
                 contextBmp?.recycle()
                 output
             }
-            val nextLayers = doc.layers.toMutableList()
-            nextLayers[targetIdx] = targetLayer.copy(bitmap = result.bitmap)
-            val nextDoc = doc.copy(layers = nextLayers)
-            removeStrokeHistory.clear()
-            lastRemoveNorm = null
-            syncDocInState(nextDoc, markDirty = true) { it.copy(removeMaskPoints = emptyList()) }
-            scheduleRender(nextDoc, immediate = true)
-            showHud("Dihapus (${result.analysis.summaryLabel}) · ${targetLayer.name}")
+
+            _uiState.update { it.copy(removeProcessing = RemoveProcessingState()) }
+            if (result.cancelled || cancelFlag.get()) return@launch
+
+            if (settings.autoPreviewBeforeCommit) {
+                val fallbackMetrics = result.metrics ?: com.example.engine.retouch.RegionMetrics(
+                    holePixels = 0,
+                    holeFraction = 0f,
+                    edgeDensity = 0f,
+                    lowChromaRatio = 0f,
+                    isMangaLike = false,
+                    isHalftoneLike = false,
+                    isSmallSpot = false,
+                    isGradientOrFlat = false,
+                    recommendedMode = settings.algorithmMode
+                )
+                _uiState.update {
+                    it.copy(
+                        removePreview = RemovePreviewState(
+                            layerId = targetLayer.id,
+                            layerName = targetLayer.name,
+                            originalBitmap = srcBmp,
+                            resultBitmap = result.bitmap,
+                            engineUsed = result.engineTag,
+                            elapsedMs = result.elapsedMs,
+                            metrics = fallbackMetrics,
+                            showBefore = false
+                        )
+                    )
+                }
+                showHud("Pratinjau siap · ${result.engineTag} (${result.elapsedMs}ms)")
+            } else {
+                pushHistory(doc, "Hapus Objek")
+                val nextLayers = doc.layers.toMutableList()
+                nextLayers[targetIdx] = targetLayer.copy(bitmap = result.bitmap)
+                val nextDoc = doc.copy(layers = nextLayers)
+                removeStrokeHistory.clear()
+                lastRemoveNorm = null
+                syncDocInState(nextDoc, markDirty = true) { it.copy(removeMaskPoints = emptyList()) }
+                scheduleRender(nextDoc, immediate = true)
+                showHud("Dihapus (${result.engineTag}) · ${result.elapsedMs}ms")
+            }
         }
+    }
+
+    fun paintSpotHealStroke(normX: Float, normY: Float) {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val nx = normX.coerceIn(0f, 1f)
+        val ny = normY.coerceIn(0f, 1f)
+        val targetIdx = if (spotHealStrokeStarted && spotHealTargetLayerIdx in doc.layers.indices) {
+            spotHealTargetLayerIdx
+        } else {
+            resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
+        }
+        val targetLayer = doc.layers[targetIdx]
+        val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
+        if (!spotHealStrokeStarted) {
+            pushHistory(doc, "Spot Heal")
+            spotHealStrokeStarted = true
+            spotHealTargetLayerIdx = targetIdx
+            spotHealWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        val workBmp = spotHealWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
+            spotHealWorkingBitmap = it
+        }
+        val updated = PatchRemoveEngine.spotHealDab(
+            target = workBmp,
+            normX = nx,
+            normY = ny,
+            radiusNorm = state.removeBrushRadiusNorm.coerceIn(0.015f, 0.09f),
+            hardness = state.brushHardness.coerceIn(0.15f, 0.9f)
+        )
+        spotHealWorkingBitmap = updated
+        val nextLayers = doc.layers.toMutableList()
+        nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
+        val nextDoc = doc.copy(layers = nextLayers)
+        syncDocInState(nextDoc, markDirty = true)
+        scheduleRenderLive(nextDoc)
+    }
+
+    fun endSpotHealStroke() {
+        if (!spotHealStrokeStarted) return
+        spotHealStrokeStarted = false
+        spotHealWorkingBitmap = null
+        spotHealTargetLayerIdx = -1
+        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
     fun paintCloneStroke(normX: Float, normY: Float) {
@@ -3907,6 +4359,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             setCloneSource(nx, ny)
             return
         }
+        val isHealing = state.activeTool == CanvasTool.HEALING_BRUSH
         val targetIdx = if (cloneStrokeStarted && cloneTargetLayerIdx in doc.layers.indices) {
             cloneTargetLayerIdx
         } else {
@@ -3916,7 +4369,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
 
         if (!cloneStrokeStarted) {
-            pushHistory(doc, "Clone")
+            pushHistory(doc, if (isHealing) "Healing Brush" else "Clone")
             cloneStrokeStarted = true
             cloneTargetLayerIdx = targetIdx
             cloneStrokeDstStart = nx to ny
@@ -3941,17 +4394,34 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val workBmp = cloneWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
             cloneWorkingBitmap = it
         }
-        val updated = com.example.engine.retouch.PatchRemoveEngine.cloneStampDab(
-            target = workBmp,
-            srcNormX = sampleSrcX,
-            srcNormY = sampleSrcY,
-            dstNormX = nx,
-            dstNormY = ny,
-            radiusNorm = state.removeBrushRadiusNorm,
-            hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
-            opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
-            sourceSnapshot = cloneSourceSnapshot
-        )
+        val flow = state.removeToolSettings.cloneFlow.coerceIn(0.1f, 1f)
+        val updated = if (isHealing) {
+            PatchRemoveEngine.healingBrushDab(
+                target = workBmp,
+                srcNormX = sampleSrcX,
+                srcNormY = sampleSrcY,
+                dstNormX = nx,
+                dstNormY = ny,
+                radiusNorm = state.removeBrushRadiusNorm,
+                hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
+                opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
+                flow = flow,
+                sourceSnapshot = cloneSourceSnapshot
+            )
+        } else {
+            PatchRemoveEngine.cloneStampDab(
+                target = workBmp,
+                srcNormX = sampleSrcX,
+                srcNormY = sampleSrcY,
+                dstNormX = nx,
+                dstNormY = ny,
+                radiusNorm = state.removeBrushRadiusNorm,
+                hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
+                opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
+                flow = flow,
+                sourceSnapshot = cloneSourceSnapshot
+            )
+        }
         cloneWorkingBitmap = updated
         val nextLayers = doc.layers.toMutableList()
         nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
@@ -4802,7 +5272,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAppSettingsSheet(open: Boolean? = null) {
-        _uiState.update { it.copy(showAppSettingsSheet = open ?: !it.showAppSettingsSheet) }
+        val next = open ?: !_uiState.value.showAppSettingsSheet
+        if (next) refreshLocalAiModels()
+        _uiState.update { it.copy(showAppSettingsSheet = next) }
     }
 
     // -------------------------------------------------------------------------

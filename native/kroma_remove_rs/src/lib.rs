@@ -48,6 +48,30 @@ pub trait NeuralInpaintBackend {
     fn run_inpaint(&self, image: &mut ImageRgba, hole_mask: &[bool], excluded_donor: &[bool]) -> bool;
 }
 
+/// Reconstruction strategy matching Kotlin `RemoveAlgorithmMode` codes 1:1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoveMode {
+    Auto = 0,
+    LamaOnnx = 1,
+    Hybrid = 2,
+    PatchMatch = 3,
+    MangaLine = 4,
+    SpotFast = 5,
+}
+
+impl RemoveMode {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            1 => Self::LamaOnnx,
+            2 => Self::Hybrid,
+            3 => Self::PatchMatch,
+            4 => Self::MangaLine,
+            5 => Self::SpotFast,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// Default config tuned for mobile latency & sharp artwork edges.
 #[derive(Clone, Copy, Debug)]
 pub struct InpaintConfig {
@@ -56,6 +80,8 @@ pub struct InpaintConfig {
     pub poisson_iterations: usize,
     pub feather_px: usize,
     pub gradient_weight: f32,
+    pub mode: RemoveMode,
+    pub quality: u8, // 0 = fast preview, 1 = balanced, 2 = max quality
 }
 
 impl Default for InpaintConfig {
@@ -66,6 +92,8 @@ impl Default for InpaintConfig {
             poisson_iterations: 28,
             feather_px: 4,
             gradient_weight: 0.45,
+            mode: RemoveMode::Auto,
+            quality: 1,
         }
     }
 }
@@ -668,6 +696,79 @@ fn run_poisson_seamless_blend(
 /// 2. Loaded custom local `.krm` model pack (`model_pack::load_active_model_from_path`).
 /// 3. Built-in self-supervised local neural network (`local_ai`) + zero-speckle onion-peel
 ///    coherence synthesis + precomputed-guidance Poisson seamless blending.
+/// Lightweight ROI classifier distinguishing manga line art, halftone screentones, and small spots.
+fn classify_roi(img: &ImageRgba, hole_mask: &[bool], excluded_donor: &[bool]) -> RemoveMode {
+    let w = img.width;
+    let h = img.height;
+    let mut hole_px = 0usize;
+    let mut ring = 0usize;
+    let mut low_chroma = 0usize;
+    let mut edges = 0usize;
+    let mut alt_signs = 0usize;
+    let mut prev_dx = 0.0f32;
+
+    if w >= 5 && h >= 5 {
+        for y in 2..(h - 2) {
+            let row = y * w;
+            for x in 2..(w - 2) {
+                let i = row + x;
+                if hole_mask[i] {
+                    hole_px += 1;
+                    continue;
+                }
+                if excluded_donor[i] || img.data[i * 4 + 3] <= 0.06 {
+                    continue;
+                }
+                let p = i * 4;
+                let r = img.data[p];
+                let g = img.data[p + 1];
+                let b = img.data[p + 2];
+                let max_c = r.max(g).max(b);
+                let min_c = r.min(g).min(b);
+                if max_c - min_c <= 0.07 {
+                    low_chroma += 1;
+                }
+                let il = (i - 1) * 4;
+                let ir = (i + 1) * 4;
+                let it = (i - w) * 4;
+                let ib = (i + w) * 4;
+                let dx = luma(img.data[ir], img.data[ir + 1], img.data[ir + 2])
+                    - luma(img.data[il], img.data[il + 1], img.data[il + 2]);
+                let dy = luma(img.data[ib], img.data[ib + 1], img.data[ib + 2])
+                    - luma(img.data[it], img.data[it + 1], img.data[it + 2]);
+                if (dx * dx + dy * dy).sqrt() > 0.13 {
+                    edges += 1;
+                }
+                if dx.abs() > 0.05 && prev_dx.abs() > 0.05 && dx * prev_dx < 0.0 {
+                    alt_signs += 1;
+                }
+                prev_dx = dx;
+                ring += 1;
+            }
+        }
+    }
+    if hole_px == 0 {
+        hole_px = hole_mask.iter().filter(|&&m| m).count();
+    }
+    let safe_ring = ring.max(1) as f32;
+    let low_ratio = (low_chroma as f32) / safe_ring;
+    let edge_ratio = (edges as f32) / safe_ring;
+    let alt_ratio = (alt_signs as f32) / safe_ring;
+    let is_halftone = alt_ratio >= 0.14 && low_ratio >= 0.65;
+    let is_manga = (low_ratio >= 0.78 && edge_ratio >= 0.04) || is_halftone;
+    let is_spot = hole_px <= 1400 && (hole_px as f32) / ((w * h).max(1) as f32) < 0.06;
+
+    if is_spot && !is_manga {
+        RemoveMode::SpotFast
+    } else if is_halftone {
+        RemoveMode::PatchMatch
+    } else if is_manga {
+        RemoveMode::MangaLine
+    } else {
+        RemoveMode::Hybrid
+    }
+}
+
 pub fn inpaint_roi(
     img: &mut ImageRgba,
     hole_mask: &[bool],
@@ -687,49 +788,77 @@ pub fn inpaint_roi(
         return "Noop";
     }
 
-    if let Some(backend) = optional_neural {
-        if backend.is_available() && backend.run_inpaint(img, hole_mask, excluded_donor) {
+    let resolved_mode = match config.mode {
+        RemoveMode::Auto => classify_roi(img, hole_mask, excluded_donor),
+        other => other,
+    };
+
+    if matches!(resolved_mode, RemoveMode::LamaOnnx | RemoveMode::Hybrid | RemoveMode::Auto) {
+        if let Some(backend) = optional_neural {
+            if backend.is_available() && backend.run_inpaint(img, hole_mask, excluded_donor) {
+                harmonize_local_color(img, hole_mask, excluded_donor);
+                return backend.name();
+            }
+        }
+        if let Some(krm_tag) = model_pack::run_active_model_if_loaded(img, hole_mask, excluded_donor) {
             harmonize_local_color(img, hole_mask, excluded_donor);
-            return backend.name();
+            return krm_tag;
         }
     }
 
-    if let Some(krm_tag) = model_pack::run_active_model_if_loaded(img, hole_mask, excluded_donor) {
-        harmonize_local_color(img, hole_mask, excluded_donor);
-        return krm_tag;
-    }
+    let quality_poisson = match config.quality {
+        0 => 14usize,
+        2 => 40usize,
+        _ => config.poisson_iterations,
+    };
+
+    // Tune PatchMatch + Poisson parameters per mode (manga preserves crisp lines, spot runs ultra-fast)
+    let (half_patch, grad_weight, poisson_iters, run_neural_prior, run_despeckle) = match resolved_mode {
+        RemoveMode::SpotFast => (2usize, 0.35f32, quality_poisson.min(14), false, true),
+        RemoveMode::MangaLine => (2usize, 0.90f32, quality_poisson.min(12), false, false),
+        RemoveMode::PatchMatch => (config.half_patch.max(3), 0.55f32, quality_poisson.min(20), false, false),
+        _ => (config.half_patch, config.gradient_weight, quality_poisson, true, true),
+    };
 
     // Stage A: Seed hole pixels from nearest real boundary donor (zero stale object bleed)
     seed_holes_from_nearest(img, hole_mask, excluded_donor);
 
     // Stage B: Built-in self-supervised local neural prior trained on unmasked ROI context
-    let neural_report = local_ai::fit_and_predict_neural_prior(img, hole_mask, excluded_donor);
-    let neural_prior = if neural_report.applied {
-        Some(img.data.clone())
+    let (neural_applied, neural_prior, neural_conf) = if run_neural_prior {
+        let report = local_ai::fit_and_predict_neural_prior(img, hole_mask, excluded_donor);
+        if report.applied {
+            (true, Some(img.data.clone()), report.confidence)
+        } else {
+            (false, None, 0.0)
+        }
     } else {
-        None
+        (false, None, 0.0)
     };
 
-    // Stage C: Zero-speckle onion-peel coherence synthesis (replaces random-pick confetti!)
+    // Stage C: Zero-speckle onion-peel coherence synthesis
     run_onion_peel_synthesis(
         img,
         hole_mask,
         excluded_donor,
         neural_prior.as_deref(),
-        neural_report.confidence,
-        config.half_patch,
-        config.gradient_weight,
+        neural_conf,
+        half_patch,
+        grad_weight,
     );
 
-    // Stage D: Color harmonization + stable precomputed-guidance Poisson blend + despeckle
+    // Stage D: Color harmonization + stable precomputed-guidance Poisson blend + optional despeckle
     harmonize_local_color(img, hole_mask, excluded_donor);
-    run_poisson_seamless_blend(img, hole_mask, excluded_donor, config.poisson_iterations);
-    despeckle_hole_3x3(img, hole_mask);
+    run_poisson_seamless_blend(img, hole_mask, excluded_donor, poisson_iters);
+    if run_despeckle {
+        despeckle_hole_3x3(img, hole_mask);
+    }
 
-    if neural_report.applied {
-        "AI Rust · Neural+PatchMatch"
-    } else {
-        "AI Rust · PatchMatch & Poisson"
+    match resolved_mode {
+        RemoveMode::SpotFast => "AI Rust · Spot Cepat",
+        RemoveMode::MangaLine => "AI Rust · Manga & Line Art",
+        RemoveMode::PatchMatch => "AI Rust · PatchMatch Tekstur",
+        _ if neural_applied => "AI Rust · Neural+PatchMatch",
+        _ => "AI Rust · PatchMatch & Poisson",
     }
 }
 
@@ -816,16 +945,16 @@ mod android_jni {
         if model_pack::has_active_model() { JNI_TRUE } else { JNI_FALSE }
     }
 
-    #[no_mangle]
-    pub extern "system" fn Java_com_example_engine_retouch_NativeRustRemoveEngine_nativeInpaintRoi<'local>(
-        env: JNIEnv<'local>,
-        _class: JClass<'local>,
-        pixels_arr: JIntArray<'local>,
+    fn run_jni_inpaint(
+        env: JNIEnv<'_>,
+        pixels_arr: JIntArray<'_>,
         width: jint,
         height: jint,
-        hole_arr: JByteArray<'local>,
-        excluded_arr: JByteArray<'local>,
+        hole_arr: JByteArray<'_>,
+        excluded_arr: JByteArray<'_>,
         feather_px: jint,
+        mode_code: jint,
+        quality_code: jint,
     ) -> jboolean {
         if width <= 0
             || height <= 0
@@ -879,6 +1008,8 @@ mod android_jni {
 
         let cfg = InpaintConfig {
             feather_px: feather_px.clamp(0, 12) as usize,
+            mode: RemoveMode::from_code(mode_code),
+            quality: quality_code.clamp(0, 2) as u8,
             ..InpaintConfig::default()
         };
         let tag = inpaint_roi(&mut img, &hole, &excluded, cfg, None);
@@ -900,6 +1031,36 @@ mod android_jni {
             return JNI_FALSE;
         }
         JNI_TRUE
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_engine_retouch_NativeRustRemoveEngine_nativeInpaintRoi<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        pixels_arr: JIntArray<'local>,
+        width: jint,
+        height: jint,
+        hole_arr: JByteArray<'local>,
+        excluded_arr: JByteArray<'local>,
+        feather_px: jint,
+    ) -> jboolean {
+        run_jni_inpaint(env, pixels_arr, width, height, hole_arr, excluded_arr, feather_px, 0, 1)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_engine_retouch_NativeRustRemoveEngine_nativeInpaintRoiEx<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        pixels_arr: JIntArray<'local>,
+        width: jint,
+        height: jint,
+        hole_arr: JByteArray<'local>,
+        excluded_arr: JByteArray<'local>,
+        feather_px: jint,
+        mode_code: jint,
+        quality_code: jint,
+    ) -> jboolean {
+        run_jni_inpaint(env, pixels_arr, width, height, hole_arr, excluded_arr, feather_px, mode_code, quality_code)
     }
 }
 

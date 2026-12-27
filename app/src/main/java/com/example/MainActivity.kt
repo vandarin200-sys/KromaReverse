@@ -148,6 +148,7 @@ import com.example.ui.components.NavigatorMiniMap
 import com.example.ui.components.ReferenceWindowOverlay
 import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
+import com.example.ui.components.AddTextPromptPill
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
@@ -413,6 +414,12 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.exportTextStylesJsonUri(context, uri)
     }
 
+    val aiModelImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importLocalAiModel(context, uri)
+    }
+
     val launchExportForDoc: (String?, ExportFormat) -> Unit = { docId, format ->
         val targetDoc = if (docId != null) {
             state.openDocuments.firstOrNull { it.id == docId } ?: state.document
@@ -595,6 +602,8 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             appearance = state.canvasAppearance,
             backdropMode = state.canvasBackdropMode,
             toolVisibility = state.toolVisibility,
+            removeSettings = state.removeToolSettings,
+            localAiModels = state.localAiModels,
             onUpdateAppearance = vm::updateCanvasAppearance,
             onChangeBackdropMode = vm::setCanvasBackdropMode,
             onSetToolVisible = vm::setToolVisible,
@@ -607,11 +616,28 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             onHideAllTools = vm::hideAllTools,
             onResetToolVisibility = vm::resetToolVisibilityToDefault,
             onResetLayout = vm::resetStudioLayout,
+            onUpdateRemoveSettings = vm::updateRemoveToolSettings,
+            onOpenRetouchSettings = { vm.toggleRetouchSettingsSheet(true) },
             onResetCoachMarks = {
                 vm.resetCoachMarks()
                 vm.toggleAppSettingsSheet(false)
             },
             onDismiss = { vm.toggleAppSettingsSheet(false) }
+        )
+    }
+
+    if (state.retouchSettingsOpen) {
+        com.example.ui.components.RetouchSettingsSheet(
+            settings = state.removeToolSettings,
+            models = state.localAiModels,
+            activeOnnxModelId = state.activeOnnxModelId,
+            onUpdateSettings = vm::updateRemoveToolSettings,
+            onSelectOnnxModel = vm::selectActiveOnnxModel,
+            onImportModelClick = {
+                aiModelImporter.launch(arrayOf("application/octet-stream", "*/*"))
+            },
+            onDeleteModel = vm::deleteLocalAiModel,
+            onDismiss = { vm.toggleRetouchSettingsSheet(false) }
         )
     }
 }
@@ -844,6 +870,9 @@ private fun KromaStudioScreen(
                                     removeMaskPoints = state.removeMaskPoints,
                                     removeBrushRadiusNorm = state.removeBrushRadiusNorm,
                                     showRetouchMaskOverlay = state.showRetouchMaskOverlay,
+                                    removeEraseMaskMode = state.removeToolSettings.eraseMaskMode,
+                                    removePreview = state.removePreview,
+                                    removeProcessing = state.removeProcessing,
                                     cloneSourceNorm = state.cloneSourceNorm,
                                     cloneSettingSource = state.cloneSettingSource,
                                     shapeDrawMode = state.shapeDrawMode,
@@ -866,11 +895,14 @@ private fun KromaStudioScreen(
                                     onBeginRemoveStroke = vm::beginRemoveStroke,
                                     onCancelRemoveStroke = vm::undoRemoveStroke,
                                     onPaintRemove = vm::appendRemoveStrokePoint,
+                                    onCancelRemoveProcessing = vm::cancelRemoveProcessing,
+                                    onPaintSpotHeal = vm::paintSpotHealStroke,
+                                    onEndSpotHealStroke = vm::endSpotHealStroke,
                                     onPaintClone = vm::paintCloneStroke,
                                     onEndCloneStroke = vm::endCloneStroke,
                                     onPaintToneRetouch = vm::paintToneRetouchStroke,
                                     onEndToneRetouch = vm::endToneRetouchStroke,
-                                    onTapText = vm::openTextEditorAt,
+                                    onTapText = vm::handleTextToolCanvasTap,
                                     onTapFill = vm::floodFillAt,
                                     onCommitLassoFill = vm::lassoFillPolygon,
                                     onTapMagicSelect = vm::magicSelectAt,
@@ -900,13 +932,17 @@ private fun KromaStudioScreen(
                                         state.placementState == null &&
                                         (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                     ) {
-                                        val selTextLayer = docForText.layers.firstOrNull {
-                                            it.id == state.selectedLayerId &&
-                                                it.kind == LayerKind.TYPE_LAYER &&
-                                                it.visible &&
-                                                !it.locked &&
-                                                it.textState != null &&
-                                                it.textState.text.isNotEmpty()
+                                        val selTextLayer = if (state.textSelectionDetached && state.activeTool == CanvasTool.TEXT) {
+                                            null
+                                        } else {
+                                            docForText.layers.firstOrNull {
+                                                it.id == state.selectedLayerId &&
+                                                    it.kind == LayerKind.TYPE_LAYER &&
+                                                    it.visible &&
+                                                    !it.locked &&
+                                                    it.textState != null &&
+                                                    it.textState.text.isNotEmpty()
+                                            }
                                         }
                                         val activeTf = state.activeTextTransform
                                         val isTransforming = selTextLayer != null &&
@@ -928,6 +964,19 @@ private fun KromaStudioScreen(
                                                 onTapInside = if (state.activeTool == CanvasTool.TEXT) {
                                                     { vm.editTextLayer(selTextLayer.id) }
                                                 } else null
+                                            )
+                                        }
+                                        val promptPt = state.pendingAddTextNorm
+                                        if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
+                                            AddTextPromptPill(
+                                                normX = promptPt.first,
+                                                normY = promptPt.second,
+                                                docWidth = docForText.width,
+                                                docHeight = docForText.height,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform,
+                                                onConfirm = vm::confirmAddTextAtPrompt
                                             )
                                         }
                                     }
@@ -1129,6 +1178,9 @@ private fun KromaStudioScreen(
                                 removeMaskPoints = state.removeMaskPoints,
                                 removeBrushRadiusNorm = state.removeBrushRadiusNorm,
                                 showRetouchMaskOverlay = state.showRetouchMaskOverlay,
+                                removeEraseMaskMode = state.removeToolSettings.eraseMaskMode,
+                                removePreview = state.removePreview,
+                                removeProcessing = state.removeProcessing,
                                 cloneSourceNorm = state.cloneSourceNorm,
                                 cloneSettingSource = state.cloneSettingSource,
                                 shapeDrawMode = state.shapeDrawMode,
@@ -1151,11 +1203,14 @@ private fun KromaStudioScreen(
                                 onBeginRemoveStroke = vm::beginRemoveStroke,
                                 onCancelRemoveStroke = vm::undoRemoveStroke,
                                 onPaintRemove = vm::appendRemoveStrokePoint,
+                                onCancelRemoveProcessing = vm::cancelRemoveProcessing,
+                                onPaintSpotHeal = vm::paintSpotHealStroke,
+                                onEndSpotHealStroke = vm::endSpotHealStroke,
                                 onPaintClone = vm::paintCloneStroke,
                                 onEndCloneStroke = vm::endCloneStroke,
                                 onPaintToneRetouch = vm::paintToneRetouchStroke,
                                 onEndToneRetouch = vm::endToneRetouchStroke,
-                                onTapText = vm::openTextEditorAt,
+                                onTapText = vm::handleTextToolCanvasTap,
                                 onTapFill = vm::floodFillAt,
                                 onCommitLassoFill = vm::lassoFillPolygon,
                                 onTapMagicSelect = vm::magicSelectAt,
@@ -1185,13 +1240,17 @@ private fun KromaStudioScreen(
                                     state.placementState == null &&
                                     (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                 ) {
-                                    val selTextLayer = docForText.layers.firstOrNull {
-                                        it.id == state.selectedLayerId &&
-                                            it.kind == LayerKind.TYPE_LAYER &&
-                                            it.visible &&
-                                            !it.locked &&
-                                            it.textState != null &&
-                                            it.textState.text.isNotEmpty()
+                                    val selTextLayer = if (state.textSelectionDetached && state.activeTool == CanvasTool.TEXT) {
+                                        null
+                                    } else {
+                                        docForText.layers.firstOrNull {
+                                            it.id == state.selectedLayerId &&
+                                                it.kind == LayerKind.TYPE_LAYER &&
+                                                it.visible &&
+                                                !it.locked &&
+                                                it.textState != null &&
+                                                it.textState.text.isNotEmpty()
+                                        }
                                     }
                                     val activeTf = state.activeTextTransform
                                     val isTransforming = selTextLayer != null &&
@@ -1213,6 +1272,19 @@ private fun KromaStudioScreen(
                                             onTapInside = if (state.activeTool == CanvasTool.TEXT) {
                                                 { vm.editTextLayer(selTextLayer.id) }
                                             } else null
+                                        )
+                                    }
+                                    val promptPt = state.pendingAddTextNorm
+                                    if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
+                                        AddTextPromptPill(
+                                            normX = promptPt.first,
+                                            normY = promptPt.second,
+                                            docWidth = docForText.width,
+                                            docHeight = docForText.height,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform,
+                                            onConfirm = vm::confirmAddTextAtPrompt
                                         )
                                     }
                                 }
@@ -1621,6 +1693,9 @@ private fun KromaStudioScreen(
                 brushColor = state.activeBrushColor,
                 brushMaskMode = state.brushPaintMaskMode,
                 removePointCount = state.removeMaskPoints.size,
+                removeSettings = state.removeToolSettings,
+                removePreview = state.removePreview,
+                removeProcessingActive = state.removeProcessing.active,
                 cloneSourceLocked = state.cloneSourceLocked,
                 cloneSettingSource = state.cloneSettingSource,
                 maskRevealMode = state.maskPaintReveal,
@@ -1677,6 +1752,13 @@ private fun KromaStudioScreen(
                 onUndoRemoveStroke = vm::undoRemoveStroke,
                 onApplyRemove = vm::applyRemoveStroke,
                 onClearRemove = vm::clearRemoveMask,
+                onToggleRemoveEraseMask = vm::toggleRemoveEraseMaskMode,
+                onCycleRemoveMode = vm::cycleRemoveAlgorithmMode,
+                onOpenRetouchSettings = { vm.toggleRetouchSettingsSheet(true) },
+                onToggleRemovePreviewCompare = vm::toggleRemovePreviewCompare,
+                onRerunRemovePreview = vm::rerunRemovePreview,
+                onDiscardRemovePreview = vm::discardRemovePreview,
+                onCommitRemovePreview = vm::commitRemovePreview,
                 onPickCloneSource = vm::startPickingCloneSource,
                 onToggleCloneLock = vm::toggleCloneSourceLock,
                 onToggleMaskMode = vm::toggleMaskPaintMode,
