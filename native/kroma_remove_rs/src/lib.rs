@@ -319,7 +319,7 @@ fn run_onion_peel_synthesis(
     // Build deterministic strided sample list (<= 48 candidates) covering the whole ROI evenly.
     let mut sampled_donors: Vec<(isize, isize)> = Vec::new();
     if !clean_donors.is_empty() {
-        let max_samples = 48usize;
+        let max_samples = 128usize;
         let stride = (clean_donors.len() / max_samples).max(1);
         for (idx, &pt) in clean_donors.iter().enumerate() {
             if idx % stride == 0 {
@@ -380,9 +380,9 @@ fn run_onion_peel_synthesis(
     let mut matches = vec![MatchOffset { sx: 0, sy: 0, valid: false }; n];
     let w_i = w as isize;
     let h_i = h as isize;
-    let max_accept_err = 0.045f32;
+    let max_accept_err = 0.095f32;
     let neural_mix = if neural_prior.is_some() {
-        (0.28 + 0.42 * neural_confidence).clamp(0.28, 0.70)
+        (0.18 + 0.24 * neural_confidence).clamp(0.18, 0.42)
     } else {
         0.0
     };
@@ -523,8 +523,8 @@ fn run_onion_peel_synthesis(
                 let dg = known_snap[si + 1] - base_rgb[1];
                 let db = known_snap[si + 2] - base_rgb[2];
                 let color_jump = (dr * dr + dg * dg + db * db).sqrt();
-                if color_jump < 0.22 {
-                    let w_donor = 0.62 * quality;
+                if color_jump < 0.34 {
+                    let w_donor = 0.90 * quality;
                     out_rgb[0] = clamp01(base_rgb[0] * (1.0 - w_donor) + known_snap[si] * w_donor);
                     out_rgb[1] = clamp01(base_rgb[1] * (1.0 - w_donor) + known_snap[si + 1] * w_donor);
                     out_rgb[2] = clamp01(base_rgb[2] * (1.0 - w_donor) + known_snap[si + 2] * w_donor);
@@ -577,10 +577,8 @@ fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
                 vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let med = vals[4];
                 let cur = src[p + ch];
-                if (cur - med).abs() > 0.08 {
-                    img.data[p + ch] = med * 0.78 + cur * 0.22;
-                } else {
-                    img.data[p + ch] = cur * 0.75 + med * 0.25;
+                if (cur - med).abs() > 0.14 {
+                    img.data[p + ch] = med * 0.72 + cur * 0.28;
                 }
             }
         }
@@ -660,8 +658,8 @@ fn run_poisson_seamless_blend(
             for ch in 0..3 {
                 let lap = 4.0 * img.data[ci + ch]
                     - (img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch]);
-                // Dampen strong synthetic Laplacian slightly so edges blend smoothly without noise growth
-                div_g[gi + ch] = lap.clamp(-0.35, 0.35) * 0.45;
+                // Preserve sharp reconstructed texture/edge gradients while removing boundary seams
+                div_g[gi + ch] = lap.clamp(-0.65, 0.65) * 0.88;
             }
         }
     }

@@ -939,6 +939,12 @@ fun CanvasViewport(
                     lassoNormPoints = emptyList()
 
                     val elapsed = System.currentTimeMillis() - downTime
+                    val textTapSlopPx = max(28f, with(density) { 18.dp.toPx() })
+                    val isTapGesture = if (toolAtDown == CanvasTool.TEXT) {
+                        elapsed < 450L && totalMoved < textTapSlopPx
+                    } else {
+                        elapsed < 300L && totalMoved < 28f
+                    }
                     if (maxPointers >= 2) {
                         if (!loupeFromLongPress && !multiTouchTransformEngaged && elapsed < 420L && maxPointerDriftPx < 44f) {
                             when (maxPointers) {
@@ -952,7 +958,7 @@ fun CanvasViewport(
                                 }
                             }
                         }
-                    } else if (!downConsumedByOverlay && !loupeFromLongPress && elapsed < 300L && totalMoved < 28f) {
+                    } else if (!downConsumedByOverlay && !loupeFromLongPress && isTapGesture) {
                         when (maxPointers) {
                             1 -> {
                                 val now = System.currentTimeMillis()

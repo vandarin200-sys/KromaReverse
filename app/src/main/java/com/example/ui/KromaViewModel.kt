@@ -55,8 +55,10 @@ import com.example.engine.comic.ComicPanelPreset
 import com.example.engine.comic.ComicSheetTab
 import com.example.engine.comic.SpeechBubbleStyle
 import com.example.engine.comic.VectorPathState
+import com.example.engine.retouch.DownloadableAiModel
 import com.example.engine.retouch.LocalAiModelInfo
 import com.example.engine.retouch.LocalAiModelKind
+import com.example.engine.retouch.ModelDownloadState
 import com.example.engine.retouch.OnnxLamaEngine
 import com.example.engine.retouch.PatchRemoveEngine
 import com.example.engine.retouch.PerspectiveTransformEngine
@@ -235,6 +237,7 @@ data class KromaUiState(
     val retouchSettingsOpen: Boolean = false,
     val localAiModels: List<LocalAiModelInfo> = emptyList(),
     val activeOnnxModelId: String? = null,
+    val modelDownloadState: ModelDownloadState = ModelDownloadState(),
     val cloneSourceNorm: Pair<Float, Float> = 0.35f to 0.35f,
     val cloneSourceLocked: Boolean = false,
     val cloneSettingSource: Boolean = false,
@@ -379,7 +382,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var textTransformInitialDoc: KromaDocument? = null
     private val removeStrokeHistory = mutableListOf<Int>()
     private var lastRemoveNorm: Pair<Float, Float>? = null
+    private var textTransformCommitJob: Job? = null
     private var removeJob: Job? = null
+    private var modelDownloadJob: Job? = null
+    private val modelDownloadCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
     private var removeCancelled = AtomicBoolean(false)
     private var lastAppliedRemovePoints: List<Pair<Float, Float>> = emptyList()
     private var lastAppliedRemoveLayerId: String? = null
@@ -507,6 +513,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         filterPreviewJob?.cancel()
         removeJob?.cancel()
         removeCancelled.set(true)
+        textTransformCommitJob?.cancel()
+        modelDownloadJob?.cancel()
+        modelDownloadCancelled.set(true)
         OnnxLamaEngine.release()
         warmProxyCache.clear()
         sessionDocCache.clear()
@@ -2591,7 +2600,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * - If detached (or on a non-text layer) and user taps empty canvas: shows the floating "Tambah Teks" pill
      *   at the tapped location. Tapping that pill opens a new text layer directly above the current layer.
      */
-    fun handleTextToolCanvasTap(normX: Float, normY: Float) {
+    fun handleTextToolCanvasTap(normX: Float, normY: Float, tappedOutsideSelectedBox: Boolean = false) {
         val state = _uiState.value
         val doc = state.document ?: return
         if (state.activeTextEditor != null || isCommittingText) return
@@ -2601,8 +2610,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val tapX = normX * docW
         val tapY = normY * docH
 
+        val currentSelectedText = doc.layers.firstOrNull {
+            it.id == state.selectedLayerId &&
+                it.kind == LayerKind.TYPE_LAYER &&
+                it.visible &&
+                !it.locked &&
+                it.textState != null &&
+                it.textState.text.isNotEmpty()
+        }
+        val isAttachedToText = currentSelectedText != null && !state.textSelectionDetached
+
         val hitExisting = doc.layers.lastOrNull { layer ->
             if (!layer.visible || layer.locked || layer.kind != LayerKind.TYPE_LAYER) return@lastOrNull false
+            if (tappedOutsideSelectedBox && layer.id == currentSelectedText?.id) return@lastOrNull false
             val ts = layer.textState ?: return@lastOrNull false
             val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
             val m = ts.buildTransformMatrix(0f, 0f, docW, docH)
@@ -2614,16 +2634,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 extraPadPx = docW * 0.025f
             )
         }
-
-        val currentSelectedText = doc.layers.firstOrNull {
-            it.id == state.selectedLayerId &&
-                it.kind == LayerKind.TYPE_LAYER &&
-                it.visible &&
-                !it.locked &&
-                it.textState != null &&
-                it.textState.text.isNotEmpty()
-        }
-        val isAttachedToText = currentSelectedText != null && !state.textSelectionDetached
 
         when {
             isAttachedToText && hitExisting != null -> {
@@ -2648,6 +2658,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         pendingAddTextNorm = null
                     )
                 }
+                showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
             }
             hitExisting != null -> {
                 // Re-attach the tapped text layer's dashed rectangle
@@ -2689,6 +2700,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 pendingAddTextNorm = null
             )
         }
+        showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
     }
 
     private fun openNewTextEditorAt(normX: Float, normY: Float) {
@@ -3760,11 +3772,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Begins a direct rotate/resize/move gesture on an already-committed TYPE_LAYER. */
     fun beginTextLayerTransform(layerId: String) {
         val state = _uiState.value
-        if (state.activeTextEditor != null || isCommittingTextTransform) return
+        if (state.activeTextEditor != null) return
+        // Cancel any pending commit composite so consecutive drags/rotations never feel locked
+        textTransformCommitJob?.cancel()
+        isCommittingTextTransform = false
         val doc = state.document ?: return
         val layer = doc.layers.firstOrNull { it.id == layerId && it.kind == LayerKind.TYPE_LAYER && !it.locked } ?: return
-        val ts = layer.textState ?: return
-        textTransformInitialDoc = doc
+        val ts = if (state.transformingTextLayerId == layerId && state.activeTextTransform != null) {
+            state.activeTextTransform
+        } else {
+            layer.textState
+        } ?: return
+        if (textTransformInitialDoc == null) {
+            textTransformInitialDoc = doc
+        }
         _uiState.update {
             it.copy(
                 selectedLayerId = layer.id,
@@ -3788,22 +3809,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Commits the post-edit text transform cleanly with a single undo step and zero duplicate frames. */
+    /** Commits the post-edit text transform cleanly with a single undo step and non-blocking re-grab. */
     fun commitTextLayerTransform() {
-        if (isCommittingTextTransform) return
         val state = _uiState.value
         val layerId = state.transformingTextLayerId ?: return
         val updatedTs = state.activeTextTransform ?: return
         val doc = state.document ?: return
         val prevSnapshot = textTransformInitialDoc ?: doc
-        textTransformInitialDoc = null
 
         val origLayer = doc.layers.firstOrNull { it.id == layerId } ?: run {
+            textTransformInitialDoc = null
             _uiState.update { it.copy(activeTextTransform = null, transformingTextLayerId = null) }
             scheduleRender(doc, immediate = true, excludedOverride = emptySet())
             return
         }
-        val origTs = origLayer.textState
+        val origTs = prevSnapshot.layers.firstOrNull { it.id == layerId }?.textState ?: origLayer.textState
         val changed = origTs == null ||
             kotlin.math.abs(origTs.centerNormX - updatedTs.centerNormX) > 1e-4f ||
             kotlin.math.abs(origTs.centerNormY - updatedTs.centerNormY) > 1e-4f ||
@@ -3825,9 +3845,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             )
         } else doc
 
+        // Update document textState immediately so re-grabbing never jumps back while background compositing runs
+        if (changed) {
+            syncDocInState(nextDoc, markDirty = true)
+        }
+
+        textTransformCommitJob?.cancel()
         isCommittingTextTransform = true
         renderJob?.cancel()
-        viewModelScope.launch {
+        textTransformCommitJob = viewModelScope.launch {
             try {
                 val lutMap = state.luts.associateBy { it.id }
                 val wireframe = state.showFallbackWireframe
@@ -3842,6 +3868,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
+                    return@launch
+                }
+                textTransformInitialDoc = null
                 if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
                 warmProxyCache.put(nextDoc.id, composed)
                 syncDocInState(nextDoc, markDirty = changed) { s ->
@@ -4028,6 +4058,91 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun downloadLocalAiModel(spec: DownloadableAiModel) {
+        if (_uiState.value.modelDownloadState.active) {
+            showHud("Unduhan model sedang berlangsung…")
+            return
+        }
+        val ctx = getApplication<Application>()
+        modelDownloadJob?.cancel()
+        modelDownloadCancelled.set(false)
+        _uiState.update {
+            it.copy(
+                modelDownloadState = ModelDownloadState(
+                    active = true,
+                    modelId = spec.id,
+                    fileName = spec.fileName,
+                    progress = 0f,
+                    downloadedBytes = 0L,
+                    totalBytes = spec.approxSizeMb.toLong() * 1024L * 1024L,
+                    statusText = "Menghubungkan ke server model…",
+                    errorMessage = null
+                )
+            )
+        }
+        modelDownloadJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                OnnxLamaEngine.downloadModel(
+                    context = ctx,
+                    spec = spec,
+                    cancelled = modelDownloadCancelled,
+                    onProgress = { downloaded, total, statusText ->
+                        if (!modelDownloadCancelled.get()) {
+                            val pct = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            _uiState.update { s ->
+                                s.copy(
+                                    modelDownloadState = s.modelDownloadState.copy(
+                                        active = true,
+                                        progress = pct,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = total,
+                                        statusText = statusText,
+                                        errorMessage = null
+                                    )
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+            if (modelDownloadCancelled.get()) {
+                _uiState.update { it.copy(modelDownloadState = ModelDownloadState()) }
+                showHud("Unduhan model dibatalkan")
+                return@launch
+            }
+            result.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        modelDownloadState = ModelDownloadState(),
+                        activeOnnxModelId = info.id
+                    )
+                }
+                refreshLocalAiModels()
+                showHud("Model siap offline: ${spec.displayName}")
+            }.onFailure { err ->
+                val msg = err.message ?: "Gagal mengunduh model AI lokal"
+                _uiState.update {
+                    it.copy(
+                        modelDownloadState = ModelDownloadState(
+                            active = false,
+                            modelId = spec.id,
+                            fileName = spec.fileName,
+                            errorMessage = msg
+                        )
+                    )
+                }
+                showHud(msg)
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
+        modelDownloadCancelled.set(true)
+        modelDownloadJob?.cancel()
+        _uiState.update { it.copy(modelDownloadState = ModelDownloadState()) }
+        showHud("Unduhan model dibatalkan")
     }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String? = runCatching {

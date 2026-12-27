@@ -86,3 +86,42 @@ data class RemoveToolSettings(
     val cloneAligned: Boolean = true,
     val autoPreviewBeforeCommit: Boolean = true
 )
+
+/** Verified, directly downloadable offline neural inpainting model compatible with [OnnxLamaEngine]. */
+data class DownloadableAiModel(
+    val id: String,
+    val fileName: String,
+    val displayName: String,
+    val kind: LocalAiModelKind,
+    val downloadUrl: String,
+    val approxSizeMb: Int,
+    val description: String
+)
+
+/** Live progress state emitted while downloading a local AI model file over HTTPS. */
+data class ModelDownloadState(
+    val active: Boolean = false,
+    val modelId: String? = null,
+    val fileName: String = "",
+    val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val statusText: String = "",
+    val errorMessage: String? = null
+)
+
+/** Curated catalog of verified open-weight models matching OnnxLamaEngine's 512x512 float32 contract. */
+object LocalAiModelCatalog {
+    val LAMA_FP32 = DownloadableAiModel(
+        id = "catalog:lama_fp32",
+        fileName = "lama_fp32.onnx",
+        displayName = "LaMa FP32 (512×512)",
+        kind = LocalAiModelKind.LAMA_ONNX,
+        downloadUrl = "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        approxSizeMb = 208,
+        description = "Model generatif resmi Carve/LaMa-ONNX · hapus objek besar & rekonstruksi latar kompleks secara offline"
+    )
+
+    val entries: List<DownloadableAiModel> = listOf(LAMA_FP32)
+}
+

@@ -87,8 +87,11 @@ import com.example.engine.model.ToolVisibilityGroup
 import com.example.engine.model.ToolVisibilityItem
 import com.example.engine.model.ToolbarBar
 import com.example.engine.model.ToolbarEntry
+import com.example.engine.retouch.DownloadableAiModel
+import com.example.engine.retouch.LocalAiModelCatalog
 import com.example.engine.retouch.LocalAiModelInfo
 import com.example.engine.retouch.LocalAiModelKind
+import com.example.engine.retouch.ModelDownloadState
 import com.example.engine.retouch.RemoveAlgorithmMode
 import com.example.engine.retouch.RemoveToolSettings
 import com.example.engine.retouch.RetouchQualityPreset
@@ -138,6 +141,7 @@ fun AppSettingsSheet(
     toolVisibility: ToolVisibilityConfig = ToolVisibilityConfig.DEFAULT,
     removeSettings: RemoveToolSettings = RemoveToolSettings(),
     localAiModels: List<LocalAiModelInfo> = emptyList(),
+    modelDownloadState: ModelDownloadState = ModelDownloadState(),
     onUpdateAppearance: ((CanvasAppearanceSettings) -> CanvasAppearanceSettings) -> Unit,
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
     onSetToolVisible: (CanvasTool, Boolean) -> Unit = { _, _ -> },
@@ -151,6 +155,8 @@ fun AppSettingsSheet(
     onResetToolVisibility: () -> Unit = {},
     onResetLayout: () -> Unit = {},
     onUpdateRemoveSettings: (RemoveToolSettings) -> Unit = {},
+    onDownloadModel: (DownloadableAiModel) -> Unit = {},
+    onCancelModelDownload: () -> Unit = {},
     onOpenRetouchSettings: () -> Unit = {},
     onResetCoachMarks: () -> Unit,
     onDismiss: () -> Unit
@@ -363,7 +369,10 @@ fun AppSettingsSheet(
                             AppSettingsTab.RETOUCH -> RetouchQuickSettingsTab(
                                 removeSettings = removeSettings,
                                 localAiModels = localAiModels,
+                                modelDownloadState = modelDownloadState,
                                 onUpdateRemoveSettings = onUpdateRemoveSettings,
+                                onDownloadModel = onDownloadModel,
+                                onCancelModelDownload = onCancelModelDownload,
                                 onOpenFullRetouchSettings = {
                                     onDismiss()
                                     onOpenRetouchSettings()
@@ -773,7 +782,10 @@ private fun ToolsVisibilityTab(
 private fun RetouchQuickSettingsTab(
     removeSettings: RemoveToolSettings,
     localAiModels: List<LocalAiModelInfo>,
+    modelDownloadState: ModelDownloadState,
     onUpdateRemoveSettings: (RemoveToolSettings) -> Unit,
+    onDownloadModel: (DownloadableAiModel) -> Unit,
+    onCancelModelDownload: () -> Unit,
     onOpenFullRetouchSettings: () -> Unit
 ) {
     val onnxCount = localAiModels.count { it.kind == LocalAiModelKind.LAMA_ONNX }
@@ -874,6 +886,17 @@ private fun RetouchQuickSettingsTab(
         title = "Model AI Lokal",
         subtitle = modelSummary
     ) {
+        LocalAiModelCatalog.entries.forEach { spec ->
+            val isInstalled = localAiModels.any { it.id == "file:${spec.fileName}" }
+            DownloadableModelCard(
+                spec = spec,
+                isInstalled = isInstalled,
+                downloadState = modelDownloadState,
+                onDownloadClick = { onDownloadModel(spec) },
+                onCancelClick = onCancelModelDownload,
+                tagPrefix = "app_settings"
+            )
+        }
         Button(
             onClick = onOpenFullRetouchSettings,
             modifier = Modifier
@@ -881,9 +904,10 @@ private fun RetouchQuickSettingsTab(
                 .heightIn(min = 48.dp)
                 .testTag("app_settings_open_retouch_models"),
             colors = ButtonDefaults.buttonColors(
-                containerColor = AccentCoral,
-                contentColor = StudioBackdrop
+                containerColor = StudioBackdrop.copy(alpha = 0.7f),
+                contentColor = InkPrimary
             ),
+            border = BorderStroke(1.dp, StudioDivider),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(
@@ -892,7 +916,7 @@ private fun RetouchQuickSettingsTab(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(8.dp))
-            Text("Kelola Model & Impor .onnx / .krm", fontWeight = FontWeight.Bold)
+            Text("Kelola Model & Impor .onnx / .krm", fontWeight = FontWeight.SemiBold)
         }
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
@@ -63,8 +64,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.retouch.DownloadableAiModel
+import com.example.engine.retouch.LocalAiModelCatalog
 import com.example.engine.retouch.LocalAiModelInfo
 import com.example.engine.retouch.LocalAiModelKind
+import com.example.engine.retouch.ModelDownloadState
 import com.example.engine.retouch.RemoveAlgorithmMode
 import com.example.engine.retouch.RemovePreviewState
 import com.example.engine.retouch.RemoveProcessingState
@@ -337,8 +341,11 @@ fun RetouchSettingsSheet(
     settings: RemoveToolSettings,
     models: List<LocalAiModelInfo>,
     activeOnnxModelId: String?,
+    downloadState: ModelDownloadState = ModelDownloadState(),
     onUpdateSettings: (RemoveToolSettings) -> Unit,
     onSelectOnnxModel: (String?) -> Unit,
+    onDownloadModel: (DownloadableAiModel) -> Unit = {},
+    onCancelDownload: () -> Unit = {},
     onImportModelClick: () -> Unit,
     onDeleteModel: (LocalAiModelInfo) -> Unit,
     onDismiss: () -> Unit
@@ -597,8 +604,19 @@ fun RetouchSettingsSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Impor .onnx / .krm", maxLines = 1)
+                    Text("Impor File", maxLines = 1)
                 }
+            }
+
+            LocalAiModelCatalog.entries.forEach { spec ->
+                val isInstalled = models.any { it.id == "file:${spec.fileName}" }
+                DownloadableModelCard(
+                    spec = spec,
+                    isInstalled = isInstalled,
+                    downloadState = downloadState,
+                    onDownloadClick = { onDownloadModel(spec) },
+                    onCancelClick = onCancelDownload
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -704,6 +722,159 @@ fun RetouchSettingsSheet(
                 Text("Selesai", fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DownloadableModelCard(
+    spec: DownloadableAiModel,
+    isInstalled: Boolean,
+    downloadState: ModelDownloadState,
+    onDownloadClick: () -> Unit,
+    onCancelClick: () -> Unit,
+    tagPrefix: String = "retouch"
+) {
+    val isDownloadingThis = downloadState.active && downloadState.modelId == spec.id
+    val hasErrorThis = !downloadState.active && downloadState.modelId == spec.id && !downloadState.errorMessage.isNullOrBlank()
+    val dlMb = downloadState.downloadedBytes / (1024f * 1024f)
+    val totalMb = (downloadState.totalBytes.takeIf { it > 0L } ?: (spec.approxSizeMb.toLong() * 1024L * 1024L)) / (1024f * 1024f)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${tagPrefix}_download_card_${spec.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (isDownloadingThis) 1.25.dp else 0.75.dp,
+            color = if (isDownloadingThis) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (isInstalled) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = if (isInstalled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = spec.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isInstalled) {
+                            "Terpasang offline · siap dipakai tanpa internet"
+                        } else {
+                            "~${spec.approxSizeMb} MB · ${spec.description}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isDownloadingThis) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = downloadState.statusText.ifBlank { "Mengunduh…" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${"%.1f".format(dlMb)} / ${"%.0f".format(totalMb)} MB",
+                            style = NumericReadoutStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { downloadState.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = MaterialTheme.colorScheme.secondary,
+                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        strokeCap = StrokeCap.Round
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onCancelClick,
+                            modifier = Modifier.testTag("${tagPrefix}_cancel_download_btn")
+                        ) {
+                            Text("Batalkan", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else if (!isInstalled) {
+                if (hasErrorThis) {
+                    Text(
+                        text = downloadState.errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = onDownloadClick,
+                    enabled = !downloadState.active,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("${tagPrefix}_download_model_btn"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (hasErrorThis) "Coba Unduh Lagi (~${spec.approxSizeMb} MB)" else "Unduh Model AI Lokal (~${spec.approxSizeMb} MB)",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

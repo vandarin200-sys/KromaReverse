@@ -480,32 +480,19 @@ object PatchRemoveEngine {
                 }
 
                 if (!lamaOk) {
-                    val rustBadge = if (NativeRustRemoveEngine.isLoaded) {
-                        "Rust · ${effectiveMode.label}"
-                    } else {
-                        "Hybrid · ${effectiveMode.label}"
-                    }
-                    onProgress?.invoke(
-                        baseP + spanP * 0.48f,
-                        "Menjalankan ${effectiveMode.label}$regionLabel…",
-                        rustBadge
-                    )
-                    val rustApplied = NativeRustRemoveEngine.inpaintRoiEx(
-                        rw = rw,
-                        rh = rh,
-                        holeMask = artHole,
-                        excludedDonor = excludedDonor,
-                        colR = colR,
-                        colG = colG,
-                        colB = colB,
-                        colA = colA,
-                        featherPx = featherPx.coerceIn(1, 8),
-                        modeCode = effectiveMode.code,
-                        qualityCode = quality.code
-                    )
-                    if (rustApplied) {
-                        engineLabels += NativeRustRemoveEngine.lastEngineTag
-                    } else {
+                    val preferContourImagine = effectiveMode == RemoveAlgorithmMode.MANGA_LINE ||
+                        effectiveMode == RemoveAlgorithmMode.HYBRID ||
+                        (effectiveMode == RemoveAlgorithmMode.AUTO && (metrics.isMangaLike || metrics.edgeDensity >= 0.04f)) ||
+                        !NativeRustRemoveEngine.isLoaded
+                    val missingOnnxNote = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX && !lamaReady
+
+                    if (preferContourImagine) {
+                        val badge = if (missingOnnxNote) "Kontur Offline (tanpa .onnx)" else "Kontur & Tekstur"
+                        onProgress?.invoke(
+                            baseP + spanP * 0.48f,
+                            "Menyambung kontur & tekstur$regionLabel…",
+                            badge
+                        )
                         val imagine = ContourImagineEngine.reconstruct(
                             rw = rw, rh = rh,
                             minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
@@ -518,7 +505,56 @@ object PatchRemoveEngine {
                             fallbackA = fallbackAInt,
                             enableTexture = effectiveMode != RemoveAlgorithmMode.SPOT_FAST
                         )
-                        engineLabels += imagine.summaryTag
+                        engineLabels += if (missingOnnxNote) {
+                            "${imagine.summaryTag} (tanpa .onnx)"
+                        } else {
+                            imagine.summaryTag
+                        }
+                    } else {
+                        val rustBadge = if (missingOnnxNote) {
+                            "Rust (tanpa .onnx)"
+                        } else {
+                            "Rust · ${effectiveMode.label}"
+                        }
+                        onProgress?.invoke(
+                            baseP + spanP * 0.48f,
+                            "Menjalankan ${effectiveMode.label}$regionLabel…",
+                            rustBadge
+                        )
+                        val rustApplied = NativeRustRemoveEngine.inpaintRoiEx(
+                            rw = rw,
+                            rh = rh,
+                            holeMask = artHole,
+                            excludedDonor = excludedDonor,
+                            colR = colR,
+                            colG = colG,
+                            colB = colB,
+                            colA = colA,
+                            featherPx = featherPx.coerceIn(1, 4),
+                            modeCode = effectiveMode.code,
+                            qualityCode = quality.code
+                        )
+                        if (rustApplied) {
+                            engineLabels += if (missingOnnxNote) {
+                                "${NativeRustRemoveEngine.lastEngineTag} (tanpa .onnx)"
+                            } else {
+                                NativeRustRemoveEngine.lastEngineTag
+                            }
+                        } else {
+                            val imagine = ContourImagineEngine.reconstruct(
+                                rw = rw, rh = rh,
+                                minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
+                                artHole = artHole,
+                                origHole = origHole,
+                                originalUntouched = originalUntouched,
+                                excludedDonor = excludedDonor,
+                                barrierMask = barrierMask,
+                                colR = colR, colG = colG, colB = colB, colA = colA,
+                                fallbackA = fallbackAInt,
+                                enableTexture = effectiveMode != RemoveAlgorithmMode.SPOT_FAST
+                            )
+                            engineLabels += imagine.summaryTag
+                        }
                     }
                 }
             } else if (boundary.applied) {

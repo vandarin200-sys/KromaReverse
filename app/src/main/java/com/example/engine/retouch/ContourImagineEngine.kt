@@ -833,9 +833,9 @@ internal object ContourImagineEngine {
                 val smR = (colR[i - 1] + colR[i + 1] + colR[i - rw] + colR[i + rw] + colR[i] * 2) / 6f
                 val smG = (colG[i - 1] + colG[i + 1] + colG[i - rw] + colG[i + rw] + colG[i] * 2) / 6f
                 val smB = (colB[i - 1] + colB[i + 1] + colB[i - rw] + colB[i + rw] + colB[i] * 2) / 6f
-                val hr = (colR[i] - smR).coerceIn(-18f, 18f)
-                val hg = (colG[i] - smG).coerceIn(-18f, 18f)
-                val hb = (colB[i] - smB).coerceIn(-18f, 18f)
+                val hr = (colR[i] - smR).coerceIn(-28f, 28f)
+                val hg = (colG[i] - smG).coerceIn(-28f, 28f)
+                val hb = (colB[i] - smB).coerceIn(-28f, 28f)
                 hpR[i] = hr; hpG[i] = hg; hpB[i] = hb
                 val mag = sqrt((hr * hr + hg * hg + hb * hb).toDouble())
                 energySum += mag
@@ -848,7 +848,7 @@ internal object ContourImagineEngine {
         if (donorCount < 24 || donorX.isEmpty()) return false
         val meanTexMag = (energySum / donorCount).toFloat()
         // If artwork is flat cel-shading (tiny texture energy), skip detail transfer completely!
-        if (meanTexMag < 2.2f) return false
+        if (meanTexMag < 1.6f) return false
 
         // Pick a coherent anchor donor offset per tone bucket using nearest clean matching donor
         val step = max(1, donorX.size / 180)
@@ -871,7 +871,7 @@ internal object ContourImagineEngine {
                     val dy = donorY[k]
                     val di = dy * rw + dx
                     val cDist = rgbDist(baseR, baseG, baseB, colR[di], colG[di], colB[di])
-                    if (cDist <= 28f) {
+                    if (cDist <= 32f) {
                         val sp = hypot((dx - x).toFloat(), (dy - y).toFloat()) + cDist * 1.4f
                         if (sp < bestDist) {
                             bestDist = sp
@@ -893,11 +893,11 @@ internal object ContourImagineEngine {
                 val sy = (ay + oy).coerceIn(1, rh - 2)
                 val si = sy * rw + sx
                 if (!safeZone[si]) continue
-                if (rgbDist(baseR, baseG, baseB, colR[si], colG[si], colB[si]) > 28f) continue
+                if (rgbDist(baseR, baseG, baseB, colR[si], colG[si], colB[si]) > 32f) continue
 
-                colR[i] = (baseR + hpR[si] * 0.50f).roundToInt().coerceIn(0, 255)
-                colG[i] = (baseG + hpG[si] * 0.50f).roundToInt().coerceIn(0, 255)
-                colB[i] = (baseB + hpB[si] * 0.50f).roundToInt().coerceIn(0, 255)
+                colR[i] = (baseR + hpR[si] * 0.80f).roundToInt().coerceIn(0, 255)
+                colG[i] = (baseG + hpG[si] * 0.80f).roundToInt().coerceIn(0, 255)
+                colB[i] = (baseB + hpB[si] * 0.80f).roundToInt().coerceIn(0, 255)
                 appliedAny = true
             }
         }

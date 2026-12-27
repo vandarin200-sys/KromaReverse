@@ -196,6 +196,130 @@ object OnnxLamaEngine {
         return f.exists() && f.delete()
     }
 
+    /**
+     * Streams a verified HTTPS `.onnx` model directly into app-private `filesDir/ai_models/`
+     * using a fixed 64 KB buffer (zero large heap allocation), enforces HTTPS across redirects,
+     * validates non-HTML content and minimum payload size, and swaps atomically on completion.
+     */
+    fun downloadModel(
+        context: Context,
+        spec: DownloadableAiModel,
+        cancelled: AtomicBoolean,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, statusText: String) -> Unit
+    ): Result<LocalAiModelInfo> = runCatching {
+        val safeName = spec.fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        if (!safeName.lowercase().endsWith(".onnx")) {
+            error("Hanya format model .onnx yang didukung untuk unduhan langsung.")
+        }
+        if (!spec.downloadUrl.startsWith("https://", ignoreCase = true)) {
+            error("URL unduhan harus menggunakan HTTPS.")
+        }
+
+        val dir = modelsDir(context)
+        val destFile = File(dir, safeName)
+        val tempFile = File(dir, ".dl_${System.currentTimeMillis()}_$safeName.tmp")
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            onProgress(0L, spec.approxSizeMb.toLong() * 1024L * 1024L, "Menghubungkan ke server model…")
+
+            // Manually follow up to 5 HTTPS redirects so cross-host CDN links (e.g. Hugging Face) work reliably
+            var currentUrl = spec.downloadUrl
+            var redirectCount = 0
+            while (true) {
+                if (cancelled.get()) error("Unduhan dibatalkan.")
+                val url = java.net.URL(currentUrl)
+                if (!url.protocol.equals("https", ignoreCase = true)) {
+                    error("Redirect non-HTTPS ditolak demi keamanan.")
+                }
+                val c = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "KromaReverse-Android/1.0")
+                }
+                conn = c
+                val code = c.responseCode
+                if (code in 301..308 && code != 304) {
+                    val loc = c.getHeaderField("Location")
+                        ?: error("Server mengirim redirect tanpa alamat tujuan (HTTP $code).")
+                    c.disconnect()
+                    conn = null
+                    redirectCount++
+                    if (redirectCount > 5) error("Terlalu banyak pengalihan URL.")
+                    currentUrl = java.net.URL(url, loc).toString()
+                    continue
+                }
+                if (code != java.net.HttpURLConnection.HTTP_OK) {
+                    error("Gagal mengunduh model (HTTP $code).")
+                }
+                break
+            }
+
+            val activeConn = conn ?: error("Koneksi tidak tersedia.")
+            val contentType = activeConn.contentType.orEmpty().lowercase()
+            if (contentType.contains("text/html")) {
+                error("Tautan mengembalikan halaman web, bukan file model .onnx.")
+            }
+
+            val reportedTotal = activeConn.contentLengthLong.takeIf { it > 0L }
+                ?: (spec.approxSizeMb.toLong() * 1024L * 1024L)
+            if (reportedTotal > MAX_MODEL_BYTES) {
+                error("Ukuran model melebihi batas aman 450 MB.")
+            }
+
+            var downloaded = 0L
+            var lastEmitNs = 0L
+            val buf = ByteArray(64 * 1024)
+            activeConn.inputStream.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    while (true) {
+                        if (cancelled.get()) error("Unduhan dibatalkan.")
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        downloaded += read
+                        if (downloaded > MAX_MODEL_BYTES) {
+                            error("Ukuran unduhan melebihi batas aman 450 MB.")
+                        }
+                        output.write(buf, 0, read)
+                        val now = System.nanoTime()
+                        if (now - lastEmitNs >= 120_000_000L) {
+                            lastEmitNs = now
+                            onProgress(downloaded, max(reportedTotal, downloaded), "Mengunduh ${spec.displayName}…")
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            if (cancelled.get()) error("Unduhan dibatalkan.")
+            val minExpectedBytes = 1024L * 1024L // Reject tiny truncated/error payloads (<1 MB)
+            if (downloaded < minExpectedBytes) {
+                error("File unduhan terlalu kecil atau terpotong (${downloaded / 1024L} KB).")
+            }
+
+            onProgress(downloaded, downloaded, "Menyimpan model ke perangkat…")
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            LocalAiModelInfo(
+                id = "file:${destFile.name}",
+                name = destFile.nameWithoutExtension.replace('_', ' ').replace('-', ' '),
+                kind = spec.kind,
+                filePath = destFile.absolutePath,
+                sizeBytes = destFile.length(),
+                available = true,
+                description = spec.description
+            )
+        } finally {
+            runCatching { conn?.disconnect() }
+            if (tempFile.exists()) tempFile.delete()
+        }
+    }
+
     fun hasActiveOnnxModelLoaded(): Boolean = synchronized(lock) {
         activeSession != null && activeModelPath != null
     }
@@ -320,24 +444,48 @@ object OnnxLamaEngine {
         val fillG = if (cnt > 0) (sumG / cnt).toInt() else 128
         val fillB = if (cnt > 0) (sumB / cnt).toInt() else 128
 
-        val srcPixels = IntArray(n)
-        val maskPixels = IntArray(n)
-        for (i in 0 until n) {
-            if (holeMask[i]) {
-                srcPixels[i] = Color.rgb(fillR, fillG, fillB)
-                maskPixels[i] = Color.WHITE
-            } else {
-                srcPixels[i] = Color.rgb(colR[i].coerceIn(0, 255), colG[i].coerceIn(0, 255), colB[i].coerceIn(0, 255))
-                maskPixels[i] = Color.BLACK
+        // Build aspect-preserving square context window so wide/tall ROIs never squash geometry
+        val cropSide = max(rw, rh)
+        val padX = (cropSide - rw) / 2
+        val padY = (cropSide - rh) / 2
+        val sqCount = cropSide * cropSide
+        val srcPixels = IntArray(sqCount)
+        val maskPixels = IntArray(sqCount)
+        for (sy in 0 until cropSide) {
+            val ry = (sy - padY).coerceIn(0, rh - 1)
+            val srcRow = ry * rw
+            val dstRow = sy * cropSide
+            val insideY = sy >= padY && sy < padY + rh
+            for (sx in 0 until cropSide) {
+                val rx = (sx - padX).coerceIn(0, rw - 1)
+                val insideX = sx >= padX && sx < padX + rw
+                val ri = srcRow + rx
+                val di = dstRow + sx
+                val isHole = insideX && insideY && holeMask[ri]
+                if (isHole) {
+                    srcPixels[di] = Color.rgb(fillR, fillG, fillB)
+                    maskPixels[di] = Color.WHITE
+                } else if (holeMask[ri]) {
+                    // Clamped padding touching a hole pixel uses clean mean color instead of object bleed
+                    srcPixels[di] = Color.rgb(fillR, fillG, fillB)
+                    maskPixels[di] = Color.BLACK
+                } else {
+                    srcPixels[di] = Color.rgb(
+                        colR[ri].coerceIn(0, 255),
+                        colG[ri].coerceIn(0, 255),
+                        colB[ri].coerceIn(0, 255)
+                    )
+                    maskPixels[di] = Color.BLACK
+                }
             }
         }
 
         if (cancelled?.get() == true) return false
 
-        val roiBmp = Bitmap.createBitmap(srcPixels, rw, rh, Bitmap.Config.ARGB_8888)
-        val maskBmp = Bitmap.createBitmap(maskPixels, rw, rh, Bitmap.Config.ARGB_8888)
-        val scaledImg = if (rw == netSize && rh == netSize) roiBmp else Bitmap.createScaledBitmap(roiBmp, netSize, netSize, true)
-        val scaledMask = if (rw == netSize && rh == netSize) maskBmp else Bitmap.createScaledBitmap(maskBmp, netSize, netSize, false)
+        val roiBmp = Bitmap.createBitmap(srcPixels, cropSide, cropSide, Bitmap.Config.ARGB_8888)
+        val maskBmp = Bitmap.createBitmap(maskPixels, cropSide, cropSide, Bitmap.Config.ARGB_8888)
+        val scaledImg = if (cropSide == netSize) roiBmp else Bitmap.createScaledBitmap(roiBmp, netSize, netSize, true)
+        val scaledMask = if (cropSide == netSize) maskBmp else Bitmap.createScaledBitmap(maskBmp, netSize, netSize, false)
 
         val planeSize = netSize * netSize
         val imgBuf = ensureBuffer(reusableImageBuf, 3 * planeSize).also { reusableImageBuf = it }
@@ -422,16 +570,16 @@ object OnnxLamaEngine {
         }
 
         if (!ok || cancelled?.get() == true) return false
-        onProgress?.invoke(0.82f, "Menyelaraskan tepi & warna hasil LaMa…")
+        onProgress?.invoke(0.82f, "Menyelaraskan tepi, warna & ketajaman hasil LaMa…")
 
         val outNetBmp = Bitmap.createBitmap(outNetPixels, netSize, netSize, Bitmap.Config.ARGB_8888)
-        val outRoiBmp = if (rw == netSize && rh == netSize) outNetBmp else Bitmap.createScaledBitmap(outNetBmp, rw, rh, true)
+        val outSqBmp = if (cropSide == netSize) outNetBmp else Bitmap.createScaledBitmap(outNetBmp, cropSide, cropSide, true)
         val outRoiPx = IntArray(n)
-        outRoiBmp.getPixels(outRoiPx, 0, rw, 0, 0, rw, rh)
-        if (outRoiBmp !== outNetBmp) outNetBmp.recycle()
-        outRoiBmp.recycle()
+        outSqBmp.getPixels(outRoiPx, 0, rw, padX, padY, rw, rh)
+        if (outSqBmp !== outNetBmp) outNetBmp.recycle()
+        outSqBmp.recycle()
 
-        // Gentle boundary collar color harmonization so resized 512px output matches exact original exposure
+        // Gentle boundary collar color harmonization so resized output matches exact original exposure
         var drSum = 0.0; var dgSum = 0.0; var dbSum = 0.0; var collarCnt = 0
         for (y in 1 until rh - 1) {
             val row = y * rw
@@ -451,20 +599,41 @@ object OnnxLamaEngine {
         val biasG = if (collarCnt >= 8) (dgSum / collarCnt).toFloat().coerceIn(-18f, 18f) else 0f
         val biasB = if (collarCnt >= 8) (dbSum / collarCnt).toFloat().coerceIn(-18f, 18f) else 0f
 
-        // Compute feathered blend mask strictly inside hole border so untouched pixels are bit-exact
-        val alphaMask = buildInnerFeatherAlpha(holeMask, rw, rh, featherPx.coerceIn(1, 10))
+        // Restore subtle high-frequency crispness when the 512px prediction was upscaled to a larger ROI
+        val upscaleRatio = cropSide.toFloat() / netSize.toFloat().coerceAtLeast(1f)
+        val sharpBoost = if (upscaleRatio > 1.05f) {
+            ((upscaleRatio - 1f) * 0.55f).coerceIn(0.14f, 0.58f)
+        } else {
+            0.12f
+        }
+        val outR = FloatArray(n) { Color.red(outRoiPx[it]).toFloat() }
+        val outG = FloatArray(n) { Color.green(outRoiPx[it]).toFloat() }
+        val outB = FloatArray(n) { Color.blue(outRoiPx[it]).toFloat() }
+
+        // Keep seam feather tight (1..2px) so original removed-object pixels never ghost back inside the hole
+        val alphaMask = buildInnerFeatherAlpha(holeMask, rw, rh, featherPx.coerceIn(1, 2))
         val targetAlpha = if (cnt > 0) 255 else 0
-        for (i in 0 until n) {
-            if (!holeMask[i]) continue
-            val t = alphaMask[i]
-            val p = outRoiPx[i]
-            val pr = (Color.red(p) + biasR).coerceIn(0f, 255f)
-            val pg = (Color.green(p) + biasG).coerceIn(0f, 255f)
-            val pb = (Color.blue(p) + biasB).coerceIn(0f, 255f)
-            colR[i] = (colR[i] * (1f - t) + pr * t).roundToInt().coerceIn(0, 255)
-            colG[i] = (colG[i] * (1f - t) + pg * t).roundToInt().coerceIn(0, 255)
-            colB[i] = (colB[i] * (1f - t) + pb * t).roundToInt().coerceIn(0, 255)
-            if (colA[i] < targetAlpha) colA[i] = max(colA[i], (targetAlpha * t).roundToInt())
+        for (y in 0 until rh) {
+            val row = y * rw
+            val yTop = max(0, y - 1) * rw
+            val yBot = min(rh - 1, y + 1) * rw
+            for (x in 0 until rw) {
+                val i = row + x
+                if (!holeMask[i]) continue
+                val t = alphaMask[i]
+                val xl = max(0, x - 1)
+                val xr = min(rw - 1, x + 1)
+                val blurR = (outR[yTop + x] + outR[yBot + x] + outR[row + xl] + outR[row + xr] + outR[i] * 2f) / 6f
+                val blurG = (outG[yTop + x] + outG[yBot + x] + outG[row + xl] + outG[row + xr] + outG[i] * 2f) / 6f
+                val blurB = (outB[yTop + x] + outB[yBot + x] + outB[row + xl] + outB[row + xr] + outB[i] * 2f) / 6f
+                val pr = (outR[i] + (outR[i] - blurR) * sharpBoost + biasR).coerceIn(0f, 255f)
+                val pg = (outG[i] + (outG[i] - blurG) * sharpBoost + biasG).coerceIn(0f, 255f)
+                val pb = (outB[i] + (outB[i] - blurB) * sharpBoost + biasB).coerceIn(0f, 255f)
+                colR[i] = (colR[i] * (1f - t) + pr * t).roundToInt().coerceIn(0, 255)
+                colG[i] = (colG[i] * (1f - t) + pg * t).roundToInt().coerceIn(0, 255)
+                colB[i] = (colB[i] * (1f - t) + pb * t).roundToInt().coerceIn(0, 255)
+                if (colA[i] < targetAlpha) colA[i] = max(colA[i], (targetAlpha * t).roundToInt())
+            }
         }
         return true
     }

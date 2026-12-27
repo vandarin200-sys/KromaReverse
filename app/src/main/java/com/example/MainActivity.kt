@@ -111,6 +111,7 @@ import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.DrawerTab
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
+import com.example.engine.model.LayerNode
 import com.example.engine.model.ShapeDrawMode
 import com.example.engine.model.TextPanelTab
 import com.example.engine.retouch.ImageImportPreset
@@ -604,6 +605,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             toolVisibility = state.toolVisibility,
             removeSettings = state.removeToolSettings,
             localAiModels = state.localAiModels,
+            modelDownloadState = state.modelDownloadState,
             onUpdateAppearance = vm::updateCanvasAppearance,
             onChangeBackdropMode = vm::setCanvasBackdropMode,
             onSetToolVisible = vm::setToolVisible,
@@ -617,6 +619,8 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             onResetToolVisibility = vm::resetToolVisibilityToDefault,
             onResetLayout = vm::resetStudioLayout,
             onUpdateRemoveSettings = vm::updateRemoveToolSettings,
+            onDownloadModel = vm::downloadLocalAiModel,
+            onCancelModelDownload = vm::cancelModelDownload,
             onOpenRetouchSettings = { vm.toggleRetouchSettingsSheet(true) },
             onResetCoachMarks = {
                 vm.resetCoachMarks()
@@ -631,8 +635,11 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             settings = state.removeToolSettings,
             models = state.localAiModels,
             activeOnnxModelId = state.activeOnnxModelId,
+            downloadState = state.modelDownloadState,
             onUpdateSettings = vm::updateRemoveToolSettings,
             onSelectOnnxModel = vm::selectActiveOnnxModel,
+            onDownloadModel = vm::downloadLocalAiModel,
+            onCancelDownload = vm::cancelModelDownload,
             onImportModelClick = {
                 aiModelImporter.launch(arrayOf("application/octet-stream", "*/*"))
             },
@@ -648,9 +655,31 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
  */
 private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
     if (doc == null) return null
-    val visibleLeaves = doc.layers.filter { it.visible && it.kind != LayerKind.GROUP }
-    if (visibleLeaves.size != 1) return null
-    val layer = visibleLeaves.first()
+    val layerById = doc.layers.associateBy { it.id }
+    fun isEffectivelyVisible(layer: LayerNode): Boolean {
+        var cur: LayerNode? = layer
+        var guard = 0
+        while (cur != null && guard < 16) {
+            if (!cur.visible) return false
+            cur = cur.parentId?.let { layerById[it] }
+            guard++
+        }
+        return true
+    }
+    val contributingLeaves = doc.layers.filter { layer ->
+        if (layer.kind == LayerKind.GROUP || !isEffectivelyVisible(layer)) return@filter false
+        if (layer.opacity <= 0.001f || layer.fill <= 0.001f) return@filter false
+        when (layer.kind) {
+            LayerKind.ADJUSTMENT -> layer.adjustment?.let { !it.isIdentity() } ?: false
+            LayerKind.TYPE_LAYER -> {
+                val ts = layer.textState
+                ts != null && ts.visible && ts.text.isNotEmpty()
+            }
+            else -> true
+        }
+    }
+    if (contributingLeaves.size != 1) return null
+    val layer = contributingLeaves.first()
     val bmp = layer.bitmap ?: return null
     if (bmp.isRecycled) return null
     val unmodified = layer.kind == LayerKind.RASTER &&
@@ -659,7 +688,7 @@ private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
         layer.blendMode == BlendMode.NORMAL &&
         layer.mask == null &&
         layer.adjustment == null &&
-        !layer.style.hasAnyActive() &&
+        (!layer.effectsVisible || !layer.style.hasAnyActive()) &&
         layer.offsetX == 0 &&
         layer.offsetY == 0 &&
         layer.scaleX == 1f &&
@@ -932,7 +961,7 @@ private fun KromaStudioScreen(
                                         state.placementState == null &&
                                         (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                     ) {
-                                        val selTextLayer = if (state.textSelectionDetached && state.activeTool == CanvasTool.TEXT) {
+                                        val selTextLayer = if (state.textSelectionDetached) {
                                             null
                                         } else {
                                             docForText.layers.firstOrNull {
@@ -963,7 +992,14 @@ private fun KromaStudioScreen(
                                                 onTransformEnd = vm::commitTextLayerTransform,
                                                 onTapInside = if (state.activeTool == CanvasTool.TEXT) {
                                                     { vm.editTextLayer(selTextLayer.id) }
-                                                } else null
+                                                } else null,
+                                                onTapOutside = { normX, normY ->
+                                                    if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
+                                                        vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
+                                                    } else {
+                                                        vm.detachTextSelection()
+                                                    }
+                                                }
                                             )
                                         }
                                         val promptPt = state.pendingAddTextNorm
@@ -1240,7 +1276,7 @@ private fun KromaStudioScreen(
                                     state.placementState == null &&
                                     (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                 ) {
-                                    val selTextLayer = if (state.textSelectionDetached && state.activeTool == CanvasTool.TEXT) {
+                                    val selTextLayer = if (state.textSelectionDetached) {
                                         null
                                     } else {
                                         docForText.layers.firstOrNull {
@@ -1271,7 +1307,14 @@ private fun KromaStudioScreen(
                                             onTransformEnd = vm::commitTextLayerTransform,
                                             onTapInside = if (state.activeTool == CanvasTool.TEXT) {
                                                 { vm.editTextLayer(selTextLayer.id) }
-                                            } else null
+                                            } else null,
+                                            onTapOutside = { normX, normY ->
+                                                if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
+                                                    vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
+                                                } else {
+                                                    vm.detachTextSelection()
+                                                }
+                                            }
                                         )
                                     }
                                     val promptPt = state.pendingAddTextNorm

@@ -170,6 +170,7 @@ fun TextCanvasOverlay(
     onTransformStart: (() -> Unit)? = null,
     onTransformEnd: (() -> Unit)? = null,
     onTapInside: (() -> Unit)? = null,
+    onTapOutside: ((normX: Float, normY: Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -183,18 +184,55 @@ fun TextCanvasOverlay(
     val latestOnTransformStart by rememberUpdatedState(onTransformStart)
     val latestOnTransformEnd by rememberUpdatedState(onTransformEnd)
     val latestOnTapInside by rememberUpdatedState(onTapInside)
+    val latestOnTapOutside by rememberUpdatedState(onTapOutside)
 
     var snapX by remember { mutableStateOf(false) }
     var snapY by remember { mutableStateOf(false) }
     var snapAngle by remember { mutableStateOf(false) }
     var activeHandle by remember { mutableStateOf(TextTransformHandle.NONE) }
+    // Local 120fps gesture state prevents root KromaUiState recomposition lag while dragging/rotating
+    var liveState by remember { mutableStateOf<TextBoxState?>(null) }
+
+    val latestDrawTextContent by rememberUpdatedState(drawTextContent)
+
+    val badgeBgPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(225, 22, 24, 29)
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val badgeTxtPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            isFakeBoldText = true
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
+    val badgeRect = remember { android.graphics.RectF() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f) }
 
     LaunchedEffect(state.id) {
         snapX = false
         snapY = false
         snapAngle = false
         activeHandle = TextTransformHandle.NONE
+        liveState = null
     }
+    LaunchedEffect(drawTextContent) {
+        if (!drawTextContent && activeHandle == TextTransformHandle.NONE) {
+            liveState = null
+        }
+    }
+    LaunchedEffect(activeHandle, drawTextContent, liveState != null) {
+        if (liveState != null && !drawTextContent && activeHandle == TextTransformHandle.NONE) {
+            kotlinx.coroutines.delay(200)
+            if (!latestDrawTextContent && activeHandle == TextTransformHandle.NONE) {
+                liveState = null
+            }
+        }
+    }
+
+    val effectiveState = liveState ?: state
+    val effectiveDrawText = drawTextContent || liveState != null
 
     fun resolveDocRect(vpW: Float, vpH: Float): Rect {
         val vt = latestTransform
@@ -220,15 +258,16 @@ fun TextCanvasOverlay(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(docWidth, docHeight, state.id) {
-                val handleHitRadius = with(density) { 26.dp.toPx() }
+                val handleHitRadius = with(density) { 28.dp.toPx() }
                 val stemLen = with(density) { 38.dp.toPx() }
                 val widthGap = with(density) { 24.dp.toPx() }
-                val boxHitPad = with(density) { 16.dp.toPx() }
-                val moveSlopPx = with(density) { 4.dp.toPx() }
+                val boxHitPad = with(density) { 18.dp.toPx() }
+                val moveSlopPx = with(density) { 2.5.dp.toPx() }
+                val tapSlopPx = with(density) { 18.dp.toPx() }
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val s = latestState
+                    val s = liveState ?: latestState
                     val rect = resolveDocRect(size.width.toFloat(), size.height.toFloat())
                     if (rect.width <= 1f || rect.height <= 1f) return@awaitEachGesture
                     val canvasRot = latestTransform.rotationDeg
@@ -254,7 +293,33 @@ fun TextCanvasOverlay(
                         handleHitRadiusPx = handleHitRadius,
                         boxHitPadPx = boxHitPad
                     )
-                    if (mode == TextTransformHandle.NONE) return@awaitEachGesture
+                    if (mode == TextTransformHandle.NONE) {
+                        val outsideHandler = latestOnTapOutside
+                        if (outsideHandler != null) {
+                            val downTime = System.currentTimeMillis()
+                            var totalMoved = 0f
+                            var lastPos = down.position
+                            var maxPointers = 1
+                            do {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                val activeCount = ev.changes.count { it.pressed }
+                                if (activeCount > maxPointers) maxPointers = activeCount
+                                val ch = ev.changes.firstOrNull { it.id == down.id }
+                                if (ch != null) {
+                                    totalMoved += (ch.position - lastPos).getDistance()
+                                    lastPos = ch.position
+                                }
+                            } while (ev.changes.any { it.pressed })
+                            val elapsed = System.currentTimeMillis() - downTime
+                            if (maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
+                                val nx = (downDoc.x - rect.left) / rect.width
+                                val ny = (downDoc.y - rect.top) / rect.height
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                outsideHandler(nx, ny)
+                            }
+                        }
+                        return@awaitEachGesture
+                    }
                     if (mode != TextTransformHandle.MOVE) {
                         down.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -266,9 +331,7 @@ fun TextCanvasOverlay(
                     val pivotX = matrix.centerX
                     val pivotY = matrix.centerY
                     val startAngle = TextTransformMatrix.angleDegAroundPivot(downDoc.x, downDoc.y, pivotX, pivotY)
-                    var prevAngle = startAngle
                     val startRot = s.rotationDeg
-                    var unSnappedRot = startRot
                     val startScaleX = s.scaleX
                     val startScaleY = s.scaleY
                     val startWidthNorm = s.boxWidthNorm
@@ -280,7 +343,7 @@ fun TextCanvasOverlay(
                     val startCos = cos(startRad).toFloat()
                     val startSin = sin(startRad).toFloat()
 
-                    var lastRawPos = down.position
+                    var currentLocal = s
                     var transformStarted = false
                     var abortedMultitouch = false
                     try {
@@ -293,17 +356,15 @@ fun TextCanvasOverlay(
                                 break
                             }
                             val ch = event.changes.firstOrNull { it.id == activePointerId && it.pressed } ?: break
-                            val rawPos = ch.position
-                            if ((rawPos - lastRawPos).getDistance() < 0.35f) continue
-                            lastRawPos = rawPos
-                            val curPos = toDocScreen(rawPos)
+                            val curPos = toDocScreen(ch.position)
 
                             val distFromDown = (curPos - startDown).getDistance()
                             if (!transformStarted) {
-                                val threshold = if (mode == TextTransformHandle.MOVE) moveSlopPx else 1.5f
+                                val threshold = if (mode == TextTransformHandle.MOVE) moveSlopPx else 1.0f
                                 if (distFromDown < threshold) continue
                                 ch.consume()
                                 transformStarted = true
+                                liveState = currentLocal
                                 latestOnTransformStart?.invoke()
                             } else {
                                 ch.consume()
@@ -314,8 +375,8 @@ fun TextCanvasOverlay(
                                     val delta = curPos - startDown
                                     var nx = (startCenterX + delta.x / rect.width).coerceIn(0.02f, 0.98f)
                                     var ny = (startCenterY + delta.y / rect.height).coerceIn(0.02f, 0.98f)
-                                    val hitX = abs(nx - 0.5f) < 0.018f
-                                    val hitY = abs(ny - 0.5f) < 0.018f
+                                    val hitX = abs(nx - 0.5f) < 0.014f
+                                    val hitY = abs(ny - 0.5f) < 0.014f
                                     if (hitX) nx = 0.5f
                                     if (hitY) ny = 0.5f
                                     if ((hitX && !snapX) || (hitY && !snapY)) {
@@ -323,22 +384,25 @@ fun TextCanvasOverlay(
                                     }
                                     snapX = hitX
                                     snapY = hitY
-                                    latestOnUpdate { it.copy(centerNormX = nx, centerNormY = ny) }
+                                    currentLocal = currentLocal.copy(centerNormX = nx, centerNormY = ny)
+                                    liveState = currentLocal
                                 }
 
                                 TextTransformHandle.ROTATE -> {
                                     val curAngle = TextTransformMatrix.angleDegAroundPivot(curPos.x, curPos.y, pivotX, pivotY)
                                     val distFromPivot = kotlin.math.hypot((curPos.x - pivotX).toDouble(), (curPos.y - pivotY).toDouble())
                                     if (distFromPivot > 6.0) {
-                                        val deltaDeg = TextTransformMatrix.normalizeAngle(curAngle - prevAngle)
-                                        prevAngle = curAngle
-                                        unSnappedRot = TextTransformMatrix.normalizeAngle(unSnappedRot + deltaDeg)
-                                        val (snapped, didSnap) = TextTransformMatrix.snapRotation(unSnappedRot)
+                                        // Anchor directly to startAngle for drift-free 1:1 finger tracking
+                                        val rawRot = TextTransformMatrix.normalizeAngle(
+                                            startRot + TextTransformMatrix.normalizeAngle(curAngle - startAngle)
+                                        )
+                                        val (snapped, didSnap) = TextTransformMatrix.snapRotation(rawRot)
                                         if (didSnap && !snapAngle) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                         snapAngle = didSnap
-                                        latestOnUpdate { it.copy(rotationDeg = snapped) }
+                                        currentLocal = currentLocal.copy(rotationDeg = snapped)
+                                        liveState = currentLocal
                                     }
                                 }
 
@@ -347,7 +411,8 @@ fun TextCanvasOverlay(
                                     val dY = curPos.y - startDown.y
                                     val projected = (dX * startCos + dY * startSin) / startScaleX.coerceAtLeast(0.2f)
                                     val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.12f, 0.96f)
-                                    latestOnUpdate { it.copy(boxWidthNorm = nextW) }
+                                    currentLocal = currentLocal.copy(boxWidthNorm = nextW)
+                                    liveState = currentLocal
                                 }
 
                                 TextTransformHandle.CORNER_TL,
@@ -368,7 +433,8 @@ fun TextCanvasOverlay(
                                         curTouchY = curPos.y,
                                         lockAspect = lockAspect
                                     )
-                                    latestOnUpdate { it.copy(scaleX = nextSX, scaleY = nextSY) }
+                                    currentLocal = currentLocal.copy(scaleX = nextSX, scaleY = nextSY)
+                                    liveState = currentLocal
                                 }
 
                                 TextTransformHandle.NONE -> Unit
@@ -376,7 +442,21 @@ fun TextCanvasOverlay(
                         } while (event.changes.any { it.pressed })
                     } finally {
                         if (transformStarted) {
+                            val finalTs = currentLocal
+                            latestOnUpdate { cur ->
+                                cur.copy(
+                                    centerNormX = finalTs.centerNormX,
+                                    centerNormY = finalTs.centerNormY,
+                                    rotationDeg = finalTs.rotationDeg,
+                                    scaleX = finalTs.scaleX,
+                                    scaleY = finalTs.scaleY,
+                                    boxWidthNorm = finalTs.boxWidthNorm
+                                )
+                            }
                             latestOnTransformEnd?.invoke()
+                            if (!latestDrawTextContent && liveState != null) {
+                                // Keep live preview painted until ViewModel finishes committing the new frame
+                            }
                         } else if (!abortedMultitouch && mode == TextTransformHandle.MOVE) {
                             latestOnTapInside?.invoke()
                         }
@@ -392,9 +472,10 @@ fun TextCanvasOverlay(
         val rect = resolveDocRect(size.width, size.height)
         if (rect.width <= 1f || rect.height <= 1f) return@Canvas
         val canvasRot = viewportTransform.rotationDeg
+        val drawState = effectiveState
 
-        val cx = rect.left + state.centerNormX * rect.width
-        val cy = rect.top + state.centerNormY * rect.height
+        val cx = rect.left + drawState.centerNormX * rect.width
+        val cy = rect.top + drawState.centerNormY * rect.height
         // Transform bounding box & handles (ibisPaint-style crisp controls)
         val stemLen = 38.dp.toPx()
 
@@ -425,11 +506,11 @@ fun TextCanvasOverlay(
         // In idle post-commit transform selection mode, skip glyph drawing to prevent duplication with renderedPreview.
         var measuredW = 0f
         var measuredH = 0f
-        if (drawTextContent) {
+        if (effectiveDrawText) {
             drawIntoCanvas { canvas ->
                 val m = TextRenderer.drawTextBox(
                     canvas = canvas.nativeCanvas,
-                    state = state,
+                    state = drawState,
                     centerX = cx,
                     centerY = cy,
                     refWidthPx = rect.width,
@@ -439,14 +520,14 @@ fun TextCanvasOverlay(
                 measuredH = m.heightPx
             }
         } else {
-            val m = TextRenderer.measure(state, rect.width, fallbackPlaceholder = "Teks")
+            val m = TextRenderer.measure(drawState, rect.width, fallbackPlaceholder = "Teks")
             measuredW = m.widthPx
             measuredH = m.heightPx
         }
 
         // Scaled extents in the rotated local frame (keeps handle circles crisp & un-stretched!)
-        val scaledW = measuredW * abs(state.scaleX)
-        val scaledH = measuredH * abs(state.scaleY)
+        val scaledW = measuredW * abs(drawState.scaleX)
+        val scaledH = measuredH * abs(drawState.scaleY)
         // Compute box corners & handles
         val halfW = scaledW * 0.5f
         val halfH = scaledH * 0.5f
@@ -457,9 +538,8 @@ fun TextCanvasOverlay(
 
         withTransform({
             translate(cx, cy)
-            rotate(degrees = state.rotationDeg, pivot = Offset.Zero)
+            rotate(degrees = drawState.rotationDeg, pivot = Offset.Zero)
         }) {
-            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f)
             drawRect(
                 color = Color.White.copy(alpha = 0.88f),
                 topLeft = Offset(-halfW, -halfH),
@@ -547,6 +627,32 @@ fun TextCanvasOverlay(
             drawLine(AccentIvory, Offset(resCenter.x - ah, resCenter.y), Offset(resCenter.x - ah + 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y - 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(AccentIvory, Offset(resCenter.x + ah, resCenter.y), Offset(resCenter.x + ah - 2.8.dp.toPx(), resCenter.y + 2.8.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        }
+
+        // Crisp live angle/scale badge while dragging ROTATE or corner resize handles
+        if (activeHandle == TextTransformHandle.ROTATE ||
+            activeHandle == TextTransformHandle.CORNER_TL ||
+            activeHandle == TextTransformHandle.CORNER_TR ||
+            activeHandle == TextTransformHandle.CORNER_BR ||
+            activeHandle == TextTransformHandle.CORNER_BL
+        ) {
+            val badgeText = if (activeHandle == TextTransformHandle.ROTATE) {
+                "${drawState.rotationDeg.roundToInt()}°"
+            } else {
+                String.format("%.0f%%", abs(drawState.scaleX) * 100f)
+            }
+            drawIntoCanvas { canvas ->
+                badgeTxtPaint.color = if (snapAngle) android.graphics.Color.rgb(255, 130, 110) else android.graphics.Color.WHITE
+                badgeTxtPaint.textSize = 11.5.dp.toPx()
+                val tw = badgeTxtPaint.measureText(badgeText)
+                val padX = 8.dp.toPx()
+                val bh = 22.dp.toPx()
+                val bx = cx
+                val by = (cy - halfH - stemLen - 26.dp.toPx()).coerceAtLeast(bh)
+                badgeRect.set(bx - tw * 0.5f - padX, by - bh * 0.5f, bx + tw * 0.5f + padX, by + bh * 0.5f)
+                canvas.nativeCanvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgeBgPaint)
+                canvas.nativeCanvas.drawText(badgeText, bx, by + badgeTxtPaint.textSize * 0.35f, badgeTxtPaint)
+            }
         }
         }
     }

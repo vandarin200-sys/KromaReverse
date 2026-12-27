@@ -210,9 +210,9 @@ data class TextTransformMatrix(
             return n
         }
 
-        fun snapRotation(deg: Float, thresholdDeg: Float = 4.5f): Pair<Float, Boolean> {
+        fun snapRotation(deg: Float, thresholdDeg: Float = 2.0f): Pair<Float, Boolean> {
             val norm = normalizeAngle(deg)
-            val targets = floatArrayOf(-180f, -135f, -90f, -45f, 0f, 45f, 90f, 135f, 180f)
+            val targets = floatArrayOf(-180f, -90f, 0f, 90f, 180f)
             for (t in targets) {
                 if (abs(norm - t) <= thresholdDeg) return t to true
             }

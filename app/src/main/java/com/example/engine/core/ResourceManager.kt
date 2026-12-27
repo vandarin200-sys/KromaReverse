@@ -62,10 +62,10 @@ object AdaptiveResourceManager {
     fun budgetForTier(tier: DeviceMemoryTier): AdaptiveBudget = when (tier) {
         DeviceMemoryTier.LOW_RAM -> AdaptiveBudget(
             tier = tier,
-            previewMaxDimLive = 768,
-            previewMaxPixelsLive = 750_000L,
-            previewMaxDimHq = 1280,
-            previewMaxPixelsHq = 1_800_000L,
+            previewMaxDimLive = 960,
+            previewMaxPixelsLive = 1_100_000L,
+            previewMaxDimHq = 1600,
+            previewMaxPixelsHq = 2_600_000L,
             maxWarmTabs = 0,
             maxProxyCacheBytes = 12L * MB,
             maxUndoDepth = 8,
@@ -74,14 +74,14 @@ object AdaptiveResourceManager {
             maxTimelapseFrames = 16,
             importMaxDim = 1600,
             importMaxPixels = 4_000_000L,
-            maxRemoveContextDim = 960
+            maxRemoveContextDim = 1280
         )
         DeviceMemoryTier.BALANCED -> AdaptiveBudget(
             tier = tier,
-            previewMaxDimLive = 960,
-            previewMaxPixelsLive = 1_200_000L,
-            previewMaxDimHq = 1600,
-            previewMaxPixelsHq = 3_000_000L,
+            previewMaxDimLive = 1280,
+            previewMaxPixelsLive = 2_000_000L,
+            previewMaxDimHq = 2400,
+            previewMaxPixelsHq = 5_200_000L,
             maxWarmTabs = 1,
             maxProxyCacheBytes = 28L * MB,
             maxUndoDepth = 16,
@@ -90,14 +90,14 @@ object AdaptiveResourceManager {
             maxTimelapseFrames = 32,
             importMaxDim = 2048,
             importMaxPixels = 6_500_000L,
-            maxRemoveContextDim = 1280
+            maxRemoveContextDim = 1600
         )
         DeviceMemoryTier.HIGH -> AdaptiveBudget(
             tier = tier,
-            previewMaxDimLive = 1024,
-            previewMaxPixelsLive = 1_500_000L,
-            previewMaxDimHq = 1920,
-            previewMaxPixelsHq = 4_000_000L,
+            previewMaxDimLive = 1440,
+            previewMaxPixelsLive = 2_800_000L,
+            previewMaxDimHq = 3072,
+            previewMaxPixelsHq = 9_000_000L,
             maxWarmTabs = 2,
             maxProxyCacheBytes = 48L * MB,
             maxUndoDepth = 24,
@@ -106,7 +106,7 @@ object AdaptiveResourceManager {
             maxTimelapseFrames = 48,
             importMaxDim = 2560,
             importMaxPixels = 9_000_000L,
-            maxRemoveContextDim = 1440
+            maxRemoveContextDim = 1920
         )
     }
 
