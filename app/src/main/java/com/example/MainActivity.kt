@@ -1,11 +1,15 @@
 package com.example
 
+import android.Manifest
 import android.content.ComponentCallbacks2
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.example.engine.core.PerformanceMonitor
 import com.example.engine.core.TempStorageCleaner
@@ -210,6 +214,44 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     val context = LocalContext.current
     var pendingExportDocId by remember { mutableStateOf<String?>(null) }
     var pendingImportPhotoUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Runtime storage permission: needed on older Android to read gallery images and write saved files.
+    // The system pickers (Photo Picker / SAF) still open if the user denies the request.
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun storagePermissionsForDevice(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        )
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        Build.VERSION.SDK_INT >= 29 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        else -> arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        )
+    }
+    fun hasStoragePermission(): Boolean = storagePermissionsForDevice().any { perm ->
+        context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+    }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants.values.any { it } || hasStoragePermission()
+        val nextAction = pendingStorageAction
+        pendingStorageAction = null
+        if (!granted) {
+            Toast.makeText(context, "Izin penyimpanan ditolak. Pemilih file tetap dibuka.", Toast.LENGTH_SHORT).show()
+        }
+        nextAction?.invoke()
+    }
+    fun withStoragePermission(action: () -> Unit) {
+        if (hasStoragePermission()) {
+            action()
+        } else {
+            pendingStorageAction = action
+            storagePermissionLauncher.launch(storagePermissionsForDevice())
+        }
+    }
 
     DisposableEffect(context, vm) {
         val callbacks = object : ComponentCallbacks2 {
@@ -422,20 +464,22 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     }
 
     val launchExportForDoc: (String?, ExportFormat) -> Unit = { docId, format ->
-        val targetDoc = if (docId != null) {
-            state.openDocuments.firstOrNull { it.id == docId } ?: state.document
-        } else {
-            state.document
-        }
-        pendingExportDocId = targetDoc?.id
-        val base = targetDoc?.name?.substringBeforeLast('.')?.replace(' ', '_') ?: "kroma_export"
-        when (format) {
-            ExportFormat.PNG -> pngExporter.launch("${base}.png")
-            ExportFormat.JPG -> jpgExporter.launch("${base}.jpg")
-            ExportFormat.PSD -> psdExporter.launch("${base}.psd")
-            ExportFormat.WEBP -> webpExporter.launch("${base}.webp")
-            ExportFormat.PDF -> pdfExporter.launch("${base}.pdf")
-            ExportFormat.GIF -> gifExporter.launch("${base}.gif")
+        withStoragePermission {
+            val targetDoc = if (docId != null) {
+                state.openDocuments.firstOrNull { it.id == docId } ?: state.document
+            } else {
+                state.document
+            }
+            pendingExportDocId = targetDoc?.id
+            val base = targetDoc?.name?.substringBeforeLast('.')?.replace(' ', '_') ?: "kroma_export"
+            when (format) {
+                ExportFormat.PNG -> pngExporter.launch("${base}.png")
+                ExportFormat.JPG -> jpgExporter.launch("${base}.jpg")
+                ExportFormat.PSD -> psdExporter.launch("${base}.psd")
+                ExportFormat.WEBP -> webpExporter.launch("${base}.webp")
+                ExportFormat.PDF -> pdfExporter.launch("${base}.pdf")
+                ExportFormat.GIF -> gifExporter.launch("${base}.gif")
+            }
         }
     }
 
@@ -447,7 +491,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 onOpenProject = vm::openProject,
                 onCreateBlank = vm::createBlankProject,
                 onImportImage = {
-                    homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    withStoragePermission {
+                        homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 },
                 onImportFile = { homeFileImporter.launch(arrayOf("*/*")) },
                 onDeleteProject = vm::deleteProject,
@@ -477,11 +523,15 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     vm = vm,
                     onCreateBlank = { vm.createBlankProject(960, 1280, "Untitled") },
                     onImportNewPhoto = {
-                        homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        withStoragePermission {
+                            homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
                     onImportFile = { editorFileImporter.launch(arrayOf("*/*")) },
                     onImportPhoto = {
-                        editorPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        withStoragePermission {
+                            editorPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
                     onInstallFont = { fontImporter.launch(arrayOf("*/*")) },
                     onDeleteFont = { rec -> vm.deleteCustomFont(context, rec) },
@@ -514,10 +564,14 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         brushesJsonExporter.launch("${name}.json")
                     },
                     onImportPattern = {
-                        patternPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        withStoragePermission {
+                            patternPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
                     onPickReferencePhoto = {
-                        referencePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        withStoragePermission {
+                            referencePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
                     onExportTimelapseGif = { delayCs ->
                         pendingTimelapseDelayCs = delayCs
@@ -525,7 +579,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         timelapseGifExporter.launch("${base}_timelapse.gif")
                     },
                     onAddImagesToActiveGroup = {
-                        groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        withStoragePermission {
+                            groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
                     onImportScriptTxt = { scriptTxtImporter.launch(arrayOf("text/plain", "*/*")) },
                     onExportScriptTxt = { scriptTxtExporter.launch("kroma_script.txt") },
