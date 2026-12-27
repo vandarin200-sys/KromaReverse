@@ -410,6 +410,7 @@ object OnnxLamaEngine {
         colA: IntArray,
         featherPx: Int = 4,
         cancelled: AtomicBoolean? = null,
+        excludedContext: BooleanArray? = null,
         onProgress: ((Float, String) -> Unit)? = null
     ): Boolean {
         if (rw <= 0 || rh <= 0 || holeMask.size < rw * rh) return false
@@ -436,7 +437,7 @@ object OnnxLamaEngine {
         val n = rw * rh
         var sumR = 0L; var sumG = 0L; var sumB = 0L; var cnt = 0
         for (i in 0 until n) {
-            if (!holeMask[i] && colA[i] > 16) {
+            if (!holeMask[i] && excludedContext?.get(i) != true && colA[i] > 16) {
                 sumR += colR[i]; sumG += colG[i]; sumB += colB[i]; cnt++
             }
         }
@@ -462,7 +463,9 @@ object OnnxLamaEngine {
                 val ri = srcRow + rx
                 val di = dstRow + sx
                 val isHole = insideX && insideY && holeMask[ri]
-                if (isHole) {
+                // Gutter / panel-border pixels are hidden from the model (but never written back),
+                // otherwise LaMa extends their flat colour into the artwork.
+                if (isHole || excludedContext?.get(ri) == true) {
                     srcPixels[di] = Color.rgb(fillR, fillG, fillB)
                     maskPixels[di] = Color.WHITE
                 } else if (holeMask[ri]) {
@@ -520,7 +523,7 @@ object OnnxLamaEngine {
         maskBmp.recycle()
 
         if (cancelled?.get() == true) return false
-        onProgress?.invoke(0.45f, "Menjalankan inferensi LaMa AI (Lokal)…")
+        onProgress?.invoke(0.45f, "Menjalankan inferensi LaMa AI (bisa 20–30 dtk di CPU)…")
 
         var imgTensor: OnnxTensor? = null
         var maskTensor: OnnxTensor? = null
@@ -585,7 +588,7 @@ object OnnxLamaEngine {
             val row = y * rw
             for (x in 1 until rw - 1) {
                 val i = row + x
-                if (holeMask[i] || colA[i] <= 16) continue
+                if (holeMask[i] || excludedContext?.get(i) == true || colA[i] <= 16) continue
                 val nearHole = holeMask[i - 1] || holeMask[i + 1] || holeMask[i - rw] || holeMask[i + rw]
                 if (!nearHole) continue
                 val pred = outRoiPx[i]

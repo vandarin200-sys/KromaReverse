@@ -166,7 +166,7 @@ fun RemoveProcessingOverlay(
                         }
 
                         Text(
-                            text = "${(state.progress.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                            text = if (state.indeterminate) "" else "${(state.progress.coerceIn(0f, 1f) * 100f).roundToInt()}%",
                             style = NumericReadoutStyle.copy(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold

@@ -466,6 +466,7 @@ object PatchRemoveEngine {
                         colA = colA,
                         featherPx = featherPx,
                         cancelled = cancelled,
+                        excludedContext = excludedDonor,
                         onProgress = { subP, subMsg ->
                             onProgress?.invoke(baseP + spanP * (0.25f + subP * 0.55f), "$subMsg$regionLabel", engineBadge)
                         }
