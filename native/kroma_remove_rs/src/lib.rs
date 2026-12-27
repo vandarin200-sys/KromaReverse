@@ -380,7 +380,7 @@ fn run_onion_peel_synthesis(
     let mut matches = vec![MatchOffset { sx: 0, sy: 0, valid: false }; n];
     let w_i = w as isize;
     let h_i = h as isize;
-    let max_accept_err = 0.095f32;
+    let max_accept_err = 0.045f32;
     let neural_mix = if neural_prior.is_some() {
         (0.18 + 0.24 * neural_confidence).clamp(0.18, 0.42)
     } else {
@@ -658,8 +658,8 @@ fn run_poisson_seamless_blend(
             for ch in 0..3 {
                 let lap = 4.0 * img.data[ci + ch]
                     - (img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch]);
-                // Preserve sharp reconstructed texture/edge gradients while removing boundary seams
-                div_g[gi + ch] = lap.clamp(-0.65, 0.65) * 0.88;
+                // Dampen strong synthetic Laplacian so edges blend smoothly without noise growth
+                div_g[gi + ch] = lap.clamp(-0.35, 0.35) * 0.45;
             }
         }
     }
