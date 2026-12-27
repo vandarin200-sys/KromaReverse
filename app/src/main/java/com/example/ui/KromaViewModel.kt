@@ -4387,6 +4387,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                                     removeProcessing = RemoveProcessingState(
                                         active = true,
                                         stageLabel = stageLabel,
+                                        // ONNX inference reports no progress: animate instead of freezing at one percent.
+                                        indeterminate = stageLabel.startsWith("Menjalankan inferensi"),
                                         progress = progress.coerceIn(0f, 1f),
                                         engineBadge = engineBadge,
                                         canCancel = true
