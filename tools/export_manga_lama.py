@@ -9,27 +9,29 @@ import torch
 from torch import nn
 
 
+def angles(rows, cols, period):
+    # reduce n*k modulo the period in integers: large float32 angles lose precision
+    n = torch.arange(rows)[:, None] * torch.arange(cols)[None, :]
+    return (n % period).to(torch.float32) * (2 * math.pi / period)
+
+
 def rfft2(x):
     h, w = x.shape[-2], x.shape[-1]
-    k = torch.arange(w // 2 + 1, dtype=torch.float32)[None, :]
-    a = -2 * math.pi * torch.arange(w, dtype=torch.float32)[:, None] * k / w
+    a = -angles(w, w // 2 + 1, w)
     re, im = x @ (torch.cos(a) / math.sqrt(w)), x @ (torch.sin(a) / math.sqrt(w))
-    n = torch.arange(h, dtype=torch.float32)
-    b = -2 * math.pi * n[:, None] * n[None, :] / h
+    b = -angles(h, h, h)
     c, s = torch.cos(b) / math.sqrt(h), torch.sin(b) / math.sqrt(h)
     return c @ re - s @ im, s @ re + c @ im
 
 
 def irfft2(re, im, h, w):
-    n = torch.arange(h, dtype=torch.float32)
-    b = 2 * math.pi * n[:, None] * n[None, :] / h
+    b = angles(h, h, h)
     c, s = torch.cos(b) / math.sqrt(h), torch.sin(b) / math.sqrt(h)
     re, im = c @ re - s @ im, s @ re + c @ im
-    k = torch.arange(w // 2 + 1, dtype=torch.float32)[:, None]
-    weight = torch.full_like(k, 2.0)
+    weight = torch.full((w // 2 + 1, 1), 2.0)
     weight[0] = 1.0
     weight[-1] = 1.0  # w is even: DC and Nyquist appear once
-    a = 2 * math.pi * k * torch.arange(w, dtype=torch.float32)[None, :] / w
+    a = angles(w // 2 + 1, w, w)
     return re @ (weight * torch.cos(a) / math.sqrt(w)) - im @ (weight * torch.sin(a) / math.sqrt(w))
 
 
@@ -127,7 +129,7 @@ class Wrapper(nn.Module):
 
 
 def main(ckpt, target):
-    x = torch.rand(1, 2, 64, 64)
+    x = torch.rand(1, 2, 64, 64) - 0.5
     ref = torch.fft.rfftn(x, dim=(-2, -1), norm="ortho")
     re, im = rfft2(x)
     assert torch.allclose(re, ref.real, atol=1e-4) and torch.allclose(im, ref.imag, atol=1e-4), "rfft2"
