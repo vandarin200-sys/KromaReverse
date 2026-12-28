@@ -1199,7 +1199,7 @@ fun TextEditorPanel(
                                 selected = false,
                                 onClick = {
                                     val natural = TextRenderer.measure(
-                                        state.copy(boxWidthNorm = 0.96f, scaleX = 1f),
+                                        state.copy(boxWidthNorm = 4f, scaleX = 1f),
                                         960f,
                                         fallbackPlaceholder = "Teks"
                                     )
