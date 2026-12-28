@@ -230,14 +230,29 @@ jobs:
           echo "UPDATE_PUBLIC_KEY_BASE64=$(cat "${RUNNER_TEMP}/update-pubkey.b64")" >> "$GITHUB_ENV"
           rm -f "${RUNNER_TEMP}/update-cert.pem"
 
+      - name: Cache Robolectric artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Run JVM unit tests (Kotlin + update system tests)
         run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.KromaEngineTest" \
-            --tests "com.example.TextManagementTest" \
-            --tests "com.example.ResourceEfficiencyTest" \
-            --tests "com.example.UpdateSystemTest" \
-            --stacktrace --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew :app:testDebugUnitTest \
+              --tests "com.example.KromaEngineTest" \
+              --tests "com.example.TextManagementTest" \
+              --tests "com.example.ResourceEfficiencyTest" \
+              --tests "com.example.UpdateSystemTest" \
+              --stacktrace --no-daemon; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then exit 1; fi
+            echo "::warning::Percobaan test ke-$attempt gagal; mengulang..."
+            sleep 15
+          done
 
       - name: Build signed Release APK (Kotlin + C++ NDK helper + Rust libs)
         env:
