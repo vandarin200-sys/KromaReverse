@@ -105,7 +105,7 @@ fun RemoveProcessingOverlay(
                 modifier = Modifier
                     .padding(horizontal = 32.dp)
                     .widthIn(min = 250.dp, max = 320.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp
@@ -362,10 +362,10 @@ fun RetouchSettingsSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onUpdateSettings(settings.copy(algorithmMode = mode)) }
                                     .testTag("retouch_mode_${mode.name.lowercase()}"),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.secondaryContainer
                                 } else {
@@ -422,10 +422,10 @@ fun RetouchSettingsSheet(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onUpdateSettings(settings.copy(qualityPreset = preset)) }
                             .testTag("retouch_quality_${preset.name.lowercase()}"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = if (selected) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
@@ -562,7 +562,7 @@ fun RetouchSettingsSheet(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = model.kind == LocalAiModelKind.LAMA_ONNX || model.kind == LocalAiModelKind.BUILTIN_RUST_HYBRID) {
                                 if (model.kind == LocalAiModelKind.LAMA_ONNX) {
                                     onSelectOnnxModel(model.id)
@@ -571,20 +571,13 @@ fun RetouchSettingsSheet(
                                 }
                             }
                             .testTag("retouch_model_row_${model.id}"),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
-                        border = androidx.compose.foundation.BorderStroke(
-                            if (isSelected) 1.25.dp else 0.75.dp,
-                            if (isSelected) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                            }
-                        )
+                        border = null
                     ) {
                         Row(
                             modifier = Modifier
@@ -678,16 +671,9 @@ internal fun DownloadableModelCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("${tagPrefix}_download_card_${spec.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        border = androidx.compose.foundation.BorderStroke(
-            width = if (isDownloadingThis) 1.25.dp else 0.75.dp,
-            color = if (isDownloadingThis) {
-                MaterialTheme.colorScheme.secondary
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            }
-        )
+        border = null
     ) {
         Column(
             modifier = Modifier
@@ -793,7 +779,7 @@ internal fun DownloadableModelCard(
                         containerColor = MaterialTheme.colorScheme.secondary,
                         contentColor = MaterialTheme.colorScheme.onSecondary
                     ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
@@ -866,7 +852,7 @@ private fun RetouchToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(vertical = 4.dp)
             .testTag(tag),
