@@ -29,3 +29,18 @@
 -keepattributes Signature,InnerClasses,EnclosingMethod
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# WorkManager starts at app launch and creates WorkDatabase_Impl by reflection.
+# Without its no-arg constructor the release APK crashes before the first screen.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+
+# ONNX Runtime's native code looks up its Java classes and members by name.
+-keep class ai.onnxruntime.** { *; }
+
+# Methods called by name from Rust (kroma_core_rs jni_bridge/inpaint.rs).
+-keep interface com.example.engine.retouch.InpaintRunner { *; }
+-keepclassmembers class * implements com.example.engine.retouch.InpaintRunner { float[] run(float[], float[]); }
+-keep interface kotlin.jvm.functions.Function0 { *; }
+-keep interface kotlin.jvm.functions.Function2 { *; }
+-keepclassmembers class * implements kotlin.jvm.functions.Function0 { java.lang.Object invoke(); }
+-keepclassmembers class * implements kotlin.jvm.functions.Function2 { java.lang.Object invoke(java.lang.Object, java.lang.Object); }
