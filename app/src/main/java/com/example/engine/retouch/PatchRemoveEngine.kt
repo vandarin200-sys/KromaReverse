@@ -28,8 +28,6 @@ import kotlin.math.sqrt
  */
 object PatchRemoveEngine {
 
-    private const val LAMA_MASK_DILATE_PX = 3
-
     data class StrokeUndoTile(
         val layerId: String,
         val previousBitmap: Bitmap
@@ -61,14 +59,6 @@ object PatchRemoveEngine {
         val elapsedMs: Long = 0L,
         val engineTag: String = analysis.summaryLabel,
         val cancelled: Boolean = false
-    )
-
-    private data class ComponentBounds(
-        val minX: Int,
-        val minY: Int,
-        val maxX: Int,
-        val maxY: Int,
-        val pixelIndices: IntArray
     )
 
     fun removeMaskedRegion(
@@ -235,7 +225,7 @@ object PatchRemoveEngine {
         }
 
         // LaMa needs the mask to cover anti-aliased edges, otherwise the removed object leaves a halo.
-        val expandPx = settings.expandPx.coerceIn(-12, 16) + if (lamaReady) LAMA_MASK_DILATE_PX else 0
+        val expandPx = settings.expandPx.coerceIn(-12, 16) + if (lamaReady) InpaintCore.adaptiveDilatePx(w, h) else 0
         val effectiveMask = if (expandPx != 0) applyMorphology(mask, w, h, expandPx) else mask
 
         val components = splitConnectedComponents(effectiveMask, w, h)
@@ -259,6 +249,8 @@ object PatchRemoveEngine {
         var lastAnalysis = emptyAnalysis
         var lastMetrics: RegionMetrics? = null
         val engineLabels = LinkedHashSet<String>()
+        // Hole pixels still holding the old content. They must never serve as context or donors.
+        val pending = effectiveMask.copyOf()
         val featherPx = settings.featherPx.coerceIn(1, 12)
         val quality = settings.qualityPreset
 
@@ -335,7 +327,7 @@ object PatchRemoveEngine {
                     val og = Color.green(c)
                     val ob = Color.blue(c)
                     val inHole = origHole[i]
-                    val inOtherHole = !inHole && effectiveMask[srcRow + x]
+                    val inOtherHole = !inHole && pending[srcRow + x]
 
                     colR[i] = or
                     colG[i] = og
@@ -424,7 +416,10 @@ object PatchRemoveEngine {
             }
 
             if (remaining > 0) {
-                val excludedDonor = BooleanArray(roiSize)
+                val otherHoles = BooleanArray(roiSize) {
+                    !origHole[it] && pending[(ry0 + it / rw) * w + rx0 + it % rw]
+                }
+                val excludedDonor = otherHoles.copyOf()
                 if (boundary.applied) {
                     for (i in 0 until roiSize) {
                         if (barrierMask[i]) {
@@ -483,9 +478,8 @@ object PatchRemoveEngine {
                         colG = colG,
                         colB = colB,
                         colA = colA,
-                        featherPx = featherPx,
                         cancelled = cancelled,
-                        excludedContext = excludedDonor,
+                        unknownContext = otherHoles,
                         onProgress = { subP, subMsg ->
                             onProgress?.invoke(baseP + spanP * (0.25f + subP * 0.55f), "$subMsg$regionLabel", engineBadge)
                         }
@@ -581,6 +575,8 @@ object PatchRemoveEngine {
                 engineLabels += if (boundary.hasStroke) "garis panel & tepi lurus" else "tepi panel bersih"
             }
 
+            for (fullIdx in comp.pixelIndices) pending[fullIdx] = false
+
             // Write reconstructed pixels strictly inside this component's hole
             for (y in 0 until rh) {
                 val rowOff = (ry0 + y) * w + rx0
@@ -642,73 +638,13 @@ object PatchRemoveEngine {
         }
     }
 
-    /** Splits disconnected brushed holes into compact bounding boxes (capped at 12 largest). */
-    private fun splitConnectedComponents(mask: BooleanArray, w: Int, h: Int): List<ComponentBounds> {
-        val n = w * h
-        val visited = BooleanArray(n)
-        val queue = IntArray(n.coerceAtMost(262_144))
-        val components = mutableListOf<ComponentBounds>()
-
-        for (i in 0 until n) {
-            if (!mask[i] || visited[i]) continue
-            var head = 0
-            var tail = 0
-            visited[i] = true
-            val indices = ArrayList<Int>(64)
-            if (tail < queue.size) queue[tail++] = i
-            indices.add(i)
-
-            var minX = i % w
-            var maxX = minX
-            var minY = i / w
-            var maxY = minY
-
-            while (head < tail) {
-                val cur = queue[head++]
-                val cy = cur / w
-                val cx = cur - cy * w
-                if (cx < minX) minX = cx
-                if (cx > maxX) maxX = cx
-                if (cy < minY) minY = cy
-                if (cy > maxY) maxY = cy
-
-                if (cx > 0) {
-                    val nb = cur - 1
-                    if (mask[nb] && !visited[nb]) {
-                        visited[nb] = true; indices.add(nb)
-                        if (tail < queue.size) queue[tail++] = nb
-                    }
-                }
-                if (cx + 1 < w) {
-                    val nb = cur + 1
-                    if (mask[nb] && !visited[nb]) {
-                        visited[nb] = true; indices.add(nb)
-                        if (tail < queue.size) queue[tail++] = nb
-                    }
-                }
-                if (cy > 0) {
-                    val nb = cur - w
-                    if (mask[nb] && !visited[nb]) {
-                        visited[nb] = true; indices.add(nb)
-                        if (tail < queue.size) queue[tail++] = nb
-                    }
-                }
-                if (cy + 1 < h) {
-                    val nb = cur + w
-                    if (mask[nb] && !visited[nb]) {
-                        visited[nb] = true; indices.add(nb)
-                        if (tail < queue.size) queue[tail++] = nb
-                    }
-                }
-            }
-            if (indices.isNotEmpty()) {
-                components += ComponentBounds(minX, minY, maxX, maxY, indices.toIntArray())
-            }
-        }
+    /** Splits disconnected brushed holes into compact bounding boxes (merged when there are many). */
+    private fun splitConnectedComponents(mask: BooleanArray, w: Int, h: Int): List<MaskComponent> {
+        val components = InpaintCore.components(mask, w, h)
         return if (components.size <= 12) components else listOf(mergeAllComponents(components))
     }
 
-    private fun mergeAllComponents(list: List<ComponentBounds>): ComponentBounds {
+    private fun mergeAllComponents(list: List<MaskComponent>): MaskComponent {
         var minX = Int.MAX_VALUE; var minY = Int.MAX_VALUE
         var maxX = 0; var maxY = 0; var total = 0
         for (c in list) {
@@ -722,7 +658,7 @@ object PatchRemoveEngine {
             c.pixelIndices.copyInto(merged, off)
             off += c.pixelIndices.size
         }
-        return ComponentBounds(minX, minY, maxX, maxY, merged)
+        return MaskComponent(minX, minY, maxX, maxY, merged)
     }
 
     private fun analyzeNeighborRing(

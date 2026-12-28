@@ -95,7 +95,9 @@ data class DownloadableAiModel(
     val kind: LocalAiModelKind,
     val downloadUrl: String,
     val approxSizeMb: Int,
-    val description: String
+    val description: String,
+    /** Expected SHA-256 of the file; the download is rejected when it differs. */
+    val sha256: String? = null
 )
 
 /** Live progress state emitted while downloading a local AI model file over HTTPS. */
@@ -119,7 +121,8 @@ object LocalAiModelCatalog {
         kind = LocalAiModelKind.LAMA_ONNX,
         downloadUrl = "https://pub-bd2b219973a54863906cd992614406ee.r2.dev/anime_manga_lama_fp32.onnx",
         approxSizeMb = 196,
-        description = "LaMa khusus anime & manga (dreMaz, lisensi MIT) · hapus teks & objek secara offline"
+        description = "LaMa khusus anime & manga (dreMaz, lisensi MIT) · hapus teks & objek secara offline",
+        sha256 = "d9a72e40e2ebdffafd0a65d6f56a7e852680ea54c027dc33eb43d339ce295d74"
     )
 
     val entries: List<DownloadableAiModel> = listOf(ANIME_MANGA_LAMA)

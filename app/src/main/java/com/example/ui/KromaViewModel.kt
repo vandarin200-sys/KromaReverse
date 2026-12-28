@@ -576,6 +576,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         filterPreviewJob?.cancel()
         removeJob?.cancel()
         removeCancelled.set(true)
+        OnnxLamaEngine.terminateActiveRuns()
         textTransformCommitJob?.cancel()
         modelDownloadJob?.cancel()
         modelDownloadCancelled.set(true)
@@ -4424,6 +4425,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelRemoveProcessing() {
         removeCancelled.set(true)
+        OnnxLamaEngine.terminateActiveRuns()
         removeJob?.cancel()
         _uiState.update { it.copy(removeProcessing = RemoveProcessingState(), isRendering = false) }
         showHud("Proses hapus dibatalkan")
@@ -4579,7 +4581,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                                             removeProcessing = RemoveProcessingState(
                                                 active = true,
                                                 stageLabel = stageLabel,
-                                                indeterminate = stageLabel.startsWith("Menjalankan inferensi"),
+                                                indeterminate = stageLabel.startsWith("Menjalankan inferensi") && " bagian " !in stageLabel,
                                                 progress = progress.coerceIn(0f, 1f),
                                                 engineBadge = engineBadge,
                                                 canCancel = true
