@@ -122,7 +122,7 @@ object LocalAiModelCatalog {
         downloadUrl = "https://pub-bd2b219973a54863906cd992614406ee.r2.dev/anime_manga_lama_fp32.onnx",
         approxSizeMb = 196,
         description = "LaMa khusus anime & manga (dreMaz, lisensi MIT) · hapus teks & objek secara offline",
-        sha256 = "d9a72e40e2ebdffafd0a65d6f56a7e852680ea54c027dc33eb43d339ce295d74"
+        sha256 = "fc7dd2fedd1c0279bf390c596ec3708673e348a78b3515da925061a3c5b00208"
     )
 
     val entries: List<DownloadableAiModel> = listOf(ANIME_MANGA_LAMA)

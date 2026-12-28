@@ -27,7 +27,6 @@ internal class MaskComponent(
  */
 internal object InpaintCore {
     private const val TILE_MARGIN = 64
-    private const val SPARSE_COVERAGE = 0.35f
     private const val MAX_CORRECTION = 32f
     private const val EDGE_MISMATCH = 48f
 
@@ -81,9 +80,9 @@ internal object InpaintCore {
     )
 
     /**
-     * Small holes get one window at native model scale. Large solid holes get one downscaled
-     * window to keep global context. Long, thin holes (text lines, strokes) are tiled at native
-     * scale so strokes stay sharp, even when the user painted the strip densely.
+     * Small holes get one window at native model scale. All larger holes, thin strips or wide
+     * solid bands, are tiled at native scale (netSize) so the result is never downscaled and
+     * stays sharp.
      */
     fun planWindows(rw: Int, rh: Int, hole: BooleanArray, netSize: Int): List<Window> {
         NativeRustCore.inpaintPlanWindowsPacked(rw, rh, hole, netSize)?.let { return decodeWindows(it) }
@@ -103,7 +102,8 @@ internal object InpaintCore {
         val bh = maxY - minY + 1
         val holeSide = max(bw, bh)
         val longSide = max(rw, rh)
-        val inner = netSize - 2 * TILE_MARGIN
+        val margin = min(TILE_MARGIN, netSize / 4)
+        val inner = netSize - 2 * margin
 
         fun origin(center: Int, side: Int, length: Int) =
             if (side >= length) -(side - length) / 2 else (center - side / 2).coerceIn(0, length - side)
@@ -113,13 +113,6 @@ internal object InpaintCore {
         )
 
         if (holeSide <= inner) return single(min(netSize, longSide))
-        // Only a hole that is dense and compact in both axes is downscaled. A thin strip keeps
-        // native-scale tiles, so the plan no longer depends on how densely the stroke was painted.
-        val solidBlob = count.toFloat() / (bw.toLong() * bh) >= SPARSE_COVERAGE &&
-            min(bw, bh) > inner / 2
-        if (solidBlob) {
-            return single(min(longSide, max(netSize, (holeSide * 1.6f).toInt())))
-        }
 
         val tiles = ArrayList<Window>()
         var top = minY

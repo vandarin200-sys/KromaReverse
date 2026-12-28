@@ -103,12 +103,12 @@ class InpaintCoreTest {
     }
 
     @Test
-    fun downscaledWindowKeepsThinStrokesMasked() {
+    fun wideHoleUsesNativeScaleTilesAndKeepsThinStrokesMasked() {
         val scene = Scene(1400, 1400)
         for (y in 200 until 1100 step 2) scene.stroke(200, y, 900, 1)
         val windows = InpaintCore.planWindows(scene.w, scene.h, scene.hole, net)
-        assertEquals(1, windows.size)
-        assertTrue(windows[0].side > net)
+        assertTrue(windows.size > 1)
+        assertTrue("wide holes must never be downscaled", windows.all { it.side == net })
         val leaked = BooleanArray(1)
         run(scene, null, scene.hole, diffusionRunner(seenRedContext = leaked))
         assertFalse(leaked[0])

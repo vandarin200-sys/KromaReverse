@@ -6,7 +6,6 @@
 //! runner closure.
 
 pub const TILE_MARGIN: i32 = 64;
-pub const SPARSE_COVERAGE: f32 = 0.35;
 pub const MAX_CORRECTION: f32 = 32.0;
 pub const EDGE_MISMATCH: f32 = 48.0;
 
@@ -163,8 +162,8 @@ fn single_window(
     }]
 }
 
-/// Plans model windows: one window for small holes, one downscaled window for dense blobs,
-/// native-scale tiles for long thin holes.
+/// Plans model windows: one window for small holes, native-scale 512 px tiles for everything
+/// larger. Windows are never downscaled, so wide holes stay sharp.
 pub fn plan_windows(rw: i32, rh: i32, hole: &[u8], net_size: i32) -> Vec<Window> {
     if rw <= 0 || rh <= 0 || net_size <= 0 {
         return Vec::new();
@@ -208,17 +207,11 @@ pub fn plan_windows(rw: i32, rh: i32, hole: &[u8], net_size: i32) -> Vec<Window>
     let bh = max_y - min_y + 1;
     let hole_side = bw.max(bh);
     let long_side = rw.max(rh);
-    let inner = net_size - 2 * TILE_MARGIN;
+    let margin = TILE_MARGIN.min(net_size / 4);
+    let inner = net_size - 2 * margin;
 
     if hole_side <= inner {
         return single_window(min_x, max_x, min_y, max_y, rw, rh, net_size.min(long_side));
-    }
-    let solid_blob = count as f32 / (bw as i64 * bh as i64) as f32 >= SPARSE_COVERAGE
-        && bw.min(bh) > inner / 2;
-    if solid_blob {
-        let scaled = (hole_side as f32 * 1.6) as i32;
-        let side = long_side.min(net_size.max(scaled));
-        return single_window(min_x, max_x, min_y, max_y, rw, rh, side);
     }
 
     let mut tiles = Vec::new();
@@ -786,7 +779,8 @@ mod tests {
 
     #[test]
     fn plan_windows_matches_kotlin_fixture() {
-        // Fixture generated from Kotlin InpaintCore.planWindows.
+        // Fixture generated from Kotlin InpaintCore.planWindows: no downscaled window even for a
+        // dense hole; native-scale tiles cover the bounding box in steps of (net - 2 * margin).
         let (rw, rh, net) = (200, 140, 160);
         let mut hole = vec![0u8; rw * rh];
         for y in 20..50 {
@@ -800,17 +794,30 @@ mod tests {
             }
         }
         let wins = plan_windows(rw as i32, rh as i32, &hole, net as i32);
-        assert_eq!(wins.len(), 1);
+        assert_eq!(wins.len(), 6);
+        assert!(wins.iter().all(|w| w.side == net));
         assert_eq!(
             wins[0],
             Window {
                 x: 0,
-                y: -30,
-                side: 200,
-                cx0: 0,
-                cy0: 0,
-                cx1: 200,
-                cy1: 140
+                y: -10,
+                side: 160,
+                cx0: 20,
+                cy0: 20,
+                cx1: 100,
+                cy1: 100
+            }
+        );
+        assert_eq!(
+            *wins.last().unwrap(),
+            Window {
+                x: 40,
+                y: -10,
+                side: 160,
+                cx0: 180,
+                cy0: 100,
+                cx1: 190,
+                cy1: 120
             }
         );
     }

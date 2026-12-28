@@ -24,7 +24,7 @@ Saat `libkroma_remove_rs.so` tersedia, semua mode offline lewat engine Rust yang
 
 | Mode | Kode | Perilaku |
 |---|---|---|
-| Otomatis | 0 | Router `analyzeRegion` memilih mode; bila model LaMa terpasang, LaMa dipakai untuk area gambar |
+| Otomatis | 0 | Router `analyzeRegion` memilih mode; area garis komik/halftone memakai Manga/Teks atau PatchMatch, area gambar lain memakai LaMa bila model terpasang |
 | LaMa AI | 1 | LaMa ONNX untuk area gambar |
 | Hybrid AI | 2 | LaMa bila tersedia; tanpa LaMa memakai neural prior lokal + PatchMatch + Poisson |
 | PatchMatch | 3 | Donor 192 kandidat, penghalusan lokal 2 langkah, Poisson mempertahankan tekstur |
@@ -49,7 +49,7 @@ piksel.
 6. Hanya piksel di dalam mask yang ditulis.
 
 ## Batasan
-- Lubang padat yang besar diperkecil ke 512 px, sehingga hasilnya lebih lunak.
+- Lubang lebar tidak pernah diperkecil; selalu memakai tile 512 px skala asli (satu inferensi per tile).
 - Area teks yang sangat luas tetap butuh beberapa tile (satu inferensi per tile).
 - Inferensi LaMa 512×512 di CPU masih berat; belum ada model FP16/INT8 di katalog.
 - Belum ada deteksi teks otomatis, adapter multi-model, atau model kedua untuk "AI Restore".

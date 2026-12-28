@@ -452,9 +452,13 @@ object PatchRemoveEngine {
                 lastMetrics = metrics
 
                 var effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
-                    // With a model loaded AUTO always uses LaMa for the artwork hole, so two similar
-                    // strokes no longer switch between LaMa and a classic engine by chance.
-                    if (lamaReady) RemoveAlgorithmMode.LAMA_ONNX else metrics.recommendedMode
+                    // LaMa gives smooth fills, so comic line art / halftone areas keep the crisp
+                    // Rust line or patch engine. Other artwork holes use LaMa when a model is ready.
+                    when {
+                        !lamaReady -> metrics.recommendedMode
+                        metrics.isMangaLike -> metrics.recommendedMode
+                        else -> RemoveAlgorithmMode.LAMA_ONNX
+                    }
                 } else {
                     settings.algorithmMode
                 }
