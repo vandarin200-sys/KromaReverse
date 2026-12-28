@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   export:
@@ -29,3 +29,11 @@ jobs:
           name: anime-manga-lama-onnx
           path: anime_manga_lama_fp32.onnx
           retention-days: 30
+      - name: Publish model as a pre-release (never "latest", ignored by the app updater)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view manga-lama-v1 >/dev/null 2>&1 || gh release create manga-lama-v1 --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "AnimeMangaInpainting ONNX" \
+            --notes "ONNX export of dreMaz/AnimeMangaInpainting (MIT): https://huggingface.co/dreMaz/AnimeMangaInpainting"
+          gh release upload manga-lama-v1 anime_manga_lama_fp32.onnx --clobber
