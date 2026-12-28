@@ -78,9 +78,8 @@ import com.example.ui.theme.NumericReadoutStyle
 import kotlin.math.roundToInt
 
 /**
- * Crisp non-blurring processing overlay shown while offline Remove / AI Inpainting runs.
- * Keeps the artwork sharp behind a light translucent scrim while clearly showing active engine,
- * current pipeline stage, numeric percentage, and an immediate Cancel button.
+ * Minimal processing status for offline Remove / AI inpainting.
+ * Uses restrained Material styling and keeps attention on the artwork.
  */
 @Composable
 fun RemoveProcessingOverlay(
@@ -90,69 +89,54 @@ fun RemoveProcessingOverlay(
 ) {
     AnimatedVisibility(
         visible = state.active,
-        enter = fadeIn() + scaleIn(initialScale = 0.94f),
-        exit = fadeOut() + scaleOut(targetScale = 0.94f),
+        enter = fadeIn(),
+        exit = fadeOut(),
         modifier = modifier
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.42f))
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
                 .clickable(enabled = true, onClick = {})
                 .testTag("remove_processing_overlay"),
             contentAlignment = Alignment.Center
         ) {
             Surface(
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(min = 260.dp, max = 330.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                tonalElevation = 8.dp,
-                shadowElevation = 16.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-                )
+                    .padding(horizontal = 32.dp)
+                    .widthIn(min = 250.dp, max = 320.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (state.indeterminate || state.progress <= 0.01f) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.6.dp,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            } else {
-                                CircularProgressIndicator(
-                                    progress = { state.progress.coerceIn(0f, 1f) },
-                                    modifier = Modifier.size(26.dp),
-                                    strokeWidth = 2.8.dp,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                )
-                            }
+                        if (state.indeterminate || state.progress <= 0.01f) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                progress = { state.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Menghapus Objek…",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                text = "Menghapus objek",
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1
                             )
@@ -165,90 +149,39 @@ fun RemoveProcessingOverlay(
                             )
                         }
 
-                        Text(
-                            text = if (state.indeterminate) "" else "${(state.progress.coerceIn(0f, 1f) * 100f).roundToInt()}%",
-                            style = NumericReadoutStyle.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.secondary
-                        )
+                        if (!state.indeterminate) {
+                            Text(
+                                text = "${(state.progress.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                     if (state.indeterminate || state.progress <= 0.01f) {
                         LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = MaterialTheme.colorScheme.secondary,
-                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                            strokeCap = StrokeCap.Round
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     } else {
                         LinearProgressIndicator(
                             progress = { state.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = MaterialTheme.colorScheme.secondary,
-                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                            strokeCap = StrokeCap.Round
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        if (state.engineBadge.isNotBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .border(
-                                        0.75.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                                        RoundedCornerShape(999.dp)
-                                    )
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoFixHigh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = state.engineBadge,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            Spacer(Modifier.width(1.dp))
-                        }
-
-                        if (state.canCancel) {
+                    if (state.canCancel) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
                             TextButton(
                                 onClick = onCancel,
                                 modifier = Modifier.testTag("remove_cancel_processing_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Batalkan proses",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
                                 Text("Batal")
                             }
                         }
