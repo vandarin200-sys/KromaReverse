@@ -239,7 +239,6 @@ data class KromaUiState(
     val lastRenderMs: Long = 0L,
     val hudMessage: String? = null,
     val loupe: LoupeState = LoupeState(),
-    val zoomReadout: Float = 1f,
     // Retouch & Remove contextual ergonomic state
     val removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
     val removeBrushRadiusNorm: Float = 0.048f,
@@ -4923,8 +4922,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectionTolerance = (it.selectionTolerance + delta).coerceIn(4, 128)) }
     }
 
+    // Terpisah dari uiState: nilai ini berubah tiap frame saat pinch.
+    private val _zoomReadout = MutableStateFlow(1f)
+    val zoomReadout: StateFlow<Float> = _zoomReadout.asStateFlow()
+
     fun updateZoomReadout(zoom: Float) {
-        _uiState.update { it.copy(zoomReadout = zoom) }
+        _zoomReadout.value = zoom
     }
 
     /** Opens a photo from the Photo Picker as a brand-new project directly in the editor. */

@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -360,8 +362,10 @@ fun CanvasViewport(
         emitViewportTransform(viewportSize, nextZoom, nextPan, docW, docH, nextRot)
     }
 
-    LaunchedEffect(viewportSize, docW, docH, zoom, panOffset, canvasRotationDeg) {
-        emitViewportTransform(viewportSize, zoom, panOffset, docW, docH, canvasRotationDeg)
+    // snapshotFlow: zoom/pan/rotasi dipantau tanpa dibaca saat composition
+    LaunchedEffect(docW, docH) {
+        snapshotFlow { listOf(viewportSize, zoom, panOffset, canvasRotationDeg) }
+            .collect { emitViewportTransform(viewportSize, zoom, panOffset, docW, docH, canvasRotationDeg) }
     }
 
     // Handle external zoom commands (Fit Screen, Fit Width, Fit Height, 100%, Custom %, Reset, Center)
@@ -1037,9 +1041,8 @@ fun CanvasViewport(
                 }
             }
     ) {
-        val docRect = computeDocRect(viewportSize)
-
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val docRect = computeDocRect(viewportSize)
             if (docRect.width <= 1f || docRect.height <= 1f) return@Canvas
             clipRectPath.reset()
             clipRectPath.addRect(docRect)
@@ -1557,9 +1560,11 @@ fun CanvasViewport(
             }
         }
 
+        val isRotated by remember { derivedStateOf { abs(canvasRotationDeg) >= 1f } }
+
         // Subtle floating rotation angle readout + tap-to-reset when canvas is rotated
         AnimatedVisibility(
-            visible = abs(canvasRotationDeg) >= 1f && selectionState == null,
+            visible = isRotated && selectionState == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier

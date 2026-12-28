@@ -219,6 +219,13 @@ fun TextCanvasOverlay(
         activeHandle = TextTransformHandle.NONE
         liveState = null
     }
+    // Mode editor: setiap perubahan dari panel sub tool harus langsung terlihat,
+    // jadi salinan gestur lokal tidak boleh menutupi state terbaru setelah gestur selesai.
+    LaunchedEffect(state) {
+        if (drawTextContent && activeHandle == TextTransformHandle.NONE) {
+            liveState = null
+        }
+    }
     LaunchedEffect(drawTextContent) {
         if (!drawTextContent && activeHandle == TextTransformHandle.NONE) {
             liveState = null

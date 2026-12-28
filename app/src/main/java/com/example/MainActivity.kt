@@ -795,6 +795,10 @@ private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
     return if (unmodified) bmp else null
 }
 
+/** Membatasi recomposition: state yang dibaca di [content] hanya menyusun ulang blok itu. */
+@Composable
+private fun RecomposeScope(content: @Composable () -> Unit) = content()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun KromaStudioScreen(
@@ -1041,144 +1045,147 @@ private fun KromaStudioScreen(
                                     onCommitLoupeColor = vm::commitLoupeColor,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                val textEd = state.activeTextEditor
-                                val docForText = state.document
-                                if (docForText != null) {
-                                    if (textEd != null) {
-                                        TextCanvasOverlay(
-                                            state = textEd,
-                                            docWidth = docForText.width,
-                                            docHeight = docForText.height,
-                                            zoom = canvasZoom,
-                                            panOffset = canvasPanOffset,
-                                            viewportTransform = viewportTransform,
-                                            onUpdate = vm::updateTextEditor,
-                                            drawTextContent = true
-                                        )
-                                    } else if (
-                                        state.placementState == null &&
-                                        (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
-                                    ) {
-                                        val selTextLayer = if (state.textSelectionDetached) {
-                                            null
-                                        } else {
-                                            docForText.layers.firstOrNull {
-                                                it.id == state.selectedLayerId &&
-                                                    it.kind == LayerKind.TYPE_LAYER &&
-                                                    it.visible &&
-                                                    !it.locked &&
-                                                    it.textState != null &&
-                                                    it.textState.text.isNotEmpty()
+                                // Zoom/pan dibaca di dalam scope ini agar seluruh layar tidak disusun ulang tiap frame
+                                RecomposeScope {
+                                    val textEd = state.activeTextEditor
+                                    val docForText = state.document
+                                    if (docForText != null) {
+                                        if (textEd != null) {
+                                            TextCanvasOverlay(
+                                                state = textEd,
+                                                docWidth = docForText.width,
+                                                docHeight = docForText.height,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform,
+                                                onUpdate = vm::updateTextEditor,
+                                                drawTextContent = true
+                                            )
+                                        } else if (
+                                            state.placementState == null &&
+                                            (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
+                                        ) {
+                                            val selTextLayer = if (state.textSelectionDetached) {
+                                                null
+                                            } else {
+                                                docForText.layers.firstOrNull {
+                                                    it.id == state.selectedLayerId &&
+                                                        it.kind == LayerKind.TYPE_LAYER &&
+                                                        it.visible &&
+                                                        !it.locked &&
+                                                        it.textState != null &&
+                                                        it.textState.text.isNotEmpty()
+                                                }
+                                            }
+                                            val activeTf = state.activeTextTransform
+                                            val isTransforming = selTextLayer != null &&
+                                                state.transformingTextLayerId == selTextLayer.id &&
+                                                activeTf != null
+                                            val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                            if (selTextLayer != null && overlayText != null) {
+                                                TextCanvasOverlay(
+                                                    state = overlayText,
+                                                    docWidth = docForText.width,
+                                                    docHeight = docForText.height,
+                                                    zoom = canvasZoom,
+                                                    panOffset = canvasPanOffset,
+                                                    viewportTransform = viewportTransform,
+                                                    onUpdate = vm::updateTextLayerTransform,
+                                                    drawTextContent = isTransforming,
+                                                    onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
+                                                    onTransformEnd = vm::commitTextLayerTransform,
+                                                    onTapInside = if (state.activeTool == CanvasTool.TEXT) {
+                                                        { vm.editTextLayer(selTextLayer.id) }
+                                                    } else null,
+                                                    onTapOutside = { normX, normY ->
+                                                        if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
+                                                            vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
+                                                        } else {
+                                                            vm.detachTextSelection()
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            val promptPt = state.pendingAddTextNorm
+                                            if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
+                                                AddTextPromptPill(
+                                                    normX = promptPt.first,
+                                                    normY = promptPt.second,
+                                                    docWidth = docForText.width,
+                                                    docHeight = docForText.height,
+                                                    zoom = canvasZoom,
+                                                    panOffset = canvasPanOffset,
+                                                    viewportTransform = viewportTransform,
+                                                    onConfirm = vm::confirmAddTextAtPrompt
+                                                )
                                             }
                                         }
-                                        val activeTf = state.activeTextTransform
-                                        val isTransforming = selTextLayer != null &&
-                                            state.transformingTextLayerId == selTextLayer.id &&
-                                            activeTf != null
-                                        val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
-                                        if (selTextLayer != null && overlayText != null) {
-                                            TextCanvasOverlay(
-                                                state = overlayText,
-                                                docWidth = docForText.width,
-                                                docHeight = docForText.height,
-                                                zoom = canvasZoom,
-                                                panOffset = canvasPanOffset,
-                                                viewportTransform = viewportTransform,
-                                                onUpdate = vm::updateTextLayerTransform,
-                                                drawTextContent = isTransforming,
-                                                onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
-                                                onTransformEnd = vm::commitTextLayerTransform,
-                                                onTapInside = if (state.activeTool == CanvasTool.TEXT) {
-                                                    { vm.editTextLayer(selTextLayer.id) }
-                                                } else null,
-                                                onTapOutside = { normX, normY ->
-                                                    if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
-                                                        vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
-                                                    } else {
-                                                        vm.detachTextSelection()
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        val promptPt = state.pendingAddTextNorm
-                                        if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
-                                            AddTextPromptPill(
-                                                normX = promptPt.first,
-                                                normY = promptPt.second,
-                                                docWidth = docForText.width,
-                                                docHeight = docForText.height,
-                                                zoom = canvasZoom,
-                                                panOffset = canvasPanOffset,
-                                                viewportTransform = viewportTransform,
-                                                onConfirm = vm::confirmAddTextAtPrompt
+                                    }
+                                    state.placementState?.let { pl ->
+                                        val doc = state.document
+                                        if (doc != null) {
+                                            ImagePlacementOverlay(
+                                                image = pl.bitmap,
+                                                docWidth = doc.width,
+                                                docHeight = doc.height,
+                                                txNorm = pl.txNorm,
+                                                tyNorm = pl.tyNorm,
+                                                scale = pl.scale,
+                                                rotationDeg = pl.rotationDeg,
+                                                onTransformChange = vm::updatePlacement,
+                                                onCancel = vm::cancelPlacement,
+                                                onCommit = vm::commitPlacement
                                             )
                                         }
                                     }
-                                }
-                                state.placementState?.let { pl ->
-                                    val doc = state.document
-                                    if (doc != null) {
-                                        ImagePlacementOverlay(
-                                            image = pl.bitmap,
-                                            docWidth = doc.width,
-                                            docHeight = doc.height,
-                                            txNorm = pl.txNorm,
-                                            tyNorm = pl.tyNorm,
-                                            scale = pl.scale,
-                                            rotationDeg = pl.rotationDeg,
-                                            onTransformChange = vm::updatePlacement,
-                                            onCancel = vm::cancelPlacement,
-                                            onCommit = vm::commitPlacement
+                                    if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null && !state.quadTransform.active) {
+                                        CropEdgesOverlay(
+                                            frame = state.cropFrame,
+                                            docWidth = state.document.width,
+                                            docHeight = state.document.height,
+                                            viewportTransform = viewportTransform,
+                                            onDragEdgeDelta = vm::updateCropEdge
                                         )
                                     }
-                                }
-                                if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null && !state.quadTransform.active) {
-                                    CropEdgesOverlay(
-                                        frame = state.cropFrame,
-                                        docWidth = state.document.width,
-                                        docHeight = state.document.height,
-                                        viewportTransform = viewportTransform,
-                                        onDragEdgeDelta = vm::updateCropEdge
-                                    )
-                                }
-                                if (state.quadTransform.active && state.document != null) {
-                                    PerspectiveTransformOverlay(
-                                        state = state.quadTransform,
-                                        previewBitmap = state.quadTransformPreviewBitmap,
-                                        viewportTransform = viewportTransform,
-                                        onUpdateCorners = vm::updateQuadTransformCorners
-                                    )
-                                }
-                                if (state.activeTool == CanvasTool.VECTOR && state.document != null && !state.quadTransform.active && state.activeTextEditor == null && state.placementState == null) {
-                                    VectorPathOverlay(
-                                        state = state.vectorPath,
-                                        strokeColor = state.activeBrushColor,
-                                        strokeWidthPx = state.activeBrushSizePx,
-                                        opacity = state.activeBrushOpacity,
-                                        viewportTransform = viewportTransform,
-                                        onUpdatePath = vm::updateVectorPath
-                                    )
-                                }
-                                if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
-                                    DrawingRulerOverlay(
-                                        ruler = state.drawingRuler,
-                                        docWidth = state.document.width,
-                                        docHeight = state.document.height,
-                                        viewportTransform = viewportTransform,
-                                        onUpdateRuler = vm::updateDrawingRuler
-                                    )
-                                }
-                                if (state.showNavigatorMiniMap && state.activeTextEditor == null) {
-                                    NavigatorMiniMap(
-                                        previewBitmap = state.renderedPreview,
-                                        zoom = canvasZoom,
-                                        panOffset = canvasPanOffset,
-                                        onZoomAction = { vm.sendZoomCommand(it) },
-                                        onClose = { vm.toggleNavigatorMiniMap(false) },
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 62.dp, end = 10.dp)
-                                    )
+                                    if (state.quadTransform.active && state.document != null) {
+                                        PerspectiveTransformOverlay(
+                                            state = state.quadTransform,
+                                            previewBitmap = state.quadTransformPreviewBitmap,
+                                            viewportTransform = viewportTransform,
+                                            onUpdateCorners = vm::updateQuadTransformCorners
+                                        )
+                                    }
+                                    if (state.activeTool == CanvasTool.VECTOR && state.document != null && !state.quadTransform.active && state.activeTextEditor == null && state.placementState == null) {
+                                        VectorPathOverlay(
+                                            state = state.vectorPath,
+                                            strokeColor = state.activeBrushColor,
+                                            strokeWidthPx = state.activeBrushSizePx,
+                                            opacity = state.activeBrushOpacity,
+                                            viewportTransform = viewportTransform,
+                                            onUpdatePath = vm::updateVectorPath
+                                        )
+                                    }
+                                    if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
+                                        DrawingRulerOverlay(
+                                            ruler = state.drawingRuler,
+                                            docWidth = state.document.width,
+                                            docHeight = state.document.height,
+                                            viewportTransform = viewportTransform,
+                                            onUpdateRuler = vm::updateDrawingRuler
+                                        )
+                                    }
+                                    if (state.showNavigatorMiniMap && state.activeTextEditor == null) {
+                                        NavigatorMiniMap(
+                                            previewBitmap = state.renderedPreview,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            onZoomAction = { vm.sendZoomCommand(it) },
+                                            onClose = { vm.toggleNavigatorMiniMap(false) },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 62.dp, end = 10.dp)
+                                        )
+                                    }
                                 }
                                 if (state.showReferenceWindow && state.activeTextEditor == null) {
                                     ReferenceWindowOverlay(
@@ -1356,144 +1363,147 @@ private fun KromaStudioScreen(
                                 onCommitLoupeColor = vm::commitLoupeColor,
                                 modifier = Modifier.fillMaxSize()
                             )
-                            val textEd = state.activeTextEditor
-                            val docForText = state.document
-                            if (docForText != null) {
-                                if (textEd != null) {
-                                    TextCanvasOverlay(
-                                        state = textEd,
-                                        docWidth = docForText.width,
-                                        docHeight = docForText.height,
-                                        zoom = canvasZoom,
-                                        panOffset = canvasPanOffset,
-                                        viewportTransform = viewportTransform,
-                                        onUpdate = vm::updateTextEditor,
-                                        drawTextContent = true
-                                    )
-                                } else if (
-                                    state.placementState == null &&
-                                    (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
-                                ) {
-                                    val selTextLayer = if (state.textSelectionDetached) {
-                                        null
-                                    } else {
-                                        docForText.layers.firstOrNull {
-                                            it.id == state.selectedLayerId &&
-                                                it.kind == LayerKind.TYPE_LAYER &&
-                                                it.visible &&
-                                                !it.locked &&
-                                                it.textState != null &&
-                                                it.textState.text.isNotEmpty()
+                            // Zoom/pan dibaca di dalam scope ini agar seluruh layar tidak disusun ulang tiap frame
+                            RecomposeScope {
+                                val textEd = state.activeTextEditor
+                                val docForText = state.document
+                                if (docForText != null) {
+                                    if (textEd != null) {
+                                        TextCanvasOverlay(
+                                            state = textEd,
+                                            docWidth = docForText.width,
+                                            docHeight = docForText.height,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform,
+                                            onUpdate = vm::updateTextEditor,
+                                            drawTextContent = true
+                                        )
+                                    } else if (
+                                        state.placementState == null &&
+                                        (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
+                                    ) {
+                                        val selTextLayer = if (state.textSelectionDetached) {
+                                            null
+                                        } else {
+                                            docForText.layers.firstOrNull {
+                                                it.id == state.selectedLayerId &&
+                                                    it.kind == LayerKind.TYPE_LAYER &&
+                                                    it.visible &&
+                                                    !it.locked &&
+                                                    it.textState != null &&
+                                                    it.textState.text.isNotEmpty()
+                                            }
+                                        }
+                                        val activeTf = state.activeTextTransform
+                                        val isTransforming = selTextLayer != null &&
+                                            state.transformingTextLayerId == selTextLayer.id &&
+                                            activeTf != null
+                                        val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                        if (selTextLayer != null && overlayText != null) {
+                                            TextCanvasOverlay(
+                                                state = overlayText,
+                                                docWidth = docForText.width,
+                                                docHeight = docForText.height,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform,
+                                                onUpdate = vm::updateTextLayerTransform,
+                                                drawTextContent = isTransforming,
+                                                onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
+                                                onTransformEnd = vm::commitTextLayerTransform,
+                                                onTapInside = if (state.activeTool == CanvasTool.TEXT) {
+                                                    { vm.editTextLayer(selTextLayer.id) }
+                                                } else null,
+                                                onTapOutside = { normX, normY ->
+                                                    if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
+                                                        vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
+                                                    } else {
+                                                        vm.detachTextSelection()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        val promptPt = state.pendingAddTextNorm
+                                        if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
+                                            AddTextPromptPill(
+                                                normX = promptPt.first,
+                                                normY = promptPt.second,
+                                                docWidth = docForText.width,
+                                                docHeight = docForText.height,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform,
+                                                onConfirm = vm::confirmAddTextAtPrompt
+                                            )
                                         }
                                     }
-                                    val activeTf = state.activeTextTransform
-                                    val isTransforming = selTextLayer != null &&
-                                        state.transformingTextLayerId == selTextLayer.id &&
-                                        activeTf != null
-                                    val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
-                                    if (selTextLayer != null && overlayText != null) {
-                                        TextCanvasOverlay(
-                                            state = overlayText,
-                                            docWidth = docForText.width,
-                                            docHeight = docForText.height,
-                                            zoom = canvasZoom,
-                                            panOffset = canvasPanOffset,
-                                            viewportTransform = viewportTransform,
-                                            onUpdate = vm::updateTextLayerTransform,
-                                            drawTextContent = isTransforming,
-                                            onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
-                                            onTransformEnd = vm::commitTextLayerTransform,
-                                            onTapInside = if (state.activeTool == CanvasTool.TEXT) {
-                                                { vm.editTextLayer(selTextLayer.id) }
-                                            } else null,
-                                            onTapOutside = { normX, normY ->
-                                                if (state.activeTool == CanvasTool.TEXT && normX in 0f..1f && normY in 0f..1f) {
-                                                    vm.handleTextToolCanvasTap(normX, normY, tappedOutsideSelectedBox = true)
-                                                } else {
-                                                    vm.detachTextSelection()
-                                                }
-                                            }
-                                        )
-                                    }
-                                    val promptPt = state.pendingAddTextNorm
-                                    if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
-                                        AddTextPromptPill(
-                                            normX = promptPt.first,
-                                            normY = promptPt.second,
-                                            docWidth = docForText.width,
-                                            docHeight = docForText.height,
-                                            zoom = canvasZoom,
-                                            panOffset = canvasPanOffset,
-                                            viewportTransform = viewportTransform,
-                                            onConfirm = vm::confirmAddTextAtPrompt
+                                }
+                                state.placementState?.let { pl ->
+                                    val doc = state.document
+                                    if (doc != null) {
+                                        ImagePlacementOverlay(
+                                            image = pl.bitmap,
+                                            docWidth = doc.width,
+                                            docHeight = doc.height,
+                                            txNorm = pl.txNorm,
+                                            tyNorm = pl.tyNorm,
+                                            scale = pl.scale,
+                                            rotationDeg = pl.rotationDeg,
+                                            onTransformChange = vm::updatePlacement,
+                                            onCancel = vm::cancelPlacement,
+                                            onCommit = vm::commitPlacement
                                         )
                                     }
                                 }
-                            }
-                            state.placementState?.let { pl ->
-                                val doc = state.document
-                                if (doc != null) {
-                                    ImagePlacementOverlay(
-                                        image = pl.bitmap,
-                                        docWidth = doc.width,
-                                        docHeight = doc.height,
-                                        txNorm = pl.txNorm,
-                                        tyNorm = pl.tyNorm,
-                                        scale = pl.scale,
-                                        rotationDeg = pl.rotationDeg,
-                                        onTransformChange = vm::updatePlacement,
-                                        onCancel = vm::cancelPlacement,
-                                        onCommit = vm::commitPlacement
+                                if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null && !state.quadTransform.active) {
+                                    CropEdgesOverlay(
+                                        frame = state.cropFrame,
+                                        docWidth = state.document.width,
+                                        docHeight = state.document.height,
+                                        viewportTransform = viewportTransform,
+                                        onDragEdgeDelta = vm::updateCropEdge
                                     )
                                 }
-                            }
-                            if (state.activeTool == CanvasTool.CROP && state.document != null && state.activeTextEditor == null && state.placementState == null && !state.quadTransform.active) {
-                                CropEdgesOverlay(
-                                    frame = state.cropFrame,
-                                    docWidth = state.document.width,
-                                    docHeight = state.document.height,
-                                    viewportTransform = viewportTransform,
-                                    onDragEdgeDelta = vm::updateCropEdge
-                                )
-                            }
-                            if (state.quadTransform.active && state.document != null) {
-                                PerspectiveTransformOverlay(
-                                    state = state.quadTransform,
-                                    previewBitmap = state.quadTransformPreviewBitmap,
-                                    viewportTransform = viewportTransform,
-                                    onUpdateCorners = vm::updateQuadTransformCorners
-                                )
-                            }
-                            if (state.activeTool == CanvasTool.VECTOR && state.document != null && !state.quadTransform.active && state.activeTextEditor == null && state.placementState == null) {
-                                VectorPathOverlay(
-                                    state = state.vectorPath,
-                                    strokeColor = state.activeBrushColor,
-                                    strokeWidthPx = state.activeBrushSizePx,
-                                    opacity = state.activeBrushOpacity,
-                                    viewportTransform = viewportTransform,
-                                    onUpdatePath = vm::updateVectorPath
-                                )
-                            }
-                            if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
-                                DrawingRulerOverlay(
-                                    ruler = state.drawingRuler,
-                                    docWidth = state.document.width,
-                                    docHeight = state.document.height,
-                                    viewportTransform = viewportTransform,
-                                    onUpdateRuler = vm::updateDrawingRuler
-                                )
-                            }
-                            if (state.showNavigatorMiniMap && state.activeTextEditor == null) {
-                                NavigatorMiniMap(
-                                    previewBitmap = state.renderedPreview,
-                                    zoom = canvasZoom,
-                                    panOffset = canvasPanOffset,
-                                    onZoomAction = vm::sendZoomCommand,
-                                    onClose = { vm.toggleNavigatorMiniMap(false) },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 62.dp, end = 10.dp)
-                                )
+                                if (state.quadTransform.active && state.document != null) {
+                                    PerspectiveTransformOverlay(
+                                        state = state.quadTransform,
+                                        previewBitmap = state.quadTransformPreviewBitmap,
+                                        viewportTransform = viewportTransform,
+                                        onUpdateCorners = vm::updateQuadTransformCorners
+                                    )
+                                }
+                                if (state.activeTool == CanvasTool.VECTOR && state.document != null && !state.quadTransform.active && state.activeTextEditor == null && state.placementState == null) {
+                                    VectorPathOverlay(
+                                        state = state.vectorPath,
+                                        strokeColor = state.activeBrushColor,
+                                        strokeWidthPx = state.activeBrushSizePx,
+                                        opacity = state.activeBrushOpacity,
+                                        viewportTransform = viewportTransform,
+                                        onUpdatePath = vm::updateVectorPath
+                                    )
+                                }
+                                if (state.drawingRuler.isAnyActive && state.document != null && state.activeTextEditor == null && state.placementState == null && state.activeTool != CanvasTool.CROP) {
+                                    DrawingRulerOverlay(
+                                        ruler = state.drawingRuler,
+                                        docWidth = state.document.width,
+                                        docHeight = state.document.height,
+                                        viewportTransform = viewportTransform,
+                                        onUpdateRuler = vm::updateDrawingRuler
+                                    )
+                                }
+                                if (state.showNavigatorMiniMap && state.activeTextEditor == null) {
+                                    NavigatorMiniMap(
+                                        previewBitmap = state.renderedPreview,
+                                        zoom = canvasZoom,
+                                        panOffset = canvasPanOffset,
+                                        onZoomAction = vm::sendZoomCommand,
+                                        onClose = { vm.toggleNavigatorMiniMap(false) },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 62.dp, end = 10.dp)
+                                    )
+                                }
                             }
                             if (state.showReferenceWindow && state.activeTextEditor == null) {
                                 ReferenceWindowOverlay(
@@ -1633,10 +1643,11 @@ private fun KromaStudioScreen(
                                     onClick = {}
                                 )
                         ) {
+                            val zoomReadout by vm.zoomReadout.collectAsStateWithLifecycle()
                             RulerPopover(
                                 ruler = state.drawingRuler,
                                 appearance = state.canvasAppearance,
-                                zoomPercent = (state.zoomReadout * 100f).toInt(),
+                                zoomPercent = (zoomReadout * 100f).toInt(),
                                 onUpdateRuler = vm::updateDrawingRuler,
                                 onAddStraightPreset = vm::addStraightRulerPreset,
                                 onSelectStraightPreset = vm::selectStraightRulerPreset,
@@ -2041,8 +2052,9 @@ private fun KromaStudioScreen(
                         modifier = Modifier.weight(1f)
                     )
                     if (active != null) {
+                        val zoomReadout by vm.zoomReadout.collectAsStateWithLifecycle()
                         Text(
-                            text = "${active.width}×${active.height} · ${(state.zoomReadout * 100).toInt()}%",
+                            text = "${active.width}×${active.height} · ${(zoomReadout * 100).toInt()}%",
                             style = NumericReadoutStyle.copy(fontSize = 11.sp),
                             color = InkMuted
                         )
@@ -2149,8 +2161,9 @@ private fun KromaStudioScreen(
     }
 
     if (state.showCanvasSettingsSheet) {
+        val zoomReadout by vm.zoomReadout.collectAsStateWithLifecycle()
         CanvasSettingsSheet(
-            zoomPercent = (state.zoomReadout * 100f).toInt(),
+            zoomPercent = (zoomReadout * 100f).toInt(),
             appearance = state.canvasAppearance,
             onZoomCommand = vm::sendZoomCommand,
             onUpdateAppearance = vm::updateCanvasAppearance,
