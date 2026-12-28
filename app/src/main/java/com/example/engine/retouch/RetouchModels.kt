@@ -112,16 +112,15 @@ data class ModelDownloadState(
 
 /** Curated catalog of verified open-weight models matching OnnxLamaEngine's 512x512 float32 contract. */
 object LocalAiModelCatalog {
-    val LAMA_FP32 = DownloadableAiModel(
-        id = "catalog:lama_fp32",
-        fileName = "lama_fp32.onnx",
-        displayName = "LaMa FP32 (512×512)",
+    val ANIME_MANGA_LAMA = DownloadableAiModel(
+        id = "catalog:anime_manga_lama_fp32",
+        fileName = "anime_manga_lama_fp32.onnx",
+        displayName = "AnimeMangaInpainting (512×512)",
         kind = LocalAiModelKind.LAMA_ONNX,
-        downloadUrl = "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
-        approxSizeMb = 208,
-        description = "Model generatif resmi Carve/LaMa-ONNX · hapus objek besar & rekonstruksi latar kompleks secara offline"
+        downloadUrl = "https://github.com/vandarin200-sys/KromaReverse/releases/download/manga-lama-v1/anime_manga_lama_fp32.onnx",
+        approxSizeMb = 196,
+        description = "LaMa khusus anime & manga (dreMaz, lisensi MIT) · hapus teks & objek secara offline"
     )
 
-    val entries: List<DownloadableAiModel> = listOf(LAMA_FP32)
+    val entries: List<DownloadableAiModel> = listOf(ANIME_MANGA_LAMA)
 }
-
