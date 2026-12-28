@@ -137,6 +137,17 @@ class InpaintCoreTest {
     }
 
     @Test
+    fun thinDenseStripKeepsNativeScaleTiles() {
+        val scene = Scene(1000, 512)
+        scene.stroke(100, 200, 700, 40)
+        val windows = InpaintCore.planWindows(scene.w, scene.h, scene.hole, net)
+        assertTrue(windows.size > 1)
+        assertTrue(windows.all { it.side == net })
+        val (r, _, _) = run(scene, null, scene.hole, diffusionRunner())
+        assertTrue("PSNR ${psnr(scene, r)}", psnr(scene, r) > 30.0)
+    }
+
+    @Test
     fun cancelLeavesPixelsUntouched() {
         val scene = Scene(600, 600)
         scene.stroke(200, 250, 100, 20)

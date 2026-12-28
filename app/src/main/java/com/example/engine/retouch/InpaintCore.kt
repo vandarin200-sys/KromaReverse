@@ -76,8 +76,9 @@ internal object InpaintCore {
     )
 
     /**
-     * Small holes get one window at native model scale. Large sparse holes (text) are tiled at native
-     * scale so strokes stay sharp. Large solid holes get one downscaled window to keep global context.
+     * Small holes get one window at native model scale. Large solid holes get one downscaled
+     * window to keep global context. Long, thin holes (text lines, strokes) are tiled at native
+     * scale so strokes stay sharp, even when the user painted the strip densely.
      */
     fun planWindows(rw: Int, rh: Int, hole: BooleanArray, netSize: Int): List<Window> {
         var minX = rw
@@ -106,7 +107,11 @@ internal object InpaintCore {
         )
 
         if (holeSide <= inner) return single(min(netSize, longSide))
-        if (count.toFloat() / (bw.toLong() * bh) >= SPARSE_COVERAGE) {
+        // Only a hole that is dense and compact in both axes is downscaled. A thin strip keeps
+        // native-scale tiles, so the plan no longer depends on how densely the stroke was painted.
+        val solidBlob = count.toFloat() / (bw.toLong() * bh) >= SPARSE_COVERAGE &&
+            min(bw, bh) > inner / 2
+        if (solidBlob) {
             return single(min(longSide, max(netSize, (holeSide * 1.6f).toInt())))
         }
 
@@ -185,45 +190,117 @@ internal object InpaintCore {
     ) {
         val plane = netSize * netSize
         val scale = win.side.toFloat() / netSize
-        for (ny in 0 until netSize) {
+        if (scale > 1f) {
+            // Area average: every source pixel counts, so thin strokes cannot slip between samples.
+            val xStart = IntArray(netSize)
+            val xEnd = IntArray(netSize)
             for (nx in 0 until netSize) {
+                val start = min(win.side - 1, floor(nx * scale).toInt())
+                xStart[nx] = start
+                xEnd[nx] = min(win.side, max(start + 1, ceil((nx + 1) * scale).toInt()))
+            }
+            for (ny in 0 until netSize) {
+                val sy = min(win.side - 1, floor(ny * scale).toInt())
+                val ey = min(win.side, max(sy + 1, ceil((ny + 1) * scale).toInt()))
+                val outRow = ny * netSize
+                for (nx in 0 until netSize) {
+                    var sr = 0f
+                    var sg = 0f
+                    var sb = 0f
+                    var weight = 0f
+                    var masked = false
+                    val xs = xStart[nx]
+                    val xe = xEnd[nx]
+                    for (wy in sy until ey) {
+                        val row = (win.y + wy).coerceIn(0, rh - 1) * rw
+                        for (wx in xs until xe) {
+                            val i = row + (win.x + wx).coerceIn(0, rw - 1)
+                            if (pending[i] || unknown?.get(i) == true) {
+                                masked = true
+                            } else {
+                                sr += r[i]; sg += g[i]; sb += b[i]
+                                weight += 1f
+                            }
+                        }
+                    }
+                    val p = outRow + nx
+                    val norm = if (masked || weight <= 0f) 0f else 1f / (weight * 255f)
+                    mask[p] = if (masked) 1f else 0f
+                    image[p] = sr * norm
+                    image[plane + p] = sg * norm
+                    image[2 * plane + p] = sb * norm
+                }
+            }
+            return
+        }
+
+        // Bilinear. Source indices and weights are precomputed once per axis, then taps are inlined.
+        val ix0 = IntArray(netSize)
+        val ix1 = IntArray(netSize)
+        val fxArr = FloatArray(netSize)
+        for (nx in 0 until netSize) {
+            val sx = ((nx + 0.5f) * scale - 0.5f).coerceIn(0f, (win.side - 1).toFloat())
+            val x0 = sx.toInt()
+            ix0[nx] = (win.x + x0).coerceIn(0, rw - 1)
+            ix1[nx] = (win.x + min(x0 + 1, win.side - 1)).coerceIn(0, rw - 1)
+            fxArr[nx] = sx - x0
+        }
+        val iy0 = IntArray(netSize)
+        val iy1 = IntArray(netSize)
+        val fyArr = FloatArray(netSize)
+        for (ny in 0 until netSize) {
+            val sy = ((ny + 0.5f) * scale - 0.5f).coerceIn(0f, (win.side - 1).toFloat())
+            val y0 = sy.toInt()
+            iy0[ny] = (win.y + y0).coerceIn(0, rh - 1)
+            iy1[ny] = (win.y + min(y0 + 1, win.side - 1)).coerceIn(0, rh - 1)
+            fyArr[ny] = sy - y0
+        }
+        for (ny in 0 until netSize) {
+            val row0 = iy0[ny] * rw
+            val row1 = iy1[ny] * rw
+            val wy0 = 1f - fyArr[ny]
+            val wy1 = fyArr[ny]
+            val outRow = ny * netSize
+            for (nx in 0 until netSize) {
+                val x0 = ix0[nx]
+                val x1 = ix1[nx]
+                val fx = fxArr[nx]
+                val wx0 = 1f - fx
+                val wx1 = fx
+                val w00 = wy0 * wx0
+                val w01 = wy0 * wx1
+                val w10 = wy1 * wx0
+                val w11 = wy1 * wx1
                 var sr = 0f
                 var sg = 0f
                 var sb = 0f
                 var weight = 0f
                 var masked = false
-                fun tap(wx: Int, wy: Int, w: Float) {
-                    if (w <= 0.001f) return
-                    val x = win.x + wx
-                    val y = win.y + wy
-                    val i = y.coerceIn(0, rh - 1) * rw + x.coerceIn(0, rw - 1)
-                    if (pending[i] || unknown?.get(i) == true) {
-                        masked = true
-                        return
+                if (w00 > 0.001f) {
+                    val i = row0 + x0
+                    if (pending[i] || unknown?.get(i) == true) masked = true else {
+                        sr += r[i] * w00; sg += g[i] * w00; sb += b[i] * w00; weight += w00
                     }
-                    sr += r[i] * w; sg += g[i] * w; sb += b[i] * w
-                    weight += w
                 }
-                if (scale > 1f) {
-                    // Area average: every source pixel counts, so thin strokes cannot slip between samples.
-                    val x1 = min(win.side, ceil((nx + 1) * scale).toInt())
-                    val y1 = min(win.side, ceil((ny + 1) * scale).toInt())
-                    for (wy in floor(ny * scale).toInt() until y1) {
-                        for (wx in floor(nx * scale).toInt() until x1) tap(wx, wy, 1f)
+                if (w01 > 0.001f) {
+                    val i = row0 + x1
+                    if (pending[i] || unknown?.get(i) == true) masked = true else {
+                        sr += r[i] * w01; sg += g[i] * w01; sb += b[i] * w01; weight += w01
                     }
-                } else {
-                    val sx = ((nx + 0.5f) * scale - 0.5f).coerceIn(0f, (win.side - 1).toFloat())
-                    val sy = ((ny + 0.5f) * scale - 0.5f).coerceIn(0f, (win.side - 1).toFloat())
-                    val x0 = sx.toInt()
-                    val y0 = sy.toInt()
-                    val fx = sx - x0
-                    val fy = sy - y0
-                    tap(x0, y0, (1f - fx) * (1f - fy))
-                    tap(x0 + 1, y0, fx * (1f - fy))
-                    tap(x0, y0 + 1, (1f - fx) * fy)
-                    tap(x0 + 1, y0 + 1, fx * fy)
                 }
-                val p = ny * netSize + nx
+                if (w10 > 0.001f) {
+                    val i = row1 + x0
+                    if (pending[i] || unknown?.get(i) == true) masked = true else {
+                        sr += r[i] * w10; sg += g[i] * w10; sb += b[i] * w10; weight += w10
+                    }
+                }
+                if (w11 > 0.001f) {
+                    val i = row1 + x1
+                    if (pending[i] || unknown?.get(i) == true) masked = true else {
+                        sr += r[i] * w11; sg += g[i] * w11; sb += b[i] * w11; weight += w11
+                    }
+                }
+                val p = outRow + nx
                 val norm = if (masked || weight <= 0f) 0f else 1f / (weight * 255f)
                 mask[p] = if (masked) 1f else 0f
                 image[p] = sr * norm
@@ -250,68 +327,105 @@ internal object InpaintCore {
         val h = min(rh, win.y + win.side) - y0
         if (w <= 0 || h <= 0) return
         val pred = Array(3) { FloatArray(w * h) }
+        val predR = pred[0]
+        val predG = pred[1]
+        val predB = pred[2]
         val inv = netSize.toFloat() / win.side
+        val ix0 = IntArray(w)
+        val ix1 = IntArray(w)
+        val fxArr = FloatArray(w)
+        for (x in 0 until w) {
+            val sx = ((x0 + x - win.x + 0.5f) * inv - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
+            val i0 = sx.toInt()
+            ix0[x] = i0
+            ix1[x] = min(netSize - 1, i0 + 1)
+            fxArr[x] = sx - i0
+        }
         for (y in 0 until h) {
             val sy = ((y0 + y - win.y + 0.5f) * inv - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
             val iy = sy.toInt()
             val iy1 = min(netSize - 1, iy + 1)
             val fy = sy - iy
+            val wy0 = 1f - fy
+            val wy1 = fy
+            val topRow = iy * netSize
+            val botRow = iy1 * netSize
+            val outRow = y * w
             for (x in 0 until w) {
-                val sx = ((x0 + x - win.x + 0.5f) * inv - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
-                val ix = sx.toInt()
-                val ix1 = min(netSize - 1, ix + 1)
-                val fx = sx - ix
-                for (c in 0 until 3) {
-                    val base = c * plane
-                    val top = output[base + iy * netSize + ix] * (1f - fx) + output[base + iy * netSize + ix1] * fx
-                    val bottom = output[base + iy1 * netSize + ix] * (1f - fx) + output[base + iy1 * netSize + ix1] * fx
-                    pred[c][y * w + x] = (top * (1f - fy) + bottom * fy) * gain
-                }
+                val ax = ix0[x]
+                val bx = ix1[x]
+                val fx = fxArr[x]
+                val wx0 = 1f - fx
+                val wx1 = fx
+                val top0 = output[topRow + ax] * wx0 + output[topRow + bx] * wx1
+                val bot0 = output[botRow + ax] * wx0 + output[botRow + bx] * wx1
+                predR[outRow + x] = (top0 * wy0 + bot0 * wy1) * gain
+                val off1 = plane
+                val top1 = output[off1 + topRow + ax] * wx0 + output[off1 + topRow + bx] * wx1
+                val bot1 = output[off1 + botRow + ax] * wx0 + output[off1 + botRow + bx] * wx1
+                predG[outRow + x] = (top1 * wy0 + bot1 * wy1) * gain
+                val off2 = 2 * plane
+                val top2 = output[off2 + topRow + ax] * wx0 + output[off2 + topRow + bx] * wx1
+                val bot2 = output[off2 + botRow + ax] * wx0 + output[off2 + botRow + bx] * wx1
+                predB[outRow + x] = (top2 * wy0 + bot2 * wy1) * gain
             }
         }
 
         // Color step between each hole-edge prediction and its known neighbours, diffused inward.
         // Measured inside the hole because LaMa exports copy known pixels straight into the output.
         val err = Array(3) { FloatArray(w * h) }
+        val errR = err[0]
+        val errG = err[1]
+        val errB = err[2]
         val known = FloatArray(w * h)
-        for (y in 0 until h) for (x in 0 until w) {
-            val i = (y0 + y) * rw + x0 + x
-            if (!pending[i]) continue
-            var dr = 0f
-            var dg = 0f
-            var db = 0f
-            var count = 0
-            val p = y * w + x
-            fun sample(sx: Int, sy: Int) {
-                if (sx < 0 || sy < 0 || sx >= rw || sy >= rh) return
-                val j = sy * rw + sx
-                if (pending[j] || unknown?.get(j) == true) return
-                val er = r[j] - pred[0][p]
-                val eg = g[j] - pred[1][p]
-                val eb = b[j] - pred[2][p]
-                // A big step is a line or edge in the artwork, not an exposure shift.
-                if (max(abs(er), max(abs(eg), abs(eb))) > EDGE_MISMATCH) return
-                dr += er; dg += eg; db += eb
-                count++
+        val offX = intArrayOf(-1, 1, 0, 0)
+        val offY = intArrayOf(0, 0, -1, 1)
+        for (y in 0 until h) {
+            val gy = y0 + y
+            for (x in 0 until w) {
+                val gx = x0 + x
+                val i = gy * rw + gx
+                if (!pending[i]) continue
+                val p = y * w + x
+                var dr = 0f
+                var dg = 0f
+                var db = 0f
+                var count = 0
+                for (k in 0 until 4) {
+                    val sx = gx + offX[k]
+                    val sy = gy + offY[k]
+                    if (sx < 0 || sy < 0 || sx >= rw || sy >= rh) continue
+                    val j = sy * rw + sx
+                    if (pending[j] || unknown?.get(j) == true) continue
+                    val er = r[j] - predR[p]
+                    val eg = g[j] - predG[p]
+                    val eb = b[j] - predB[p]
+                    // A big step is a line or edge in the artwork, not an exposure shift.
+                    if (max(abs(er), max(abs(eg), abs(eb))) > EDGE_MISMATCH) continue
+                    dr += er; dg += eg; db += eb
+                    count++
+                }
+                if (count == 0) continue
+                errR[p] = dr / count
+                errG[p] = dg / count
+                errB[p] = db / count
+                known[p] = 1f
             }
-            sample(x0 + x - 1, y0 + y)
-            sample(x0 + x + 1, y0 + y)
-            sample(x0 + x, y0 + y - 1)
-            sample(x0 + x, y0 + y + 1)
-            if (count == 0) continue
-            err[0][p] = dr / count; err[1][p] = dg / count; err[2][p] = db / count
-            known[p] = 1f
         }
         pullPush(err, known, w, h)
 
-        for (y in max(y0, win.cy0) until min(y0 + h, win.cy1)) {
-            for (x in max(x0, win.cx0) until min(x0 + w, win.cx1)) {
-                val i = y * rw + x
+        val wyEnd = min(y0 + h, win.cy1)
+        val wxEnd = min(x0 + w, win.cx1)
+        for (y in max(y0, win.cy0) until wyEnd) {
+            val row = y * rw
+            val prow = (y - y0) * w - x0
+            for (x in max(x0, win.cx0) until wxEnd) {
+                val i = row + x
                 if (!pending[i]) continue
-                val p = (y - y0) * w + (x - x0)
-                fun out(c: Int) =
-                    (pred[c][p] + err[c][p].coerceIn(-MAX_CORRECTION, MAX_CORRECTION)).roundToInt().coerceIn(0, 255)
-                r[i] = out(0); g[i] = out(1); b[i] = out(2)
+                val p = prow + x
+                r[i] = (predR[p] + errR[p].coerceIn(-MAX_CORRECTION, MAX_CORRECTION)).roundToInt().coerceIn(0, 255)
+                g[i] = (predG[p] + errG[p].coerceIn(-MAX_CORRECTION, MAX_CORRECTION)).roundToInt().coerceIn(0, 255)
+                b[i] = (predB[p] + errB[p].coerceIn(-MAX_CORRECTION, MAX_CORRECTION)).roundToInt().coerceIn(0, 255)
                 pending[i] = false
             }
         }

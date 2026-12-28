@@ -7,7 +7,7 @@ import android.graphics.Bitmap
  * Maps 1:1 to Rust `RemoveMode` codes in `native/kroma_remove_rs/`.
  */
 enum class RemoveAlgorithmMode(val code: Int, val label: String, val subtitle: String) {
-    AUTO(0, "Otomatis", "Router cerdas menganalisis area & memilih mesin terbaik"),
+    AUTO(0, "Otomatis", "Pakai LaMa bila model terpasang; tanpa model pilih mesin otomatis"),
     LAMA_ONNX(1, "LaMa AI", "Model ONNX lokal (512×512) untuk objek besar & latar kompleks"),
     HYBRID(2, "Hybrid AI", "LaMa / Neural prior dipadu penyempurnaan tekstur PatchMatch"),
     PATCH_MATCH(3, "PatchMatch", "Rekonstruksi tekstur, pola berulang & screentone"),

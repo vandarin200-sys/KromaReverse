@@ -27,11 +27,14 @@ import kotlin.math.sqrt
  * - `output`: `[1, 3, 512, 512]` float32 in `[0.0, 255.0]` (or `[0.0, 1.0]`, auto-detected)
  *
  * Zero cloud calls, zero storage permissions: models live in app-private `filesDir/ai_models/`
- * or optional bundled `assets/models/`. Supports clean
- * cancellation, NNAPI fallback to CPU, and memory-pressure session eviction.
+ * or optional bundled `assets/models/`. Runs on XNNPACK by default (CPU fallback), supports clean
+ * cancellation, optional NNAPI, and memory-pressure session eviction.
  */
 object OnnxLamaEngine {
     const val MODEL_INPUT_SIZE = 512
+    private const val PROVIDER_CPU = "CPU"
+    private const val PROVIDER_XNNPACK = "XNNPACK"
+    private const val PROVIDER_NNAPI = "NNAPI"
     private const val MODELS_DIR = "ai_models"
     private const val ASSETS_MODELS_DIR = "models"
     private const val MAX_MODEL_BYTES = 450L * 1024L * 1024L // 450 MB safety cap
@@ -40,8 +43,12 @@ object OnnxLamaEngine {
     private var ortEnv: OrtEnvironment? = null
     private var activeSession: OrtSession? = null
     private var activeModelPath: String? = null
-    private var activeUseNnapi: Boolean = false
     private var activeRequestedNnapi: Boolean = false
+    private var activeProvider: String = PROVIDER_CPU
+    private var lastModelPath: String? = null
+    private var lastRequestedNnapi: Boolean = false
+    private var xnnpackUsable: Boolean = true
+    private var nnapiUsable: Boolean = true
     private var activeInputImageName: String = "image"
     private var activeInputMaskName: String = "mask"
     private var activeOutputName: String = "output"
@@ -341,7 +348,17 @@ object OnnxLamaEngine {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun isUsingNnapi(): Boolean = synchronized(lock) { activeSession != null && activeUseNnapi }
+    fun isUsingNnapi(): Boolean = synchronized(lock) { activeSession != null && activeProvider == PROVIDER_NNAPI }
+
+    /** Short engine label for progress UI, e.g. "LaMa ONNX · XNNPACK". */
+    fun activeBackendLabel(): String = synchronized(lock) {
+        when {
+            activeSession == null -> "LaMa ONNX"
+            activeProvider == PROVIDER_NNAPI -> "LaMa ONNX · NNAPI"
+            activeProvider == PROVIDER_XNNPACK -> "LaMa ONNX · XNNPACK"
+            else -> "LaMa ONNX · CPU"
+        }
+    }
 
     fun hasActiveOnnxModelLoaded(): Boolean = synchronized(lock) {
         activeSession != null && activeModelPath != null
@@ -364,45 +381,74 @@ object OnnxLamaEngine {
         } catch (_: Throwable) {
             return false
         }
-
-        fun tryOpen(withNnapi: Boolean): Pair<OrtSession, Boolean>? {
-            val opts = OrtSession.SessionOptions()
-            var nnapiEnabled = false
-            return try {
-                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                // A small intra-op pool avoids oversubscribing mobile CPUs and limits heat/RAM.
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 3)
-                opts.setIntraOpNumThreads(cores)
-                opts.setInterOpNumThreads(1)
-                opts.setMemoryPatternOptimization(true)
-                if (withNnapi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    try { opts.addNnapi(); nnapiEnabled = true } catch (_: Throwable) { nnapiEnabled = false }
-                }
-                env.createSession(modelPath, opts)?.let { it to nnapiEnabled }
-            } catch (_: Throwable) { null } finally { runCatching { opts.close() } }
+        // Use most of the performance cores (3 threads left half of a modern phone idle),
+        // but cap the pool to limit heat and memory pressure.
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val candidates = ArrayList<String>(3)
+        if (useNnapi && nnapiUsable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            candidates += PROVIDER_NNAPI
         }
+        if (xnnpackUsable) candidates += PROVIDER_XNNPACK
+        candidates += PROVIDER_CPU
 
-        // Prefer NNAPI when available; safely fall back to CPU otherwise.
-        val opened = if (useNnapi) tryOpen(true) ?: tryOpen(false) else tryOpen(false)
-        val sessionInfo = opened ?: return false
-        val session = sessionInfo.first
-        val sessionUsesNnapi = sessionInfo.second
+        var session: OrtSession? = null
+        var provider = PROVIDER_CPU
+        var inputNames: List<String> = emptyList()
+        for (candidate in candidates) {
+            val opened = tryOpenSession(env, modelPath, candidate, cores) ?: continue
+            val names = opened.inputNames.toList()
+            if (names.size < 2) {
+                runCatching { opened.close() }
+                continue
+            }
+            session = opened
+            provider = candidate
+            inputNames = names
+            break
+        }
+        val active = session ?: return false
 
         // Introspect tensor names (handles Carve/LaMa-ONNX, MI-GAN, MAT/ZITS exports cleanly)
-        val inputNames = session.inputNames.toList()
-        if (inputNames.size < 2) {
-            runCatching { session.close() }
-            return false
-        }
         activeInputMaskName = inputNames.firstOrNull { it.contains("mask", ignoreCase = true) } ?: inputNames[1]
         activeInputImageName = inputNames.firstOrNull { it != activeInputMaskName } ?: inputNames[0]
-        activeOutputName = session.outputNames.firstOrNull() ?: "output"
+        activeOutputName = active.outputNames.firstOrNull() ?: "output"
         activeModelSize = MODEL_INPUT_SIZE
-        activeSession = session
+        activeSession = active
         activeModelPath = modelPath
-        activeUseNnapi = sessionUsesNnapi
+        activeProvider = provider
         activeRequestedNnapi = useNnapi
+        lastModelPath = modelPath
+        lastRequestedNnapi = useNnapi
         return true
+    }
+
+    private fun tryOpenSession(
+        env: OrtEnvironment,
+        modelPath: String,
+        provider: String,
+        cores: Int
+    ): OrtSession? {
+        val opts = OrtSession.SessionOptions()
+        return try {
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            opts.setIntraOpNumThreads(cores)
+            opts.setInterOpNumThreads(1)
+            opts.setMemoryPatternOptimization(true)
+            when (provider) {
+                PROVIDER_NNAPI -> opts.addNnapi()
+                PROVIDER_XNNPACK -> opts.addXnnpack(
+                    mapOf(
+                        "intra_op_num_threads" to cores.toString(),
+                        "inter_op_num_threads" to "1"
+                    )
+                )
+            }
+            env.createSession(modelPath, opts)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { opts.close() }
+        }
     }
 
     /** Releases the native ONNX session (after any in-flight run) on memory pressure / teardown. */
@@ -444,79 +490,106 @@ object OnnxLamaEngine {
         if (holeMask.size < n || colR.size < n || colG.size < n || colB.size < n || colA.size < n) return false
         if (cancelled?.get() == true) return false
 
-        val session: OrtSession
-        val env: OrtEnvironment
-        val imgName: String
-        val maskName: String
-        val outName: String
-        val netSize: Int
-        val options = OrtSession.RunOptions()
-        synchronized(lock) {
-            val current = activeSession
-            val currentEnv = ortEnv
-            if (current == null || currentEnv == null) {
-                options.close()
-                return false
-            }
-            session = current
-            env = currentEnv
-            imgName = activeInputImageName
-            maskName = activeInputMaskName
-            outName = activeOutputName
-            netSize = activeModelSize
-            runningCount++
-            activeRunOptions.add(options)
-        }
-
-        var failed = false
         val unknown = BooleanArray(n) { unknownContext?.get(it) == true || colA[it] <= 16 }
         var hasContext = false
         for (i in 0 until n) if (!holeMask[i] && !unknown[i]) { hasContext = true; break }
+        if (!hasContext) return false
 
-        val runner = InpaintRunner { image, mask ->
-            var imgTensor: OnnxTensor? = null
-            var maskTensor: OnnxTensor? = null
-            var results: OrtSession.Result? = null
-            try {
-                val side = netSize.toLong()
-                imgTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(image), longArrayOf(1L, 3L, side, side))
-                maskTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(mask), longArrayOf(1L, 1L, side, side))
-                results = session.run(mapOf(imgName to imgTensor, maskName to maskTensor), options)
-                val named = results.get(outName)
-                val tensor = (if (named.isPresent) named.get() else results.get(0)) as? OnnxTensor
-                tensor?.floatBuffer?.let { buffer -> FloatArray(buffer.remaining()).also { buffer.get(it) } }
-            } catch (_: Throwable) {
-                failed = true
-                null
-            } finally {
-                runCatching { results?.close() }
-                runCatching { imgTensor?.close() }
-                runCatching { maskTensor?.close() }
-            }
-        }
-
-        return try {
-            val badge = if (isUsingNnapi()) "dengan akselerasi perangkat" else "di CPU"
-            val ok = hasContext && InpaintCore.inpaint(
-                rw, rh, holeMask, unknown, colR, colG, colB, netSize, runner,
-                isCancelled = { cancelled?.get() == true },
-                onWindow = { done, total ->
-                    val part = if (total > 1) " bagian ${done + 1}/$total" else ""
-                    onProgress?.invoke(done.toFloat() / total, "Menjalankan inferensi LaMa $badge$part…")
+        var attempt = 0
+        while (true) {
+            val lease = acquireLease() ?: return false
+            var failed = false
+            val runner = InpaintRunner { image, mask ->
+                var imgTensor: OnnxTensor? = null
+                var maskTensor: OnnxTensor? = null
+                var results: OrtSession.Result? = null
+                try {
+                    val side = lease.netSize.toLong()
+                    imgTensor = OnnxTensor.createTensor(lease.env, FloatBuffer.wrap(image), longArrayOf(1L, 3L, side, side))
+                    maskTensor = OnnxTensor.createTensor(lease.env, FloatBuffer.wrap(mask), longArrayOf(1L, 1L, side, side))
+                    results = lease.session.run(mapOf(lease.imgName to imgTensor, lease.maskName to maskTensor), lease.options)
+                    val named = results.get(lease.outName)
+                    val tensor = (if (named.isPresent) named.get() else results.get(0)) as? OnnxTensor
+                    val out = tensor?.floatBuffer?.let { buffer -> FloatArray(buffer.remaining()).also { buffer.get(it) } }
+                    if (out == null || out.size < 3 * lease.netSize * lease.netSize) failed = true
+                    out
+                } catch (_: Throwable) {
+                    failed = true
+                    null
+                } finally {
+                    runCatching { results?.close() }
+                    runCatching { imgTensor?.close() }
+                    runCatching { maskTensor?.close() }
                 }
-            )
-            if (ok) for (i in 0 until n) if (holeMask[i]) colA[i] = 255
-            ok
-        } finally {
-            synchronized(lock) {
-                runningCount--
-                activeRunOptions.remove(options)
-                options.close()
-                // A genuine model failure drops the session; a user cancel keeps it warm.
-                if (failed && cancelled?.get() != true && activeSession === session) releaseLocked()
-                if (runningCount == 0) closeRetiredLocked()
             }
+
+            val badge = providerPhrase(lease.provider)
+            var ok = false
+            try {
+                ok = InpaintCore.inpaint(
+                    rw, rh, holeMask, unknown, colR, colG, colB, lease.netSize, runner,
+                    isCancelled = { cancelled?.get() == true },
+                    onWindow = { done, total ->
+                        val part = if (total > 1) " bagian ${done + 1}/$total" else ""
+                        onProgress?.invoke(done.toFloat() / total, "Menjalankan inferensi LaMa $badge$part…")
+                    }
+                )
+                if (ok) for (i in 0 until n) if (holeMask[i]) colA[i] = 255
+            } finally {
+                releaseLease(lease, failed, cancelled?.get() == true)
+            }
+            if (ok) return true
+            // A failed accelerator run is retried once on a lower provider so a stroke never silently
+            // switches to a classic engine (and a different look) because of a backend hiccup.
+            val canRetry = failed && cancelled?.get() != true && lease.provider != PROVIDER_CPU && attempt == 0
+            if (!canRetry) return false
+            attempt++
+            val path = lastModelPath ?: return false
+            if (!ensureSessionLoaded(path, lastRequestedNnapi)) return false
         }
+    }
+
+    private class SessionLease(
+        val session: OrtSession,
+        val env: OrtEnvironment,
+        val imgName: String,
+        val maskName: String,
+        val outName: String,
+        val netSize: Int,
+        val provider: String,
+        val options: OrtSession.RunOptions
+    )
+
+    private fun acquireLease(): SessionLease? = synchronized(lock) {
+        val current = activeSession ?: return null
+        val currentEnv = ortEnv ?: return null
+        val options = OrtSession.RunOptions()
+        runningCount++
+        activeRunOptions.add(options)
+        SessionLease(
+            current, currentEnv,
+            activeInputImageName, activeInputMaskName, activeOutputName,
+            activeModelSize, activeProvider, options
+        )
+    }
+
+    private fun releaseLease(lease: SessionLease, failed: Boolean, cancelled: Boolean) = synchronized(lock) {
+        runningCount--
+        activeRunOptions.remove(lease.options)
+        runCatching { lease.options.close() }
+        // A genuine model failure drops the session (and blocks that accelerator); cancel keeps it warm.
+        if (failed && !cancelled) {
+            if (lease.provider == PROVIDER_XNNPACK) xnnpackUsable = false
+            if (lease.provider == PROVIDER_NNAPI) nnapiUsable = false
+            if (activeSession === lease.session) releaseLocked()
+        }
+        if (runningCount == 0) closeRetiredLocked()
+    }
+
+    private fun providerPhrase(provider: String): String = when (provider) {
+        PROVIDER_NNAPI -> "dengan akselerasi perangkat"
+        PROVIDER_XNNPACK -> "dengan XNNPACK"
+        else -> "di CPU"
     }
 
     /** Interrupts in-flight `session.run` calls so Cancel does not wait for the model to finish. */

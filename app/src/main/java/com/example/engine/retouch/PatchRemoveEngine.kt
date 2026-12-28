@@ -187,10 +187,10 @@ object PatchRemoveEngine {
      * - Applies optional mask Expand/Shrink morphology.
      * - Splits disconnected brushed holes into compact ROIs (lower RAM, higher LaMa detail).
      * - Stage 0: `PanelBoundaryInpainter` reconstructs straight comic panel borders/gutters cleanly.
-     * - Stage 1: Smart router (`OnnxLamaEngine.analyzeRegion`) chooses between:
-     *   - Local **LaMa ONNX** (`OnnxLamaEngine`, when a `.onnx` model is installed/loaded)
-     *   - Native **Rust** PatchMatch + Gradient SSD + Poisson (`NativeRustRemoveEngine.inpaintRoiEx`)
-     *   - Pure-Kotlin `ContourImagineEngine` fallback (JVM tests / builds without `.so`)
+     * - Stage 1: When a `.onnx` model is installed, LaMa ONNX handles the artwork hole in AUTO
+     *   and LaMa/Hybrid modes. Without a model (or when LaMa fails), a router
+     *   (`OnnxLamaEngine.analyzeRegion`) picks native Rust PatchMatch/SSD/Poisson or the
+     *   pure-Kotlin `ContourImagineEngine` fallback.
      * - Reports live progress/stage strings and honors cancellation safely.
      */
     fun removeMaskArrayWithOptions(
@@ -449,14 +449,9 @@ object PatchRemoveEngine {
                 lastMetrics = metrics
 
                 val effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
-                    // With a model loaded, only tiny spots, flat areas and screentone stay on the classic engines.
-                    val classicIsEnough = metrics.isHalftoneLike || metrics.isGradientOrFlat ||
-                        (metrics.isSmallSpot && !metrics.isMangaLike)
-                    when {
-                        lamaReady && !classicIsEnough -> RemoveAlgorithmMode.LAMA_ONNX
-                        metrics.isMangaLike -> RemoveAlgorithmMode.MANGA_LINE
-                        else -> metrics.recommendedMode
-                    }
+                    // With a model loaded AUTO always uses LaMa for the artwork hole, so two similar
+                    // strokes no longer switch between LaMa and a classic engine by chance.
+                    if (lamaReady) RemoveAlgorithmMode.LAMA_ONNX else metrics.recommendedMode
                 } else {
                     settings.algorithmMode
                 }
@@ -468,7 +463,7 @@ object PatchRemoveEngine {
 
                 var lamaOk = false
                 if (useLama) {
-                    val engineBadge = if (OnnxLamaEngine.isUsingNnapi()) "LaMa ONNX · NNAPI" else "LaMa ONNX · CPU"
+                    val engineBadge = OnnxLamaEngine.activeBackendLabel()
                     onProgress?.invoke(baseP + spanP * 0.28f, "Rekonstruksi LaMa AI$regionLabel…", engineBadge)
                     lamaOk = OnnxLamaEngine.inpaintRoi(
                         rw = rw,
