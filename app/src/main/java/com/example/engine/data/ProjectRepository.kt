@@ -54,6 +54,23 @@ object ProjectRepository {
     private fun indexFile(context: Context): File =
         File(projectDir(context), INDEX_FILE)
 
+    /** Replace metadata files atomically so an interrupted write cannot truncate the last good save. */
+    private fun writeAtomically(target: File, content: String) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        FileOutputStream(temp).use { stream ->
+            stream.write(content.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+        }
+        if (target.exists() && !target.delete()) {
+            temp.delete()
+            throw IllegalStateException("Cannot replace ${target.name}")
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            throw IllegalStateException("Cannot commit ${target.name}")
+        }
+    }
+
     private fun groupsFile(context: Context): File =
         File(projectDir(context), GROUPS_FILE)
 
@@ -107,7 +124,7 @@ object ProjectRepository {
                 }
             )
         }
-        indexFile(context).writeText(arr.toString())
+        writeAtomically(indexFile(context), arr.toString())
     }
 
     fun loadGroups(context: Context): List<ProjectGroup> {
@@ -145,7 +162,7 @@ object ProjectRepository {
                 }
             )
         }
-        groupsFile(context).writeText(arr.toString())
+        writeAtomically(groupsFile(context), arr.toString())
     }
 
     fun createGroup(context: Context, name: String, colorArgb: Int): Pair<List<ProjectGroup>, ProjectGroup> {
@@ -399,7 +416,7 @@ object ProjectRepository {
                 put("height", doc.height)
                 put("layers", layersArr)
             }
-            manifestFile(dir, doc.id).writeText(root.toString())
+            writeAtomically(manifestFile(dir, doc.id), root.toString())
         }
 
         val current = loadProjects(context).toMutableList()
