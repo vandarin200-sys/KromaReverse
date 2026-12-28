@@ -203,20 +203,6 @@ fun AppSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AccentCoralSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = null,
-                        tint = AccentCoral,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Pengaturan",
@@ -224,7 +210,7 @@ fun AppSettingsSheet(
                         color = InkPrimary
                     )
                     Text(
-                        text = "Tersimpan otomatis di perangkat",
+                        text = "Preferensi aplikasi",
                         style = MaterialTheme.typography.labelSmall,
                         color = InkMuted
                     )
@@ -257,12 +243,9 @@ fun AppSettingsSheet(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { activeTab = tab }
                             .testTag(tab.tag),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) AccentCoralSoft else StudioCard,
-                        border = BorderStroke(
-                            width = if (selected) 1.25.dp else 0.75.dp,
-                            color = if (selected) AccentCoral else StudioDivider
-                        )
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Transparent,
+                        border = null
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -272,15 +255,15 @@ fun AppSettingsSheet(
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = null,
-                                tint = if (selected) AccentCoral else InkSecondary,
+                                tint = if (selected) InkPrimary else InkMuted,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                                 ),
-                                color = if (selected) InkPrimary else InkSecondary,
+                                color = if (selected) InkPrimary else InkMuted,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -981,44 +964,17 @@ private fun SettingsCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(StudioCard)
-            .border(1.dp, StudioDivider, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = AccentCoral,
-                modifier = Modifier.size(18.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    ),
-                    color = InkPrimary
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = InkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         content()
+        HorizontalDivider(color = StudioDivider.copy(alpha = 0.55f))
     }
 }
 
@@ -1031,48 +987,17 @@ private fun SettingsActionRow(
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp)
-            .testTag(tag),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick)
+            .padding(vertical = 6.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(StudioCardElevated),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = AccentCoral,
-                modifier = Modifier.size(17.dp)
-            )
-        }
+        Icon(imageVector = icon, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = InkPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = InkMuted
-            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = InkMuted)
         }
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = InkMuted,
-            modifier = Modifier.size(18.dp)
-        )
+        Text("›", color = InkMuted, style = MaterialTheme.typography.titleMedium)
     }
 }
 
