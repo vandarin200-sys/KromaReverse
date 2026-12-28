@@ -4158,7 +4158,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 s.copy(localAiModels = models, activeOnnxModelId = autoOnnx)
             }
             // Warm the session off the UI thread so the first Remove stroke avoids model-load latency.
-            selectedPath?.let { path -> runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = true) } }
+            selectedPath?.let { path -> runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = false) } }
         }
     }
 
@@ -4458,6 +4458,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyRemoveStroke() {
         val state = _uiState.value
+        if (state.removeProcessing.active || removeJob?.isActive == true) return
         val doc = state.document ?: return
         if (state.removeMaskPoints.isEmpty()) {
             showHud("Oles area yang ingin dihapus terlebih dahulu")
@@ -4494,46 +4495,61 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            val result = withContext(Dispatchers.Default) {
-                val contextBmp = if (hasNeighborLayers) {
-                    CompositorEngine.composite(
-                        doc = doc,
-                        lutCatalog = lutMap,
-                        maxDim = maxOf(srcBmp.width, srcBmp.height)
-                            .coerceAtMost(minOf(adaptiveBudget.maxRemoveContextDim, settings.qualityPreset.maxContextDim)),
-                        showFallbackWireframe = false,
-                        excludedLayerIds = setOf(targetLayer.id),
-                        maxPixels = adaptiveBudget.previewMaxPixelsHq
-                    )
-                } else null
-                val output = PatchRemoveEngine.removeMaskedRegionWithOptions(
-                    source = srcBmp,
-                    maskPointsNorm = pointsSnapshot,
-                    brushRadiusNorm = radiusNorm,
-                    settings = settings,
-                    contextReference = contextBmp,
-                    activeOnnxModelPath = activeOnnxPath,
-                    cancelled = cancelFlag,
-                    onProgress = { progress, stageLabel, engineBadge ->
-                        if (!cancelFlag.get()) {
-                            _uiState.update { s ->
-                                s.copy(
-                                    removeProcessing = RemoveProcessingState(
-                                        active = true,
-                                        stageLabel = stageLabel,
-                                        // ONNX inference reports no progress: animate instead of freezing at one percent.
-                                        indeterminate = stageLabel.startsWith("Menjalankan inferensi"),
-                                        progress = progress.coerceIn(0f, 1f),
-                                        engineBadge = engineBadge,
-                                        canCancel = true
-                                    )
-                                )
+            val result = try {
+                withContext(Dispatchers.Default) {
+                    var contextBmp: Bitmap? = null
+                    try {
+                        contextBmp = if (hasNeighborLayers) {
+                            CompositorEngine.composite(
+                                doc = doc,
+                                lutCatalog = lutMap,
+                                maxDim = maxOf(srcBmp.width, srcBmp.height)
+                                    .coerceAtMost(minOf(adaptiveBudget.maxRemoveContextDim, settings.qualityPreset.maxContextDim)),
+                                showFallbackWireframe = false,
+                                excludedLayerIds = setOf(targetLayer.id),
+                                maxPixels = adaptiveBudget.previewMaxPixelsHq
+                            )
+                        } else null
+                        PatchRemoveEngine.removeMaskedRegionWithOptions(
+                            source = srcBmp,
+                            maskPointsNorm = pointsSnapshot,
+                            brushRadiusNorm = radiusNorm,
+                            settings = settings,
+                            contextReference = contextBmp,
+                            activeOnnxModelPath = activeOnnxPath,
+                            cancelled = cancelFlag,
+                            onProgress = { progress, stageLabel, engineBadge ->
+                                if (!cancelFlag.get()) {
+                                    _uiState.update { s ->
+                                        s.copy(
+                                            removeProcessing = RemoveProcessingState(
+                                                active = true,
+                                                stageLabel = stageLabel,
+                                                indeterminate = stageLabel.startsWith("Menjalankan inferensi"),
+                                                progress = progress.coerceIn(0f, 1f),
+                                                engineBadge = engineBadge,
+                                                canCancel = true
+                                            )
+                                        )
+                                    }
+                                }
                             }
+                        )
+                    } finally {
+                        if (contextBmp != null && contextBmp !== srcBmp && !contextBmp.isRecycled) {
+                            contextBmp.recycle()
                         }
                     }
-                )
-                contextBmp?.recycle()
-                output
+                }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(removeProcessing = RemoveProcessingState()) }
+                if (!cancelFlag.get()) {
+                    showHud(
+                        if (error is OutOfMemoryError) "Memori tidak cukup untuk Retouch. Coba kualitas Cepat atau area lebih kecil."
+                        else "Retouch gagal: ${error.message?.take(100) ?: error.javaClass.simpleName}"
+                    )
+                }
+                return@launch
             }
 
             _uiState.update { it.copy(removeProcessing = RemoveProcessingState()) }
