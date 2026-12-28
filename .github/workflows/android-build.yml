@@ -7,6 +7,9 @@ on:
     branches: [main, develop]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -26,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
@@ -179,6 +184,55 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: app/build/outputs/apk/debug/*.apk
+
+      # ------------------------------------------------------------------
+      # Auto GitHub Release untuk setiap push sukses ke main (APK debug).
+      # Versi dihitung otomatis dari tag semver tertinggi: v1.0.1, v1.0.2, ...
+      # Tag yang dibuat GITHUB_TOKEN tidak memicu workflow lain.
+      # ------------------------------------------------------------------
+      - name: Compute next main release version
+        id: main_release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          EXISTING_AT_HEAD="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ -n "$EXISTING_AT_HEAD" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Rilis $EXISTING_AT_HEAD sudah ada untuk commit ini; langkah rilis dilewati."
+            exit 0
+          fi
+          LATEST="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ -z "$LATEST" ]; then
+            NEXT="1.0.1"
+          else
+            IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
+            NEXT="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEXT}" >> "$GITHUB_OUTPUT"
+          echo "title=KromaReverse V${NEXT}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Rilis main berikutnya: KromaReverse V${NEXT} (tag v${NEXT})"
+
+      - name: Publish Debug APK to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.main_release.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.main_release.outputs.tag }}
+          TITLE: ${{ steps.main_release.outputs.title }}
+        run: |
+          mkdir -p dist
+          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          cp "$APK_PATH" "dist/KromaReverse-${TAG}-debug.apk"
+          {
+            echo "## ${TITLE} (Debug)"
+            echo
+            echo "Build otomatis dari branch \`main\`."
+            echo
+            echo "- Commit: \`${GITHUB_SHA:0:7}\`"
+            echo "- Pesan: $(git log -1 --pretty=%s)"
+            echo "- APK: \`KromaReverse-${TAG}-debug.apk\`"
+          } > release-notes.md
+          gh release create "$TAG" "dist/KromaReverse-${TAG}-debug.apk" \
+            --title "$TITLE" --notes-file release-notes.md --target "$GITHUB_SHA"
 
       # ------------------------------------------------------------------
       # Optional Release AAB signing
