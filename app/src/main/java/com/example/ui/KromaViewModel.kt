@@ -997,6 +997,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteProject(id: String) {
+        projectAutosaveJobs.remove(id)?.cancel()
         sessionDocCache.remove(id)
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
