@@ -442,7 +442,8 @@ object PatchRemoveEngine {
                 lastMetrics = metrics
 
                 val effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
-                    metrics.recommendedMode
+                    // Manga/illustration benefits from contour-first reconstruction to protect ink lines and screentone.
+                    if (metrics.isMangaLike) RemoveAlgorithmMode.MANGA_LINE else metrics.recommendedMode
                 } else {
                     settings.algorithmMode
                 }
@@ -454,7 +455,7 @@ object PatchRemoveEngine {
 
                 var lamaOk = false
                 if (useLama) {
-                    val engineBadge = if (settings.useNnapi) "LaMa ONNX · NNAPI" else "LaMa ONNX · CPU"
+                    val engineBadge = if (OnnxLamaEngine.isUsingNnapi()) "LaMa ONNX · NNAPI" else "LaMa ONNX · CPU"
                     onProgress?.invoke(baseP + spanP * 0.28f, "Rekonstruksi LaMa AI$regionLabel…", engineBadge)
                     lamaOk = OnnxLamaEngine.inpaintRoi(
                         rw = rw,
