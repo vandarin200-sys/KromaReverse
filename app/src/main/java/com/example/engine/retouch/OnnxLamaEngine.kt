@@ -349,7 +349,8 @@ object OnnxLamaEngine {
             var nnapiEnabled = false
             return try {
                 opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                // A small intra-op pool avoids oversubscribing mobile CPUs and limits heat/RAM.
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 3)
                 opts.setIntraOpNumThreads(cores)
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
@@ -439,7 +440,7 @@ object OnnxLamaEngine {
 
         onProgress?.invoke(0.22f, "Menyiapkan input LaMa ${netSize}×${netSize}…")
 
-        // Build ROI ARGB bitmap (pre-filled cleanly on hole pixels with mean neighbor color to avoid black bleed)
+        // Estimate a clean fill colour from unmasked context.
         var sumR = 0L; var sumG = 0L; var sumB = 0L; var cnt = 0
         for (i in 0 until n) {
             if (!holeMask[i] && excludedContext?.get(i) != true && colA[i] > 16) {
@@ -450,82 +451,68 @@ object OnnxLamaEngine {
         val fillG = if (cnt > 0) (sumG / cnt).toInt() else 128
         val fillB = if (cnt > 0) (sumB / cnt).toInt() else 128
 
-        // Build aspect-preserving square context window so wide/tall ROIs never squash geometry
+        // Keep geometry undistorted. Build the 512px tensor directly: no temporary ARGB
+        // bitmaps, scaled bitmaps, or full-size pixel/mask arrays.
         val cropSide = max(rw, rh)
         val padX = (cropSide - rw) / 2
         val padY = (cropSide - rh) / 2
-        val sqCount = cropSide * cropSide
-        val srcPixels = IntArray(sqCount)
-        val maskPixels = IntArray(sqCount)
-        for (sy in 0 until cropSide) {
-            val ry = (sy - padY).coerceIn(0, rh - 1)
-            val srcRow = ry * rw
-            val dstRow = sy * cropSide
-            val insideY = sy >= padY && sy < padY + rh
-            for (sx in 0 until cropSide) {
-                val rx = (sx - padX).coerceIn(0, rw - 1)
-                val insideX = sx >= padX && sx < padX + rw
-                val ri = srcRow + rx
-                val di = dstRow + sx
-                val isHole = insideX && insideY && holeMask[ri]
-                // Gutter / panel-border pixels are hidden from the model (but never written back),
-                // otherwise LaMa extends their flat colour into the artwork.
-                if (isHole || excludedContext?.get(ri) == true) {
-                    srcPixels[di] = Color.rgb(fillR, fillG, fillB)
-                    maskPixels[di] = Color.WHITE
-                } else if (holeMask[ri]) {
-                    // Clamped padding touching a hole pixel uses clean mean color instead of object bleed
-                    srcPixels[di] = Color.rgb(fillR, fillG, fillB)
-                    maskPixels[di] = Color.BLACK
-                } else {
-                    srcPixels[di] = Color.rgb(
-                        colR[ri].coerceIn(0, 255),
-                        colG[ri].coerceIn(0, 255),
-                        colB[ri].coerceIn(0, 255)
-                    )
-                    maskPixels[di] = Color.BLACK
-                }
-            }
-        }
-
-        if (cancelled?.get() == true) return false
-
-        val roiBmp = Bitmap.createBitmap(srcPixels, cropSide, cropSide, Bitmap.Config.ARGB_8888)
-        val maskBmp = Bitmap.createBitmap(maskPixels, cropSide, cropSide, Bitmap.Config.ARGB_8888)
-        val scaledImg = if (cropSide == netSize) roiBmp else Bitmap.createScaledBitmap(roiBmp, netSize, netSize, true)
-        val scaledMask = if (cropSide == netSize) maskBmp else Bitmap.createScaledBitmap(maskBmp, netSize, netSize, false)
-
         val planeSize = netSize * netSize
         val imgBuf = ensureBuffer(reusableImageBuf, 3 * planeSize).also { reusableImageBuf = it }
         val maskBuf = ensureBuffer(reusableMaskBuf, planeSize).also { reusableMaskBuf = it }
         imgBuf.clear()
         maskBuf.clear()
 
-        val sImgPx = IntArray(planeSize)
-        val sMaskPx = IntArray(planeSize)
-        scaledImg.getPixels(sImgPx, 0, netSize, 0, 0, netSize, netSize)
-        scaledMask.getPixels(sMaskPx, 0, netSize, 0, 0, netSize, netSize)
+        fun sourceColor(sx: Int, sy: Int): Int {
+            val rx = (sx - padX).coerceIn(0, rw - 1)
+            val ry = (sy - padY).coerceIn(0, rh - 1)
+            val ri = ry * rw + rx
+            return if (holeMask[ri] || excludedContext?.get(ri) == true) {
+                Color.rgb(fillR, fillG, fillB)
+            } else {
+                Color.rgb(
+                    colR[ri].coerceIn(0, 255),
+                    colG[ri].coerceIn(0, 255),
+                    colB[ri].coerceIn(0, 255)
+                )
+            }
+        }
 
         val inv255 = 1f / 255f
-        // Fill CHW image tensor [0, 1] and binary mask tensor {0, 1} (mask masked pixels as 0 in image input)
-        for (p in 0 until planeSize) {
-            val isHole = Color.red(sMaskPx[p]) > 127
-            val c = sImgPx[p]
-            val r = if (isHole) 0f else Color.red(c) * inv255
-            val g = if (isHole) 0f else Color.green(c) * inv255
-            val b = if (isHole) 0f else Color.blue(c) * inv255
-            imgBuf.put(p, r)
-            imgBuf.put(planeSize + p, g)
-            imgBuf.put(planeSize * 2 + p, b)
-            maskBuf.put(p, if (isHole) 1f else 0f)
+        for (y in 0 until netSize) {
+            val sy = ((y + 0.5f) * cropSide / netSize - 0.5f).coerceIn(0f, (cropSide - 1).toFloat())
+            val sy0 = sy.toInt()
+            val sy1 = min(cropSide - 1, sy0 + 1)
+            val fy = sy - sy0
+            val insideY = sy >= padY && sy < padY + rh
+            for (x in 0 until netSize) {
+                val sx = ((x + 0.5f) * cropSide / netSize - 0.5f).coerceIn(0f, (cropSide - 1).toFloat())
+                val sx0 = sx.toInt()
+                val sx1 = min(cropSide - 1, sx0 + 1)
+                val fx = sx - sx0
+                val c00 = sourceColor(sx0, sy0)
+                val c10 = sourceColor(sx1, sy0)
+                val c01 = sourceColor(sx0, sy1)
+                val c11 = sourceColor(sx1, sy1)
+                val p = y * netSize + x
+                val rx = ((sx + 0.5f).toInt() - padX).coerceIn(0, rw - 1)
+                val ry = ((sy + 0.5f).toInt() - padY).coerceIn(0, rh - 1)
+                val ri = ry * rw + rx
+                val insideX = sx >= padX && sx < padX + rw
+                val masked = (insideX && insideY && holeMask[ri]) || excludedContext?.get(ri) == true
+
+                fun channel(shift: Int): Float {
+                    val a = ((c00 ushr shift) and 255) * (1f - fx) + ((c10 ushr shift) and 255) * fx
+                    val b = ((c01 ushr shift) and 255) * (1f - fx) + ((c11 ushr shift) and 255) * fx
+                    return (a * (1f - fy) + b * fy) * inv255
+                }
+                imgBuf.put(p, if (masked) 0f else channel(16))
+                imgBuf.put(planeSize + p, if (masked) 0f else channel(8))
+                imgBuf.put(planeSize * 2 + p, if (masked) 0f else channel(0))
+                maskBuf.put(p, if (masked) 1f else 0f)
+            }
         }
         imgBuf.rewind()
         maskBuf.rewind()
-
-        if (scaledImg !== roiBmp) scaledImg.recycle()
-        if (scaledMask !== maskBmp) scaledMask.recycle()
-        roiBmp.recycle()
-        maskBmp.recycle()
 
         if (cancelled?.get() == true) return false
         onProgress?.invoke(0.45f, if (isUsingNnapi()) "AI sedang merekonstruksi dengan akselerasi perangkat…" else "AI sedang merekonstruksi di CPU…")
@@ -587,12 +574,32 @@ object OnnxLamaEngine {
         }
         onProgress?.invoke(0.82f, "Menyatukan tekstur, warna, dan tepi hasil rekonstruksi…")
 
-        val outNetBmp = Bitmap.createBitmap(outNetPixels, netSize, netSize, Bitmap.Config.ARGB_8888)
-        val outSqBmp = if (cropSide == netSize) outNetBmp else Bitmap.createScaledBitmap(outNetBmp, cropSide, cropSide, true)
+        // Bilinear sample the network output directly back into the ROI. This mirrors
+        // Bitmap's filtered resize while avoiding two more temporary native bitmaps.
         val outRoiPx = IntArray(n)
-        outSqBmp.getPixels(outRoiPx, 0, rw, padX, padY, rw, rh)
-        if (outSqBmp !== outNetBmp) outNetBmp.recycle()
-        outSqBmp.recycle()
+        val netScale = netSize.toFloat() / cropSide.toFloat()
+        for (y in 0 until rh) {
+            val ny = ((padY + y + 0.5f) * netScale - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
+            val y0 = ny.toInt()
+            val y1 = min(netSize - 1, y0 + 1)
+            val fy = ny - y0
+            for (x in 0 until rw) {
+                val nx = ((padX + x + 0.5f) * netScale - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
+                val x0 = nx.toInt()
+                val x1 = min(netSize - 1, x0 + 1)
+                val fx = nx - x0
+                val c00 = outNetPixels[y0 * netSize + x0]
+                val c10 = outNetPixels[y0 * netSize + x1]
+                val c01 = outNetPixels[y1 * netSize + x0]
+                val c11 = outNetPixels[y1 * netSize + x1]
+                fun channel(shift: Int): Int {
+                    val a = ((c00 ushr shift) and 255) * (1f - fx) + ((c10 ushr shift) and 255) * fx
+                    val b = ((c01 ushr shift) and 255) * (1f - fx) + ((c11 ushr shift) and 255) * fx
+                    return (a * (1f - fy) + b * fy).roundToInt().coerceIn(0, 255)
+                }
+                outRoiPx[y * rw + x] = Color.rgb(channel(16), channel(8), channel(0))
+            }
+        }
 
         // Gentle boundary collar color harmonization so resized output matches exact original exposure
         var drSum = 0.0; var dgSum = 0.0; var dbSum = 0.0; var collarCnt = 0
