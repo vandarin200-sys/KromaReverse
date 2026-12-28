@@ -3365,7 +3365,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val line = tm.activeLine ?: return
         if (line.isPageHeader || line.isBlank || line.isIgnored) return
         updateTextEditor { current ->
-            buildSmartTextStateForLine(current, line, tm, doc.width)
+            buildSmartTextStateForLine(current, line, tm, doc.width.toFloat())
         }
     }
 

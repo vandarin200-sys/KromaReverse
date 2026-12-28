@@ -928,9 +928,11 @@ internal object ContourImagineEngine {
                 if (!safeZone[si]) continue
                 if (rgbDist(baseR, baseG, baseB, colR[si], colG[si], colB[si]) > 32f) continue
 
-                colR[i] = (baseR + hpR[si] * 0.80f).roundToInt().coerceIn(0, 255)
-                colG[i] = (baseG + hpG[si] * 0.80f).roundToInt().coerceIn(0, 255)
-                colB[i] = (baseB + hpB[si] * 0.80f).roundToInt().coerceIn(0, 255)
+                // The 5-point high-pass removes part of the amplitude of 2px grain patterns;
+                // compensate so the transferred texture still looks as textured as the donors.
+                colR[i] = (baseR + hpR[si] * 1.20f).roundToInt().coerceIn(0, 255)
+                colG[i] = (baseG + hpG[si] * 1.20f).roundToInt().coerceIn(0, 255)
+                colB[i] = (baseB + hpB[si] * 1.20f).roundToInt().coerceIn(0, 255)
                 appliedAny = true
             }
         }
