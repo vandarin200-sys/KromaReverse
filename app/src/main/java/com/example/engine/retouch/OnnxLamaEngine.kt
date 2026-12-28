@@ -501,11 +501,14 @@ object OnnxLamaEngine {
                 val c01 = srcPixels[sy1 * cropSide + sx0]
                 val c11 = srcPixels[sy1 * cropSide + sx1]
                 val p = y * netSize + x
-                val rx = ((sx + 0.5f).toInt() - padX).coerceIn(0, rw - 1)
-                val ry = ((sy + 0.5f).toInt() - padY).coerceIn(0, rh - 1)
+                val sxNearest = (sx + 0.5f).toInt()
+                val syNearest = (sy + 0.5f).toInt()
+                val rx = (sxNearest - padX).coerceIn(0, rw - 1)
+                val ry = (syNearest - padY).coerceIn(0, rh - 1)
                 val ri = ry * rw + rx
-                val insideX = sx >= padX && sx < padX + rw
-                val masked = (insideX && insideY && holeMask[ri]) || excludedContext?.get(ri) == true
+                val insideX = sxNearest >= padX && sxNearest < padX + rw
+                val insideYNearest = syNearest >= padY && syNearest < padY + rh
+                val masked = (insideX && insideYNearest && holeMask[ri]) || excludedContext?.get(ri) == true
 
                 val invFx = 1f - fx
                 val invFy = 1f - fy
