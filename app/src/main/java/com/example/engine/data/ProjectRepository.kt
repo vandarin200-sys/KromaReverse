@@ -3,7 +3,6 @@ package com.example.engine.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.system.Os
 import com.example.engine.model.BlendMode
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
@@ -15,9 +14,7 @@ import com.example.engine.model.TextOrientation
 import com.example.engine.model.TextWarpStyle
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
 
 data class ProjectGroup(
     val id: String,
@@ -55,19 +52,12 @@ object ProjectRepository {
     private fun indexFile(context: Context): File =
         File(projectDir(context), INDEX_FILE)
 
+    /** Autosave, tab switching and backgrounding can all save at once; they must take turns. */
+    private val saveLock = Any()
+
     /** Replace metadata files atomically so an interrupted write cannot truncate the last good save. */
     private fun writeAtomically(target: File, content: String) {
-        val temp = File(target.parentFile, "${target.name}.tmp")
-        FileOutputStream(temp).use { stream ->
-            stream.write(content.toByteArray(Charsets.UTF_8))
-            stream.fd.sync()
-        }
-        try {
-            Os.rename(temp.absolutePath, target.absolutePath)
-        } catch (error: Throwable) {
-            temp.delete()
-            throw IllegalStateException("Cannot commit ${target.name}", error)
-        }
+        writeFileAtomically(target) { it.write(content.toByteArray(Charsets.UTF_8)); true }
     }
 
     private fun groupsFile(context: Context): File =
@@ -217,7 +207,7 @@ object ProjectRepository {
             runCatching {
                 val root = JSONObject(manifest.readText())
                 root.put("name", trimmed)
-                manifest.writeText(root.toString())
+                writeAtomically(manifest, root.toString())
             }
         }
         return updated
@@ -350,7 +340,7 @@ object ProjectRepository {
         doc: KromaDocument,
         renderedPreview: Bitmap?,
         samplePlate: String? = null
-    ): List<ProjectRecord> {
+    ): List<ProjectRecord> = synchronized(saveLock) {
         val dir = projectDir(context)
         val thumbFile = File(dir, "${doc.id}_thumb.jpg")
         val imageFile = File(dir, "${doc.id}_image.png")
@@ -358,9 +348,7 @@ object ProjectRepository {
         if (renderedPreview != null && !renderedPreview.isRecycled) {
             saveThumbnail(renderedPreview, thumbFile)
             runCatching {
-                BufferedOutputStream(FileOutputStream(imageFile), 16 * 1024).use { out ->
-                    renderedPreview.compress(Bitmap.CompressFormat.PNG, 95, out)
-                }
+                writeFileAtomically(imageFile) { renderedPreview.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
         }
 
@@ -389,13 +377,17 @@ object ProjectRepository {
                     if (layer.parentId != null) put("parentId", layer.parentId)
                     if (layer.textState != null) {
                         put("textState", textStateToJson(layer.textState))
-                    } else if (layer.bitmap != null && !layer.bitmap.isRecycled) {
+                    } else {
                         val f = layerPngFile(dir, doc.id, layer.id)
-                        BufferedOutputStream(FileOutputStream(f), 16 * 1024).use { out ->
-                            layer.bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        val bitmap = layer.bitmap?.takeIf { !it.isRecycled }
+                        if (bitmap != null) {
+                            writeFileAtomically(f) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
                         }
-                        put("bitmapFile", f.name)
-                        activePngNames.add(f.name)
+                        // A layer whose pixels are unavailable right now keeps its last saved file.
+                        if (f.exists()) {
+                            put("bitmapFile", f.name)
+                            activePngNames.add(f.name)
+                        }
                     }
                     put("style", ActionStyleLibraryRepository.styleSpecToJson(layer.style))
                 }
@@ -438,7 +430,7 @@ object ProjectRepository {
         )
         val bounded = current.take(48)
         writeIndex(context, bounded)
-        return bounded
+        bounded
     }
 
     fun loadSavedDocument(context: Context, record: ProjectRecord): KromaDocument? {
@@ -567,9 +559,7 @@ object ProjectRepository {
             val tw = (source.width * scale).toInt().coerceAtLeast(1)
             val th = (source.height * scale).toInt().coerceAtLeast(1)
             val thumb = if (scale < 0.99f) Bitmap.createScaledBitmap(source, tw, th, true) else source
-            BufferedOutputStream(FileOutputStream(outFile), 16 * 1024).use { out ->
-                thumb.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            }
+            writeFileAtomically(outFile) { thumb.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             if (thumb !== source) thumb.recycle()
         }
     }
