@@ -578,7 +578,7 @@ object OnnxLamaEngine {
         }
 
         if (!ok || cancelled?.get() == true) {
-            if (!cancelled?.get() == true) {
+            if (cancelled?.get() != true) {
                 synchronized(lock) {
                     if (activeSession === session) releaseLocked()
                 }
