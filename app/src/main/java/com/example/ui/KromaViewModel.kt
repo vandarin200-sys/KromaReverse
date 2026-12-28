@@ -382,6 +382,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = adaptiveBudget.maxWarmTabs
     private var renderJob: Job? = null
+    private val projectAutosaveJobs = mutableMapOf<String, Job>()
     private var liveRenderInFlight: Boolean = false
     private var pendingLiveDoc: KromaDocument? = null
     private var lastLiveRenderMs: Long = 0L
@@ -569,6 +570,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         renderJob?.cancel()
+        projectAutosaveJobs.values.forEach { it.cancel() }
         timelapseJob?.cancel()
         hudJob?.cancel()
         filterPreviewJob?.cancel()
@@ -1123,6 +1125,56 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleProjectAutosave(docId: String, immediate: Boolean = false) {
+        projectAutosaveJobs[docId]?.cancel()
+        projectAutosaveJobs[docId] = viewModelScope.launch {
+            if (!immediate) delay(900L)
+            val snapshot = _uiState.value
+            val doc = snapshot.openDocuments.firstOrNull { it.id == docId }
+                ?: snapshot.document?.takeIf { it.id == docId }
+                ?: sessionDocCache[docId]
+                ?: return@launch
+            val preview = if (snapshot.activeDocId == docId) {
+                snapshot.renderedPreview?.takeIf { !it.isRecycled }
+            } else {
+                doc.referenceComposite?.takeIf { !it.isRecycled }
+            }
+            val updated = withContext(Dispatchers.IO) {
+                ProjectRepository.saveSnapshot(getApplication(), doc, preview)
+            }
+            _uiState.update { state ->
+                val stillSame = state.document?.let { it.id == docId && it === doc } == true ||
+                    state.openDocuments.any { it.id == docId && it === doc }
+                state.copy(
+                    recentProjects = updated,
+                    dirtyFlags = if (stillSame) state.dirtyFlags + (docId to false) else state.dirtyFlags
+                )
+            }
+            projectAutosaveJobs.remove(docId)
+        }
+    }
+
+    /** Flush dirty/open documents when Android sends the editor to the background. */
+    fun saveOpenProjectsNow() {
+        val snapshot = _uiState.value
+        val docs = snapshot.openDocuments.filter { snapshot.dirtyFlags[it.id] == true || it.id == snapshot.activeDocId }
+        docs.forEach { doc ->
+            projectAutosaveJobs[doc.id]?.cancel()
+            projectAutosaveJobs[doc.id] = viewModelScope.launch(Dispatchers.IO) {
+                val current = _uiState.value
+                val latest = current.openDocuments.firstOrNull { it.id == doc.id }
+                    ?: current.document?.takeIf { it.id == doc.id }
+                    ?: doc
+                val preview = if (current.activeDocId == doc.id) current.renderedPreview else latest.referenceComposite
+                val updated = ProjectRepository.saveSnapshot(getApplication(), latest, preview?.takeIf { !it.isRecycled })
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(recentProjects = updated) }
+                    projectAutosaveJobs.remove(doc.id)
+                }
+            }
+        }
+    }
+
     private fun syncDocInState(
         next: KromaDocument,
         markDirty: Boolean = true,
@@ -1144,6 +1196,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        if (markDirty) scheduleProjectAutosave(next.id)
     }
 
     fun undo(): Boolean {
