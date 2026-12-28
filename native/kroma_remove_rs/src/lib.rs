@@ -1183,13 +1183,14 @@ mod tests {
  
     #[test]
     fn local_harmonization_only_corrects_boundary_collar() {
-        let w = 24usize;
-        let h = 24usize;
+        let w = 48usize;
+        let h = 48usize;
         let mut img = ImageRgba::new(w, h, 1.0);
         let mut hole = vec![false; w * h];
         let excluded = vec![false; w * h];
-        for y in 6..18 {
-            for x in 6..18 {
+        // A 32x32 hole leaves its center farther than the 8px correction collar.
+        for y in 8..40 {
+            for x in 8..40 {
                 let i = y * w + x;
                 hole[i] = true;
                 let p = i * 4;
@@ -1199,8 +1200,8 @@ mod tests {
             }
         }
         harmonize_local_color(&mut img, &hole, &excluded);
-        let edge = (6 * w + 10) * 4;
-        let center = (12 * w + 12) * 4;
+        let edge = (8 * w + 20) * 4;
+        let center = (24 * w + 24) * 4;
         assert!(img.data[edge] > 0.20, "boundary collar was not corrected");
         assert!((img.data[center] - 0.20).abs() < 1e-5, "center should not be globally color-shifted");
     }
