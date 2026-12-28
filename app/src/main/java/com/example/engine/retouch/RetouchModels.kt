@@ -117,7 +117,7 @@ object LocalAiModelCatalog {
         fileName = "anime_manga_lama_fp32.onnx",
         displayName = "AnimeMangaInpainting (512×512)",
         kind = LocalAiModelKind.LAMA_ONNX,
-        downloadUrl = "https://github.com/vandarin200-sys/KromaReverse/releases/download/manga-lama-v1/anime_manga_lama_fp32.onnx",
+        downloadUrl = "https://pub-bd2b219973a54863906cd992614406ee.r2.dev/anime_manga_lama_fp32.onnx",
         approxSizeMb = 196,
         description = "LaMa khusus anime & manga (dreMaz, lisensi MIT) · hapus teks & objek secara offline"
     )
