@@ -462,18 +462,25 @@ object OnnxLamaEngine {
         imgBuf.clear()
         maskBuf.clear()
 
-        fun sourceColor(sx: Int, sy: Int): Int {
-            val rx = (sx - padX).coerceIn(0, rw - 1)
+        // One compact source plane is cheaper than several Bitmap/scale/getPixels copies,
+        // and lets the resampler use direct array reads in its hot loop.
+        val srcPixels = IntArray(cropSide * cropSide)
+        for (sy in 0 until cropSide) {
             val ry = (sy - padY).coerceIn(0, rh - 1)
-            val ri = ry * rw + rx
-            return if (holeMask[ri] || excludedContext?.get(ri) == true) {
-                Color.rgb(fillR, fillG, fillB)
-            } else {
-                Color.rgb(
-                    colR[ri].coerceIn(0, 255),
-                    colG[ri].coerceIn(0, 255),
-                    colB[ri].coerceIn(0, 255)
-                )
+            val srcRow = ry * rw
+            val dstRow = sy * cropSide
+            for (sx in 0 until cropSide) {
+                val rx = (sx - padX).coerceIn(0, rw - 1)
+                val ri = srcRow + rx
+                srcPixels[dstRow + sx] = if (holeMask[ri] || excludedContext?.get(ri) == true) {
+                    Color.rgb(fillR, fillG, fillB)
+                } else {
+                    Color.rgb(
+                        colR[ri].coerceIn(0, 255),
+                        colG[ri].coerceIn(0, 255),
+                        colB[ri].coerceIn(0, 255)
+                    )
+                }
             }
         }
 
@@ -489,10 +496,10 @@ object OnnxLamaEngine {
                 val sx0 = sx.toInt()
                 val sx1 = min(cropSide - 1, sx0 + 1)
                 val fx = sx - sx0
-                val c00 = sourceColor(sx0, sy0)
-                val c10 = sourceColor(sx1, sy0)
-                val c01 = sourceColor(sx0, sy1)
-                val c11 = sourceColor(sx1, sy1)
+                val c00 = srcPixels[sy0 * cropSide + sx0]
+                val c10 = srcPixels[sy0 * cropSide + sx1]
+                val c01 = srcPixels[sy1 * cropSide + sx0]
+                val c11 = srcPixels[sy1 * cropSide + sx1]
                 val p = y * netSize + x
                 val rx = ((sx + 0.5f).toInt() - padX).coerceIn(0, rw - 1)
                 val ry = ((sy + 0.5f).toInt() - padY).coerceIn(0, rh - 1)
