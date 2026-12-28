@@ -734,6 +734,79 @@ class PatchRemoveEngineTest {
     }
 
     @Test
+    fun fastModeKeepsTextureOnLargerHoleInsteadOfBlur() {
+        val w = 180
+        val h = 140
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        // Textured paper (2px grain, chroma > 18 so it is not classified as manga/halftone)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val sign = if (((x / 2) + (y / 2)) % 2 == 0) 1 else -1
+                bmp.setPixel(
+                    x, y,
+                    Color.rgb(
+                        (170 + sign * 8).coerceIn(0, 255),
+                        (150 + sign * 11).coerceIn(0, 255),
+                        (120 + sign * 9).coerceIn(0, 255)
+                    )
+                )
+            }
+        }
+        // Thin dark edge lines in the untouched ring so the region is not "flat"
+        for (y in 0 until h) {
+            for (x in intArrayOf(8, 22, 158, 172)) bmp.setPixel(x, y, Color.rgb(20, 20, 20))
+        }
+        // Paint a dark object in the middle (mask about 76x56 = 4256 px, above the tiny-spot limit)
+        for (y in 42..93) {
+            for (x in 54..125) bmp.setPixel(x, y, Color.rgb(20, 20, 20))
+        }
+        val mask = BooleanArray(w * h)
+        for (y in 40..95) {
+            for (x in 52..127) mask[y * w + x] = true
+        }
+
+        val out = PatchRemoveEngine.removeMaskArrayWithOptions(
+            source = bmp,
+            mask = mask,
+            settings = com.example.engine.retouch.RemoveToolSettings(
+                algorithmMode = com.example.engine.retouch.RemoveAlgorithmMode.SPOT_FAST,
+                featherPx = 4
+            )
+        )
+        val res = out.bitmap
+
+        // Object is gone and the hole has the paper tone
+        var dark = 0
+        var greenSum = 0.0
+        var count = 0
+        for (y in 48..88) {
+            for (x in 60..120) {
+                val p = res.getPixel(x, y)
+                if (Color.red(p) < 60 && Color.green(p) < 60 && Color.blue(p) < 60) dark++
+                greenSum += Color.green(p)
+                count++
+            }
+        }
+        assertEquals("Removed object must not remain", 0, dark)
+        val meanGreen = greenSum / count
+
+        // Grain must still be visible inside the hole (a plain interpolation fill is flat, std ~0..3)
+        var variance = 0.0
+        for (y in 48..88) {
+            for (x in 60..120) {
+                val d = Color.green(res.getPixel(x, y)) - meanGreen
+                variance += d * d
+            }
+        }
+        val std = kotlin.math.sqrt(variance / count)
+        assertTrue("Fast mode blurred the hole (green std=$std, mean=$meanGreen)", std > 6.0)
+        assertTrue("Hole tone drifted (mean=$meanGreen)", kotlin.math.abs(meanGreen - 150.0) < 14.0)
+
+        bmp.recycle()
+        res.recycle()
+    }
+
+    @Test
     fun removeMaskArrayWithOptions_supportsMultiRegionProgressMorphologyAndCancel() {
         val w = 120
         val h = 80

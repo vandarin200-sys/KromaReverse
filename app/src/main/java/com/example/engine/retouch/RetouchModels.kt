@@ -12,7 +12,7 @@ enum class RemoveAlgorithmMode(val code: Int, val label: String, val subtitle: S
     HYBRID(2, "Hybrid AI", "LaMa / Neural prior dipadu penyempurnaan tekstur PatchMatch"),
     PATCH_MATCH(3, "PatchMatch", "Rekonstruksi tekstur, pola berulang & screentone"),
     MANGA_LINE(4, "Manga/Teks", "Pertahankan line art, balon dialog & tepi tajam"),
-    SPOT_FAST(5, "Cepat", "Interpolasi cepat untuk debu, noda & teks sangat kecil")
+    SPOT_FAST(5, "Cepat", "Kilat untuk debu & noda kecil; area lebih besar otomatis menjaga tekstur")
 }
 
 /** Adaptive processing budget preset tuned for low-end vs flagship devices. */

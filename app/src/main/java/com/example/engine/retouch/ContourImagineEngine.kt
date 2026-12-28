@@ -269,6 +269,39 @@ internal object ContourImagineEngine {
     }
 
     /**
+     * Adds high-frequency detail from matching untouched donors on top of pixels already filled by
+     * another engine (e.g. the fast Rust interpolation), so the result is not a flat blur.
+     */
+    internal fun applyTextureDetail(
+        rw: Int,
+        rh: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int,
+        hole: BooleanArray,
+        origHole: BooleanArray,
+        originalUntouched: BooleanArray,
+        excludedDonor: BooleanArray,
+        colR: IntArray,
+        colG: IntArray,
+        colB: IntArray
+    ): Boolean {
+        val roiSize = rw * rh
+        return transferSameRegionTexture(
+            rw = rw, rh = rh,
+            minX = minX, minY = minY, maxX = maxX, maxY = maxY,
+            artHole = hole,
+            origHole = origHole,
+            inkLineMask = BooleanArray(roiSize),
+            contourBarrier = BooleanArray(roiSize),
+            originalUntouched = originalUntouched,
+            excludedDonor = excludedDonor,
+            colR = colR, colG = colG, colB = colB
+        )
+    }
+
+    /**
      * Walks the clean untouched perimeter 1..2px outside [artHole] to find salient
      * dark ink lines and sharp flat-color transitions entering the hole.
      */

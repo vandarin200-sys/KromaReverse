@@ -28,6 +28,9 @@ import kotlin.math.sqrt
  */
 object PatchRemoveEngine {
 
+    /** Above this hole size "Cepat" stops using plain interpolation and keeps texture. */
+    private const val SPOT_FAST_MAX_PIXELS = 2500
+
     data class StrokeUndoTile(
         val layerId: String,
         val previousBitmap: Bitmap
@@ -448,12 +451,19 @@ object PatchRemoveEngine {
                 )
                 lastMetrics = metrics
 
-                val effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
+                var effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
                     // With a model loaded AUTO always uses LaMa for the artwork hole, so two similar
                     // strokes no longer switch between LaMa and a classic engine by chance.
                     if (lamaReady) RemoveAlgorithmMode.LAMA_ONNX else metrics.recommendedMode
                 } else {
                     settings.algorithmMode
+                }
+                // "Cepat" is meant for dust and tiny marks. On a larger textured / manga hole pure
+                // interpolation only looks like blur, so promote it to a texture-aware engine.
+                if (effectiveMode == RemoveAlgorithmMode.SPOT_FAST &&
+                    metrics.holePixels > SPOT_FAST_MAX_PIXELS && !metrics.isGradientOrFlat
+                ) {
+                    effectiveMode = if (metrics.isMangaLike) RemoveAlgorithmMode.MANGA_LINE else RemoveAlgorithmMode.PATCH_MATCH
                 }
 
                 val useLama = lamaReady && (
@@ -512,7 +522,7 @@ object PatchRemoveEngine {
                             barrierMask = barrierMask,
                             colR = colR, colG = colG, colB = colB, colA = colA,
                             fallbackA = fallbackAInt,
-                            enableTexture = effectiveMode != RemoveAlgorithmMode.SPOT_FAST
+                            enableTexture = true
                         )
                         engineLabels += if (missingOnnxNote) {
                             "${imagine.summaryTag} (tanpa .onnx)"
@@ -544,6 +554,18 @@ object PatchRemoveEngine {
                             qualityCode = quality.code
                         )
                         if (rustApplied) {
+                            if (effectiveMode == RemoveAlgorithmMode.SPOT_FAST) {
+                                // Add real fine detail from matching untouched donors on top of the fast fill.
+                                ContourImagineEngine.applyTextureDetail(
+                                    rw = rw, rh = rh,
+                                    minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
+                                    hole = artHole,
+                                    origHole = origHole,
+                                    originalUntouched = originalUntouched,
+                                    excludedDonor = excludedDonor,
+                                    colR = colR, colG = colG, colB = colB
+                                )
+                            }
                             engineLabels += if (missingOnnxNote) {
                                 "${NativeRustRemoveEngine.lastEngineTag} (tanpa .onnx)"
                             } else {
@@ -560,7 +582,7 @@ object PatchRemoveEngine {
                                 barrierMask = barrierMask,
                                 colR = colR, colG = colG, colB = colB, colA = colA,
                                 fallbackA = fallbackAInt,
-                                enableTexture = effectiveMode != RemoveAlgorithmMode.SPOT_FAST
+                                enableTexture = true
                             )
                             engineLabels += imagine.summaryTag
                         }
