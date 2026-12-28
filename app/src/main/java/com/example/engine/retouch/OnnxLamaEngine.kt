@@ -362,8 +362,9 @@ object OnnxLamaEngine {
 
         // Prefer NNAPI when available; safely fall back to CPU otherwise.
         val opened = if (useNnapi) tryOpen(true) ?: tryOpen(false) else tryOpen(false)
-        val session = opened?.first ?: return false
-        val sessionUsesNnapi = opened.second
+        val sessionInfo = opened ?: return false
+        val session = sessionInfo.first
+        val sessionUsesNnapi = sessionInfo.second
 
         // Introspect tensor names (handles Carve/LaMa-ONNX, MI-GAN, MAT/ZITS exports cleanly)
         val inputNames = session.inputNames.toList()
