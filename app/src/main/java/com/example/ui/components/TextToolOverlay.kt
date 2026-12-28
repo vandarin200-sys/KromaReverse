@@ -56,7 +56,6 @@ import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
-import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -1576,9 +1575,6 @@ fun TextEditorPanel(
             }
             TextTabItem(Icons.Rounded.Waves, "Warp", state.activeTab == TextPanelTab.WARP || state.warpStyle != TextWarpStyle.NONE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.WARP) }
-            }
-            TextTabItem(Icons.Rounded.ViewAgenda, "Latar Belakang", state.activeTab == TextPanelTab.BACKGROUND) {
-                onUpdate { it.copy(activeTab = TextPanelTab.BACKGROUND) }
             }
             TextTabItem(Icons.Rounded.SpaceBar, "Jarak Spasi", state.activeTab == TextPanelTab.SPACING) {
                 onUpdate { it.copy(activeTab = TextPanelTab.SPACING) }
