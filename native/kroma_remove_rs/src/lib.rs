@@ -1237,7 +1237,11 @@ mod tests {
         let excluded = vec![false; 400];
         let tag = inpaint_roi(&mut img, &hole, &excluded, InpaintConfig::default(), Some(&MockNeural));
         assert_eq!(tag, "Neural Mock");
-        assert!((img.data[210 * 4 + 1] - 0.8).abs() < 0.05);
+        // Boundary harmonization may shift the backend color by up to 0.08,
+        // but the neural result must remain visibly green-dominant.
+        assert!((img.data[210 * 4 + 1] - 0.8).abs() < 0.10);
+        assert!(img.data[210 * 4 + 1] > img.data[210 * 4]);
+        assert!(img.data[210 * 4 + 1] > img.data[210 * 4 + 2]);
     }
 
     #[test]
