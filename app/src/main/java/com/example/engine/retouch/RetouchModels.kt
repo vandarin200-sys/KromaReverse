@@ -80,7 +80,7 @@ data class RemoveToolSettings(
     val featherPx: Int = 4,
     val expandPx: Int = 0, // positive = expand, negative = shrink
     val eraseMaskMode: Boolean = false,
-    val useNnapi: Boolean = false,
+    val useNnapi: Boolean = true,
     val sampleAllLayers: Boolean = true,
     val cloneFlow: Float = 1.0f,
     val cloneAligned: Boolean = true,
