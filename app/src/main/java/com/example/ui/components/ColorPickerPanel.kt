@@ -84,6 +84,7 @@ import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
 import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -305,19 +306,28 @@ fun ColorPickerPanel(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Bounded square Hue Ring + 45° rotated SV diamond
-                        HueRingAndDiamond(
-                            hue = hue,
-                            sat = sat,
-                            bri = bri,
-                            currentColor = selectedColor,
-                            onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
-                            modifier = Modifier
-                                .size(196.dp)
-                                .padding(2.dp)
-                        )
-
-                        Spacer(Modifier.height(2.dp))
+                        // HSB owns the hue wheel. MHB is a clean three-channel RGB editor.
+                        if (activeTab == ColorPickerTab.HSB) {
+                            HueRingAndDiamond(
+                                hue = hue,
+                                sat = sat,
+                                bri = bri,
+                                currentColor = selectedColor,
+                                onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
+                                modifier = Modifier
+                                    .size(196.dp)
+                                    .padding(2.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        } else {
+                            Text(
+                                text = "MERAH  •  HIJAU  •  BIRU",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+                                color = InkSecondary,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
 
                         // Hex readout
                         Row(
@@ -629,10 +639,18 @@ private fun HueRingAndDiamond(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val g = computeWheelGeometry(size.width.toFloat(), size.height.toFloat(), outerPadPx, gapPx)
-                    val dist = (down.position - Offset(g.cx, g.cy)).getDistance()
+                    val dx0 = down.position.x - g.cx
+                    val dy0 = down.position.y - g.cy
+                    val startDistance = sqrt(dx0 * dx0 + dy0 * dy0)
+                    val invSqrt2 = 0.70710677f
+                    val startRx = (dx0 + dy0) * invSqrt2
+                    val startRy = (-dx0 + dy0) * invSqrt2
+                    // Only begin a drag on the visible hue ring or inside the rotated SV square.
+                    // The empty gap/corners must not accidentally change saturation or brightness.
                     val zone = when {
-                        dist >= g.innerR - 6f -> WheelDragZone.RING
-                        else -> WheelDragZone.DIAMOND
+                        startDistance in (g.innerR - 2f)..(g.outerR + 2f) -> WheelDragZone.RING
+                        abs(startRx) <= g.diamondHalf && abs(startRy) <= g.diamondHalf -> WheelDragZone.DIAMOND
+                        else -> WheelDragZone.NONE
                     }
 
                     fun applyAt(pos: Offset) {
@@ -643,7 +661,6 @@ private fun HueRingAndDiamond(
                             val nh = (angle + 360f) % 360f
                             latestOnChange(nh, latestSat, latestBri)
                         } else if (zone == WheelDragZone.DIAMOND) {
-                            val invSqrt2 = 0.70710677f
                             val rx = (dx + dy) * invSqrt2
                             val ry = (-dx + dy) * invSqrt2
                             val s = ((rx / g.diamondSide) + 0.5f).coerceIn(0f, 1f)
