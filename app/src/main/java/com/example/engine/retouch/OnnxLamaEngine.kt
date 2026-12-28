@@ -507,14 +507,17 @@ object OnnxLamaEngine {
                 val insideX = sx >= padX && sx < padX + rw
                 val masked = (insideX && insideY && holeMask[ri]) || excludedContext?.get(ri) == true
 
-                fun channel(shift: Int): Float {
-                    val a = ((c00 ushr shift) and 255) * (1f - fx) + ((c10 ushr shift) and 255) * fx
-                    val b = ((c01 ushr shift) and 255) * (1f - fx) + ((c11 ushr shift) and 255) * fx
-                    return (a * (1f - fy) + b * fy) * inv255
-                }
-                imgBuf.put(p, if (masked) 0f else channel(16))
-                imgBuf.put(planeSize + p, if (masked) 0f else channel(8))
-                imgBuf.put(planeSize * 2 + p, if (masked) 0f else channel(0))
+                val invFx = 1f - fx
+                val invFy = 1f - fy
+                val r0 = ((c00 ushr 16) and 255) * invFx + ((c10 ushr 16) and 255) * fx
+                val r1 = ((c01 ushr 16) and 255) * invFx + ((c11 ushr 16) and 255) * fx
+                val g0 = ((c00 ushr 8) and 255) * invFx + ((c10 ushr 8) and 255) * fx
+                val g1 = ((c01 ushr 8) and 255) * invFx + ((c11 ushr 8) and 255) * fx
+                val b0 = (c00 and 255) * invFx + (c10 and 255) * fx
+                val b1 = (c01 and 255) * invFx + (c11 and 255) * fx
+                imgBuf.put(p, if (masked) 0f else (r0 * invFy + r1 * fy) * inv255)
+                imgBuf.put(planeSize + p, if (masked) 0f else (g0 * invFy + g1 * fy) * inv255)
+                imgBuf.put(planeSize * 2 + p, if (masked) 0f else (b0 * invFy + b1 * fy) * inv255)
                 maskBuf.put(p, if (masked) 1f else 0f)
             }
         }
@@ -599,12 +602,18 @@ object OnnxLamaEngine {
                 val c10 = outNetPixels[y0 * netSize + x1]
                 val c01 = outNetPixels[y1 * netSize + x0]
                 val c11 = outNetPixels[y1 * netSize + x1]
-                fun channel(shift: Int): Int {
-                    val a = ((c00 ushr shift) and 255) * (1f - fx) + ((c10 ushr shift) and 255) * fx
-                    val b = ((c01 ushr shift) and 255) * (1f - fx) + ((c11 ushr shift) and 255) * fx
-                    return (a * (1f - fy) + b * fy).roundToInt().coerceIn(0, 255)
-                }
-                outRoiPx[y * rw + x] = Color.rgb(channel(16), channel(8), channel(0))
+                val invFx = 1f - fx
+                val invFy = 1f - fy
+                val r0 = ((c00 ushr 16) and 255) * invFx + ((c10 ushr 16) and 255) * fx
+                val r1 = ((c01 ushr 16) and 255) * invFx + ((c11 ushr 16) and 255) * fx
+                val g0 = ((c00 ushr 8) and 255) * invFx + ((c10 ushr 8) and 255) * fx
+                val g1 = ((c01 ushr 8) and 255) * invFx + ((c11 ushr 8) and 255) * fx
+                val b0 = (c00 and 255) * invFx + (c10 and 255) * fx
+                val b1 = (c01 and 255) * invFx + (c11 and 255) * fx
+                val r = (r0 * invFy + r1 * fy).roundToInt().coerceIn(0, 255)
+                val g = (g0 * invFy + g1 * fy).roundToInt().coerceIn(0, 255)
+                val b = (b0 * invFy + b1 * fy).roundToInt().coerceIn(0, 255)
+                outRoiPx[y * rw + x] = Color.rgb(r, g, b)
             }
         }
 
