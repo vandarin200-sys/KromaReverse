@@ -263,8 +263,6 @@ jobs:
           done
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK"
-          sha256sum "$APK" | awk -v name="KromaReverse-${TAG}.apk" '{print $1 "  " name}' > "dist/KromaReverse-${TAG}.apk.sha256"
-          cat "dist/KromaReverse-${TAG}.apk.sha256"
 
       - name: Generate changelog
         run: |
@@ -280,7 +278,6 @@ jobs:
             echo
             echo
             echo "---"
-            echo "Checksum APK (SHA-256): \`$(awk '{print $1}' "dist/KromaReverse-${TAG}.apk.sha256")\`"
           } > changelog.md
           cat changelog.md
 
@@ -314,7 +311,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ASSETS=("dist/KromaReverse-${TAG}.apk" "dist/KromaReverse-${TAG}.apk.sha256" dist/update.json)
+          ASSETS=("dist/KromaReverse-${TAG}.apk" dist/update.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           elif [ "$PRERELEASE" = "true" ]; then

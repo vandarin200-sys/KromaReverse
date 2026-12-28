@@ -10,6 +10,15 @@
 -keep class com.example.engine.retouch.NativeRustRemoveEngine {
     native <methods>;
 }
+-keep class com.example.update.NativeUpdateHelper {
+    native <methods>;
+}
+-keep class com.example.update.NativeUpdateCore {
+    native <methods>;
+}
+
+# Keep every native bridge class by name, in case new ones are added
+-keep class com.example.**.Native* { native <methods>; }
 
 # Preserve classes loaded or invoked by name through JNI
 -keepclasseswithmembernames class * {
