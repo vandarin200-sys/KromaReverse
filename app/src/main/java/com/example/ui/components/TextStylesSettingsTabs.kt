@@ -455,13 +455,16 @@ private fun StylePresetEditorCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(StudioCardElevated)
-            .border(1.dp, AccentCoral.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-            .padding(8.dp),
+            .background(StudioCard)
+            .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Edit: ${preset.name}", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = AccentIvory, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Gaya teks", style = MaterialTheme.typography.labelSmall, color = InkMuted)
+                Text(preset.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TmActionChip(label = "Pakai", selected = true, accent = AccentCoral, testTag = "style_editor_apply", onClick = onApply)
                 TmActionChip(label = "Tutup", testTag = "style_editor_close", onClick = onClose)
@@ -474,6 +477,9 @@ private fun StylePresetEditorCard(
             placeholder = "Prefix terhubung (mis. SHOUT:)",
             testTag = "style_editor_prefix"
         )
+
+        HorizontalDivider(color = StudioDivider)
+        Text("Font & format", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
 
         // Font Family
         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -513,6 +519,8 @@ private fun StylePresetEditorCard(
             TmActionChip(label = preset.align.label, testTag = "style_align") { onSave(preset.copy(align = preset.align.next())) }
         }
 
+        HorizontalDivider(color = StudioDivider)
+        Text("Warna", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
         // Text Color swatches
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TmSectionLabel("Warna")
@@ -529,6 +537,8 @@ private fun StylePresetEditorCard(
             }
         }
 
+        HorizontalDivider(color = StudioDivider)
+        Text("Tipografi", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
         // Numeric Typography sliders
         StyleSlider("Ukuran", preset.fontSizePx, 18f..180f, "${preset.fontSizePx.roundToInt()}px") { onSave(preset.copy(fontSizePx = it)) }
         StyleSlider("Bobot", preset.fontWeight.toFloat(), 100f..900f, "${preset.fontWeight}") { onSave(preset.copy(fontWeight = (it / 100f).roundToInt().coerceIn(1, 9) * 100)) }
@@ -567,13 +577,13 @@ private fun StyleSlider(
     onChange: (Float) -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkSecondary, modifier = Modifier.width(56.dp), maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = InkSecondary, modifier = Modifier.width(64.dp), maxLines = 1)
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
             colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
-            modifier = Modifier.weight(1f).height(26.dp)
+            modifier = Modifier.weight(1f).height(32.dp)
         )
         Text(readout, style = NumericReadoutStyle.copy(fontSize = 10.sp), color = InkPrimary, modifier = Modifier.width(44.dp), maxLines = 1)
     }
