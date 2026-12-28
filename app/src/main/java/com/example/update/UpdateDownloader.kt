@@ -62,8 +62,9 @@ class UpdateDownloader(
                     retryable = true
                 )
             } catch (e: Exception) {
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName.ifBlank { "kesalahan tidak dikenal" }
                 DownloadResult.Failed(
-                    "Unduhan gagal: ${e.message ?: "kesalahan tidak dikenal"}",
+                    "Unduhan gagal: $detail",
                     retryable = true
                 )
             }

@@ -272,8 +272,9 @@ class UpdateManager internal constructor(
             throw e
         } catch (e: Exception) {
             if (manual) {
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName.ifBlank { "kesalahan tidak dikenal" }
                 _state.value = UpdateUiState.Error(
-                    "Gagal memeriksa pembaruan: ${e.message ?: "kesalahan tidak dikenal"}.",
+                    "Gagal memeriksa pembaruan: $detail.",
                     retryable = true
                 )
             }
@@ -319,8 +320,9 @@ class UpdateManager internal constructor(
                 }
                 throw e
             } catch (e: Exception) {
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName.ifBlank { "kesalahan tidak dikenal" }
                 _state.value = UpdateUiState.Error(
-                    "Unduhan gagal: ${e.message ?: "kesalahan tidak dikenal"}.",
+                    "Unduhan gagal: $detail.",
                     retryable = true,
                     metadata = metadata
                 )

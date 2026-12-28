@@ -74,7 +74,8 @@ class UpdateChecker(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            UpdateCheckResult.Failed("Gagal memeriksa pembaruan: ${e.message ?: "kesalahan tidak dikenal"}.", retryable = true)
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName.ifBlank { "kesalahan tidak dikenal" }
+            UpdateCheckResult.Failed("Gagal memeriksa pembaruan: $detail.", retryable = true)
         }
     }
 
