@@ -382,7 +382,10 @@ fn run_onion_peel_synthesis(
     let h_i = h as isize;
     let max_accept_err = 0.045f32;
     let neural_mix = if neural_prior.is_some() {
-        (0.18 + 0.24 * neural_confidence).clamp(0.18, 0.42)
+        // Keep the learned prior conservative: on flat paper / speech bubbles it can
+        // hallucinate a grey halo from text edges. Let coherent boundary + donor
+        // reconstruction dominate, while retaining a small structural hint for art.
+        (0.08 + 0.12 * neural_confidence).clamp(0.08, 0.20)
     } else {
         0.0
     };
