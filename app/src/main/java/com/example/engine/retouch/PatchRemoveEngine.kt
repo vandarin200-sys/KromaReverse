@@ -460,10 +460,18 @@ object PatchRemoveEngine {
                 }
                 // "Cepat" is meant for dust and tiny marks. On a larger textured / manga hole pure
                 // interpolation only looks like blur, so promote it to a texture-aware engine.
+                // "Cepat" is only a speed preset for genuinely small, low-detail blemishes.
+                // Text strokes and manga ink need patch synthesis even when the mask is small;
+                // otherwise the fast harmonic fill averages black ink into grey blur.
                 if (effectiveMode == RemoveAlgorithmMode.SPOT_FAST &&
-                    metrics.holePixels > SPOT_FAST_MAX_PIXELS && !metrics.isGradientOrFlat
+                    (metrics.isMangaLike || metrics.edgeDensity >= 0.035f ||
+                        (metrics.holePixels > SPOT_FAST_MAX_PIXELS && !metrics.isGradientOrFlat))
                 ) {
-                    effectiveMode = if (metrics.isMangaLike) RemoveAlgorithmMode.MANGA_LINE else RemoveAlgorithmMode.PATCH_MATCH
+                    effectiveMode = if (metrics.isMangaLike || metrics.edgeDensity >= 0.055f) {
+                        RemoveAlgorithmMode.MANGA_LINE
+                    } else {
+                        RemoveAlgorithmMode.PATCH_MATCH
+                    }
                 }
 
                 val useLama = lamaReady && (
@@ -499,10 +507,12 @@ object PatchRemoveEngine {
                 }
 
                 if (!lamaOk) {
-                    val preferContourImagine = effectiveMode == RemoveAlgorithmMode.MANGA_LINE ||
+                    // Explicit Manga/Teks and PatchMatch selections must reach the native
+                    // structure-aware synthesizer. The old unconditional MangaLine branch routed
+                    // it to the Kotlin contour fallback, which often produced a soft averaged fill.
+                    val preferContourImagine = !NativeRustRemoveEngine.isLoaded ||
                         effectiveMode == RemoveAlgorithmMode.HYBRID ||
-                        (effectiveMode == RemoveAlgorithmMode.AUTO && (metrics.isMangaLike || metrics.edgeDensity >= 0.04f)) ||
-                        !NativeRustRemoveEngine.isLoaded
+                        (effectiveMode == RemoveAlgorithmMode.AUTO && (metrics.isMangaLike || metrics.edgeDensity >= 0.04f))
                     val missingOnnxNote = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX && !lamaReady
 
                     if (preferContourImagine) {
