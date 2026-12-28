@@ -239,6 +239,279 @@ object NativeRustCore {
         return raw.substring(nl + 1) to count
     }
 
+    fun inpaintDilatePx(width: Int, height: Int): Int? {
+        if (!isLoaded) return null
+        return try {
+            nativeInpaintDilatePx(width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun inpaintComponentsPacked(mask: BooleanArray, w: Int, h: Int): IntArray? {
+        if (!isLoaded || w <= 0 || h <= 0 || mask.size < w * h) return null
+        return try {
+            nativeInpaintComponents(toBytes(mask), w, h)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun inpaintPlanWindowsPacked(rw: Int, rh: Int, hole: BooleanArray, netSize: Int): IntArray? {
+        if (!isLoaded || rw <= 0 || rh <= 0 || netSize <= 0 || hole.size < rw * rh) return null
+        return try {
+            nativeInpaintPlanWindows(toBytes(hole), rw, rh, netSize)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun inpaintRun(
+        rw: Int,
+        rh: Int,
+        hole: BooleanArray,
+        unknown: BooleanArray?,
+        r: IntArray,
+        g: IntArray,
+        b: IntArray,
+        netSize: Int,
+        runner: Any,
+        isCancelled: Any,
+        onWindow: Any
+    ): Boolean? {
+        if (!isLoaded || rw <= 0 || rh <= 0 || netSize <= 0 || hole.size < rw * rh) return null
+        val unknownBytes = unknown?.let { toBytes(it) }
+        return try {
+            nativeInpaintRun(
+                rw, rh, toBytes(hole), unknownBytes, r, g, b, netSize,
+                runner, isCancelled, onWindow
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun gifBuildPalette(): ByteArray? {
+        if (!isLoaded) return null
+        return try {
+            nativeGifBuildPalette()
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun gifQuantize(argb: Int): Int? {
+        if (!isLoaded) return null
+        return try {
+            nativeGifQuantize(argb)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun gifQuantizeFrame(argb: IntArray): ByteArray? {
+        if (!isLoaded) return null
+        return try {
+            nativeGifQuantizeFrame(argb)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun gifEncodeIndexed(
+        width: Int,
+        height: Int,
+        frameData: ByteArray,
+        frameCount: Int,
+        delayCs: Int,
+        loop: Boolean
+    ): ByteArray? {
+        if (!isLoaded || width <= 0 || height <= 0 || frameCount <= 0) return null
+        return try {
+            nativeGifEncodeIndexed(width, height, frameData, frameCount, delayCs, loop)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdEncodePackBitsPlane(plane: ByteArray, width: Int, height: Int): ByteArray? {
+        if (!isLoaded || width < 0 || height < 0) return null
+        return try {
+            nativePsdEncodePackBitsPlane(plane, width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdEncodePackBitsMerged(
+        planesData: ByteArray,
+        planeCount: Int,
+        width: Int,
+        height: Int
+    ): ByteArray? {
+        if (!isLoaded || planeCount <= 0 || width < 0 || height < 0) return null
+        return try {
+            nativePsdEncodePackBitsMerged(planesData, planeCount, width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun curveLut256(xs: FloatArray, ys: FloatArray): FloatArray? {
+        if (!isLoaded) return null
+        return try {
+            nativeCurveLut256(xs, ys)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun blendIfAlpha(
+        srcLuma: Float,
+        dstLuma: Float,
+        thisBlack: Float,
+        thisWhite: Float,
+        underBlack: Float,
+        underWhite: Float,
+        feather: Float
+    ): Float? {
+        if (!isLoaded) return null
+        return try {
+            nativeBlendIfAlpha(srcLuma, dstLuma, thisBlack, thisWhite, underBlack, underWhite, feather)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun blendPixel(
+        br: Float,
+        bg: Float,
+        bb: Float,
+        sr: Float,
+        sg: Float,
+        sb: Float,
+        modeOrdinal: Int,
+        pixelSeed: Int
+    ): FloatArray? {
+        if (!isLoaded) return null
+        return try {
+            nativeBlendPixel(br, bg, bb, sr, sg, sb, modeOrdinal, pixelSeed)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun maskMorph(mask: BooleanArray, w: Int, h: Int, radius: Int, dilate: Boolean): BooleanArray? {
+        if (!isLoaded || w <= 0 || h <= 0 || mask.size < w * h) return null
+        return try {
+            nativeMaskMorph(toBytes(mask), w, h, radius, dilate)?.let { fromBytes(it) }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun maskDownsampleAnyHit(
+        mask: BooleanArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int
+    ): BooleanArray? {
+        if (!isLoaded || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || mask.size < srcW * srcH) return null
+        return try {
+            nativeMaskDownsampleAnyHit(toBytes(mask), srcW, srcH, dstW, dstH)?.let { fromBytes(it) }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun applyContourAlpha(pixels: IntArray, lut: IntArray): Boolean? {
+        if (!isLoaded || lut.size < 256) return null
+        return try {
+            nativeApplyContourAlpha(pixels, lut)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun applyNoiseAlpha(pixels: IntArray, noise: Float): Boolean? {
+        if (!isLoaded) return null
+        return try {
+            nativeApplyNoiseAlpha(pixels, noise)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun linearGradientPixels(w: Int, h: Int, colors: IntArray, angleDeg: Float): IntArray? {
+        if (!isLoaded || w <= 0 || h <= 0) return null
+        return try {
+            nativeLinearGradient(w, h, colors, angleDeg)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdDecodeChannelPlane(
+        compression: Int,
+        payload: ByteArray,
+        width: Int,
+        height: Int
+    ): ByteArray? {
+        if (!isLoaded || width <= 0 || height <= 0) return null
+        return try {
+            nativePsdDecodeChannelPlane(compression, payload, width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdBuildBitmapPixels(
+        rPlane: ByteArray,
+        gPlane: ByteArray?,
+        bPlane: ByteArray?,
+        aPlane: ByteArray?,
+        width: Int,
+        height: Int
+    ): IntArray? {
+        if (!isLoaded || width <= 0 || height <= 0) return null
+        return try {
+            nativePsdBuildBitmapPixels(rPlane, gPlane, bPlane, aPlane, width, height)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdBuildMaskPixels(
+        maskPlane: ByteArray,
+        mw: Int,
+        mh: Int,
+        maskLeft: Int,
+        maskTop: Int,
+        defaultColor: Int,
+        docW: Int,
+        docH: Int
+    ): IntArray? {
+        if (!isLoaded || docW <= 0 || docH <= 0) return null
+        return try {
+            nativePsdBuildMaskPixels(maskPlane, mw, mh, maskLeft, maskTop, defaultColor, docW, docH)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    private fun toBytes(src: BooleanArray): ByteArray {
+        val out = ByteArray(src.size)
+        for (i in src.indices) if (src[i]) out[i] = 1
+        return out
+    }
+
+    private fun fromBytes(src: ByteArray): BooleanArray {
+        val out = BooleanArray(src.size)
+        for (i in src.indices) out[i] = src[i].toInt() != 0
+        return out
+    }
+
     private external fun nativeCoreVersion(): String
 
     private external fun nativeApplyFilter(
@@ -324,4 +597,134 @@ object NativeRustCore {
         replacement: String,
         caseSensitive: Boolean
     ): String?
+
+    private external fun nativeInpaintDilatePx(width: Int, height: Int): Int
+
+    private external fun nativeInpaintComponents(mask: ByteArray, w: Int, h: Int): IntArray?
+
+    private external fun nativeInpaintPlanWindows(
+        hole: ByteArray,
+        rw: Int,
+        rh: Int,
+        netSize: Int
+    ): IntArray?
+
+    private external fun nativeInpaintRun(
+        rw: Int,
+        rh: Int,
+        hole: ByteArray,
+        unknown: ByteArray?,
+        r: IntArray,
+        g: IntArray,
+        b: IntArray,
+        netSize: Int,
+        runner: Any,
+        isCancelled: Any,
+        onWindow: Any
+    ): Boolean
+
+    private external fun nativeGifBuildPalette(): ByteArray?
+
+    private external fun nativeGifQuantize(argb: Int): Int
+
+    private external fun nativeGifQuantizeFrame(argb: IntArray): ByteArray?
+
+    private external fun nativeGifEncodeIndexed(
+        width: Int,
+        height: Int,
+        frameData: ByteArray,
+        frameCount: Int,
+        delayCs: Int,
+        loop: Boolean
+    ): ByteArray?
+
+    private external fun nativePsdEncodePackBitsPlane(
+        plane: ByteArray,
+        width: Int,
+        height: Int
+    ): ByteArray?
+
+    private external fun nativePsdEncodePackBitsMerged(
+        planesData: ByteArray,
+        planeCount: Int,
+        width: Int,
+        height: Int
+    ): ByteArray?
+
+    private external fun nativeCurveLut256(xs: FloatArray, ys: FloatArray): FloatArray?
+
+    private external fun nativeBlendIfAlpha(
+        srcLuma: Float,
+        dstLuma: Float,
+        thisBlack: Float,
+        thisWhite: Float,
+        underBlack: Float,
+        underWhite: Float,
+        feather: Float
+    ): Float
+
+    private external fun nativeBlendPixel(
+        br: Float,
+        bg: Float,
+        bb: Float,
+        sr: Float,
+        sg: Float,
+        sb: Float,
+        modeOrdinal: Int,
+        pixelSeed: Int
+    ): FloatArray?
+
+    private external fun nativeMaskMorph(
+        mask: ByteArray,
+        w: Int,
+        h: Int,
+        radius: Int,
+        dilate: Boolean
+    ): ByteArray?
+
+    private external fun nativeMaskDownsampleAnyHit(
+        mask: ByteArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int
+    ): ByteArray?
+
+    private external fun nativeApplyContourAlpha(pixels: IntArray, lut: IntArray): Boolean
+
+    private external fun nativeApplyNoiseAlpha(pixels: IntArray, noise: Float): Boolean
+
+    private external fun nativeLinearGradient(
+        w: Int,
+        h: Int,
+        colors: IntArray,
+        angleDeg: Float
+    ): IntArray?
+
+    private external fun nativePsdDecodeChannelPlane(
+        compression: Int,
+        payload: ByteArray,
+        width: Int,
+        height: Int
+    ): ByteArray?
+
+    private external fun nativePsdBuildBitmapPixels(
+        rPlane: ByteArray,
+        gPlane: ByteArray?,
+        bPlane: ByteArray?,
+        aPlane: ByteArray?,
+        width: Int,
+        height: Int
+    ): IntArray?
+
+    private external fun nativePsdBuildMaskPixels(
+        maskPlane: ByteArray,
+        mw: Int,
+        mh: Int,
+        maskLeft: Int,
+        maskTop: Int,
+        defaultColor: Int,
+        docW: Int,
+        docH: Int
+    ): IntArray?
 }

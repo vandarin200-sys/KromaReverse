@@ -756,6 +756,7 @@ object PsdExporter {
     }
 
     private fun encodePackBitsPlane(plane: ByteArray, width: Int, height: Int): ByteArray {
+        com.example.engine.core.NativeRustCore.psdEncodePackBitsPlane(plane, width, height)?.let { return it }
         val bos = ByteArrayOutputStream()
         val out = DataOutputStream(bos)
         if (width <= 0 || height <= 0 || plane.isEmpty()) {
@@ -795,6 +796,18 @@ object PsdExporter {
             out.writeShort(0)
             return
         }
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            val total = planes.sumOf { it.size }
+            val flat = ByteArray(total)
+            var offset = 0
+            for (plane in planes) {
+                plane.copyInto(flat, offset)
+                offset += plane.size
+            }
+            com.example.engine.core.NativeRustCore
+                .psdEncodePackBitsMerged(flat, planes.size, width, height)
+                ?.let { out.write(it); return }
+        }
         val allRows = ArrayList<ByteArray>(planes.size * height)
         var overflow = false
         outer@ for (plane in planes) {
@@ -826,6 +839,7 @@ object PsdExporter {
 
     private fun encodePackBitsScanline(row: ByteArray): ByteArray {
         if (row.isEmpty()) return ByteArray(0)
+        com.example.engine.core.NativeRustCore.encodePackBits(row)?.let { return it }
         val out = ByteArrayOutputStream(row.size + (row.size / 128) + 2)
         var i = 0
         while (i < row.size) {

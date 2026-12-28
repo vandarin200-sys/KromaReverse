@@ -27,9 +27,11 @@ ke Rust. UI, state, file/jaringan, dan gambar lewat Canvas Android tetap di Kotl
 | `kroma_remove_rs` | Inpainting: PatchMatch, kontur, panel boundary, dab clone/heal, tone retouch, flood fill, model pack. |
 | `kroma_update_rs` | Tidak berubah. |
 
-Modul baru di `kroma_core_rs`: `inpaint_core.rs`, `layer_style.rs`, `psd_encode.rs`,
-`gif_encode.rs`, `mask_ops.rs`. Modul baru di `kroma_remove_rs`: `contour.rs`,
-`panel_boundary.rs`, `dab.rs`, `tone.rs`, `flood_fill.rs`, `import_proc.rs`.
+Modul baru di `kroma_core_rs`: `inpaint_core.rs`, `layer_style.rs` (digabung ke
+`shader_ops.rs`), `psd_encode.rs` (di `psd_bin.rs`), `gif_encode.rs`, `mask_ops.rs`
+(di `shader_ops.rs`). Modul baru di `kroma_remove_rs`: `contour.rs`,
+`panel_boundary.rs`, `dab.rs`, `tone.rs`, `flood_fill.rs`, `import_proc.rs`
+(sebagian masih di Kotlin dan dipanggil lewat fallback).
 
 ## Fase 0 — Baseline dan pengaman
 
@@ -88,12 +90,17 @@ Kriteria selesai: file PSD/ATN/ASL/ABR contoh terbaca sama seperti versi Kotlin.
 
 ## Fase 4 — Pembersihan
 
-- Hapus salinan Kotlin yang sudah tidak dipakai, kecuali versi referensi yang
-  dipakai test parity.
-- Samakan jalur `StudioFilterEngine.kt`: Rust jadi jalur utama, Kotlin hanya untuk
+- [x] Hapus salinan Kotlin yang sudah tidak dipakai, kecuali versi referensi yang
+  dipakai test parity (metode layer style mati di `CompositorEngine.kt` dihapus).
+- [x] Samakan jalur `StudioFilterEngine.kt`: Rust jadi jalur utama, Kotlin hanya untuk
   test JVM tanpa `.so`.
-- Perbarui `docs/remove-tools.md` dan dokumentasi mesin lain.
-- Cek ukuran APK/AAB dan jumlah `.so` per ABI.
+- [x] Perbarui `docs/remove-tools.md` dan dokumentasi mesin lain (status migrasi,
+  mode Rust offline, memori JNI).
+- [ ] Cek ukuran APK/AAB dan jumlah `.so` per ABI di CI (tiga ABI, tiga library Rust
+  plus helper update; NDK tidak tersedia di lingkungan pengembangan lokal).
+
+Catatan status: Fase 1–3 sudah diport dan dipanggil lewat JNI. Yang sengaja belum
+penuh: efek layer style berbasis Canvas/Skia dan parser opsional ATN/ASL/ABR.
 
 Kriteria selesai: tidak ada loop piksel berat di Kotlin yang masih dipanggil di
 perangkat; semua test dan build APK/AAB lulus.

@@ -17,8 +17,11 @@ import kotlin.math.sqrt
  * - Stylize: Pixelate / Mosaic, Chromatic Aberration, Glow / Bloom
  * - Comic: Ekstrak Lineart, Screentone Titik (Halftone)
  *
- * Operates directly on ARGB int arrays so core math stays fast, alpha-safe,
- * selection-aware, and deterministic across Android runtime and JVM unit tests.
+ * On Android devices the heavy pixel loop runs in Rust (`kroma_core_rs::filters`)
+ * through [com.example.engine.core.NativeRustCore.applyFilter]. The Kotlin
+ * implementation below is only the fallback for JVM unit tests or builds where
+ * `libkroma_core_rs.so` is unavailable, and keeps the same alpha-safe,
+ * selection-aware, deterministic behavior for parity.
  */
 object StudioFilterEngine {
 
@@ -73,6 +76,7 @@ object StudioFilterEngine {
         val p2 = params.secondary.coerceIn(0f, 1f)
         val p3 = params.tertiary.coerceIn(0f, 1f)
 
+        // Primary path: Rust native core. Returns null when the .so is not loaded.
         com.example.engine.core.NativeRustCore.applyFilter(
             src = src,
             width = width,
@@ -84,6 +88,7 @@ object StudioFilterEngine {
             selectionMask = selectionMask
         )?.let { return it }
 
+        // JVM/test fallback only (kept as the parity reference implementation).
         val filtered = when (kind) {
             StudioFilterKind.GAUSSIAN_BLUR -> {
                 val radius = (1f + p1 * 39f).roundToInt().coerceIn(1, 40)

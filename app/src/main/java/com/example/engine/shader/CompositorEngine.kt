@@ -1,7 +1,6 @@
 package com.example.engine.shader
 
 import android.graphics.Bitmap
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -222,6 +221,11 @@ object CompositorEngine {
     }
 
     internal fun renderGradientLayer(w: Int, h: Int, colors: IntArray, angleDeg: Float): Bitmap {
+        com.example.engine.core.NativeRustCore.linearGradientPixels(w, h, colors, angleDeg)?.let { pixels ->
+            if (pixels.size == w * h) {
+                return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+            }
+        }
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val rad = angleDeg * PI / 180.0
@@ -236,174 +240,6 @@ object CompositorEngine {
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         return bmp
-    }
-
-    private fun applyOuterLayerStyles(accum: IntArray, w: Int, h: Int, style: LayerStyleSpec, scale: Float) {
-        if (!style.dropShadowEnabled && !style.outerGlowEnabled) return
-        val base = Bitmap.createBitmap(accum, w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(base)
-        if (style.dropShadowEnabled) {
-            val rad = style.dropShadowAngleDeg * PI / 180.0
-            val dist = style.dropShadowDistancePx * scale
-            val dx = (cos(rad) * dist).toFloat()
-            val dy = (sin(rad) * dist).toFloat()
-            val blur = (style.dropShadowBlurPx * scale).coerceAtLeast(1f)
-            val spreadBoost = blur * (0.65f + style.dropShadowSpread * 0.9f)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(
-                    (style.dropShadowOpacity * 255).toInt().coerceIn(0, 255),
-                    Color.red(style.dropShadowColor),
-                    Color.green(style.dropShadowColor),
-                    Color.blue(style.dropShadowColor)
-                )
-                this.style = Paint.Style.STROKE
-                strokeWidth = max(4f, spreadBoost)
-                maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
-            }
-            val inset = max(2f, w * 0.03f)
-            canvas.drawRect(inset + dx, inset + dy, w - inset + dx, h - inset + dy, p)
-        }
-        if (style.outerGlowEnabled) {
-            val blur = (style.outerGlowBlurPx * scale).coerceAtLeast(2f)
-            val spreadBoost = blur * (0.9f + style.outerGlowSpread * 0.85f)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(
-                    (style.outerGlowOpacity * 255).toInt().coerceIn(0, 255),
-                    Color.red(style.outerGlowColor),
-                    Color.green(style.outerGlowColor),
-                    Color.blue(style.outerGlowColor)
-                )
-                this.style = Paint.Style.STROKE
-                strokeWidth = max(6f, spreadBoost)
-                maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
-            }
-            val inset = max(2f, w * 0.02f)
-            canvas.drawRect(inset, inset, w - inset, h - inset, p)
-        }
-        base.getPixels(accum, 0, w, 0, 0, w, h)
-        base.recycle()
-    }
-
-    private fun applyForegroundLayerStyles(accum: IntArray, w: Int, h: Int, style: LayerStyleSpec, scale: Float) {
-        if (style.colorOverlayEnabled) {
-            blendConstant(
-                accum, w, h,
-                Color.red(style.colorOverlayColor) / 255f,
-                Color.green(style.colorOverlayColor) / 255f,
-                Color.blue(style.colorOverlayColor) / 255f,
-                style.colorOverlayOpacity.coerceIn(0f, 1f),
-                style.colorOverlayBlend,
-                null
-            )
-        }
-        if (style.gradientOverlayEnabled) {
-            val gradBmp = renderGradientLayer(w, h, style.gradientOverlayColors, style.gradientOverlayAngleDeg)
-            blendBitmap(accum, w, h, gradBmp, 0, 0, style.gradientOverlayOpacity.coerceIn(0f, 1f), style.gradientOverlayBlend, null, false)
-            gradBmp.recycle()
-        }
-        if (style.satinEnabled) {
-            val rad = style.satinAngleDeg * PI / 180.0
-            val off = style.satinDistancePx * scale
-            val dx = (cos(rad) * off).toFloat()
-            val dy = (sin(rad) * off).toFloat()
-            val satBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val c = Canvas(satBmp)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, w.toFloat() + dx, h.toFloat() + dy,
-                    intArrayOf(Color.TRANSPARENT, style.satinColor, Color.TRANSPARENT),
-                    floatArrayOf(0.15f, 0.5f, 0.85f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-            blendBitmap(accum, w, h, satBmp, 0, 0, (style.satinOpacity * 0.65f).coerceIn(0f, 1f), BlendMode.MULTIPLY, null, false)
-            satBmp.recycle()
-        }
-        if (style.innerShadowEnabled || style.innerGlowEnabled || style.bevelEmbossDeclared || style.strokeEnabled) {
-            val base = Bitmap.createBitmap(accum, w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(base)
-
-            if (style.innerShadowEnabled) {
-                val rad = style.innerShadowAngleDeg * PI / 180.0
-                val dist = style.innerShadowDistancePx * scale
-                val dx = (cos(rad) * dist).toFloat()
-                val dy = (sin(rad) * dist).toFloat()
-                val blur = (style.innerShadowBlurPx * scale).coerceAtLeast(1.5f)
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(
-                        (style.innerShadowOpacity * 255).toInt().coerceIn(0, 255),
-                        Color.red(style.innerShadowColor),
-                        Color.green(style.innerShadowColor),
-                        Color.blue(style.innerShadowColor)
-                    )
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = max(6f, blur * 1.15f)
-                    maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.INNER)
-                }
-                canvas.drawRect(dx, dy, w + dx, h + dy, p)
-            }
-
-            if (style.innerGlowEnabled) {
-                val blur = (style.innerGlowBlurPx * scale).coerceAtLeast(2f)
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(
-                        (style.innerGlowOpacity * 255).toInt().coerceIn(0, 255),
-                        Color.red(style.innerGlowColor),
-                        Color.green(style.innerGlowColor),
-                        Color.blue(style.innerGlowColor)
-                    )
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = max(6f, blur * 1.1f)
-                    maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.INNER)
-                }
-                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-            }
-
-            if (style.bevelEmbossDeclared) {
-                val size = (style.bevelSizePx * scale).coerceAtLeast(2f)
-                val hiAlpha = (style.bevelHighlightOpacity * style.bevelDepth * 210f).toInt().coerceIn(0, 255)
-                val shAlpha = (style.bevelShadowOpacity * style.bevelDepth * 210f).toInt().coerceIn(0, 255)
-                val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(hiAlpha, 255, 255, 255)
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = size
-                    maskFilter = BlurMaskFilter(size * 0.6f, BlurMaskFilter.Blur.NORMAL)
-                }
-                val shPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(shAlpha, 0, 0, 0)
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = size
-                    maskFilter = BlurMaskFilter(size * 0.6f, BlurMaskFilter.Blur.NORMAL)
-                }
-                canvas.drawLine(0f, size * 0.5f, w.toFloat(), size * 0.5f, hiPaint)
-                canvas.drawLine(size * 0.5f, 0f, size * 0.5f, h.toFloat(), hiPaint)
-                canvas.drawLine(0f, h - size * 0.5f, w.toFloat(), h - size * 0.5f, shPaint)
-                canvas.drawLine(w - size * 0.5f, 0f, w - size * 0.5f, h.toFloat(), shPaint)
-            }
-
-            if (style.strokeEnabled) {
-                val sw = (style.strokeWidthPx * scale * 2f).coerceAtLeast(1.5f)
-                val inset = when (style.strokePosition) {
-                    com.example.engine.model.StrokePosition.OUTSIDE -> sw * 0.25f
-                    com.example.engine.model.StrokePosition.CENTER -> sw * 0.5f
-                    com.example.engine.model.StrokePosition.INSIDE -> sw * 0.85f
-                }
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(
-                        (style.strokeOpacity * 255).toInt().coerceIn(0, 255),
-                        Color.red(style.strokeColor),
-                        Color.green(style.strokeColor),
-                        Color.blue(style.strokeColor)
-                    )
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = sw
-                }
-                canvas.drawRect(inset, inset, w - inset, h - inset, p)
-            }
-            base.getPixels(accum, 0, w, 0, 0, w, h)
-            base.recycle()
-        }
     }
 
     private fun blendConstant(
@@ -702,6 +538,9 @@ object CompositorEngine {
 
     /** Piecewise monotone smooth interpolation producing a 256-entry 0..1 LUT from curve points. */
     fun buildCurveLut256(points: List<CurvePoint>): FloatArray {
+        val xs = FloatArray(points.size) { points[it].x }
+        val ys = FloatArray(points.size) { points[it].y }
+        com.example.engine.core.NativeRustCore.curveLut256(xs, ys)?.let { if (it.size == 256) return it }
         val sorted = points.sortedBy { it.x }.ifEmpty { AdjustmentParams.defaultCurve() }
         val lut = FloatArray(256)
         for (i in 0..255) {
@@ -741,6 +580,19 @@ object CompositorEngine {
 
     /** Exact W3C / Adobe PDF 1.7 blend equations for all 28 Photoshop blend modes. */
     fun applyBlend(
+        br: Float, bg: Float, bb: Float,
+        sr: Float, sg: Float, sb: Float,
+        mode: BlendMode,
+        pixelSeed: Int = 0
+    ): Triple<Float, Float, Float> {
+        com.example.engine.core.NativeRustCore
+            .blendPixel(br, bg, bb, sr, sg, sb, mode.ordinal, pixelSeed)
+            ?.let { if (it.size >= 3) return Triple(it[0], it[1], it[2]) }
+        return applyBlendFallback(br, bg, bb, sr, sg, sb, mode, pixelSeed)
+    }
+
+    /** Exact W3C / Adobe PDF 1.7 blend equations for all 28 Photoshop blend modes. */
+    private fun applyBlendFallback(
         br: Float, bg: Float, bb: Float,
         sr: Float, sg: Float, sb: Float,
         mode: BlendMode,

@@ -200,3 +200,143 @@ mod tests {
         assert!((m.match_percent - 100.0).abs() < 1e-4);
     }
 }
+
+/// Encodes one PSD channel plane: `i16 compression` (1 = PackBits, 0 = raw), row byte counts,
+/// then encoded rows. Mirrors `PsdExporter.encodePackBitsPlane`.
+pub fn encode_packbits_plane(plane: &[u8], width: usize, height: usize) -> Vec<u8> {
+    if width == 0 || height == 0 || plane.is_empty() {
+        return vec![0, 0];
+    }
+    let need = width.saturating_mul(height);
+    if plane.len() < need {
+        return vec![0, 0];
+    }
+    let mut rows: Vec<Vec<u8>> = Vec::with_capacity(height);
+    let mut overflow = false;
+    for y in 0..height {
+        let row = &plane[y * width..(y + 1) * width];
+        let enc = encode_packbits(row);
+        if enc.len() > 0xFFFF {
+            overflow = true;
+            break;
+        }
+        rows.push(enc);
+    }
+    let mut out = Vec::new();
+    if overflow {
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&plane[..need]);
+    } else {
+        out.extend_from_slice(&[0, 1]);
+        for row in &rows {
+            out.extend_from_slice(&(row.len() as u16).to_be_bytes());
+        }
+        for row in &rows {
+            out.extend_from_slice(row);
+        }
+    }
+    out
+}
+
+/// Encodes concatenated PSD channel planes for the merged image (single compression header).
+/// Mirrors `PsdExporter.writePackBitsMergedImage`.
+pub fn encode_packbits_merged(
+    planes_data: &[u8],
+    plane_count: usize,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    if width == 0 || height == 0 || plane_count == 0 {
+        return vec![0, 0];
+    }
+    let plane_len = width.saturating_mul(height);
+    let need = plane_len.saturating_mul(plane_count);
+    if planes_data.len() < need {
+        return vec![0, 0];
+    }
+    let mut rows: Vec<Vec<u8>> = Vec::with_capacity(plane_count * height);
+    let mut overflow = false;
+    'outer: for p in 0..plane_count {
+        let plane = &planes_data[p * plane_len..(p + 1) * plane_len];
+        for y in 0..height {
+            let row = &plane[y * width..(y + 1) * width];
+            let enc = encode_packbits(row);
+            if enc.len() > 0xFFFF {
+                overflow = true;
+                break 'outer;
+            }
+            rows.push(enc);
+        }
+    }
+    let mut out = Vec::new();
+    if overflow {
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&planes_data[..need]);
+    } else {
+        out.extend_from_slice(&[0, 1]);
+        for row in &rows {
+            out.extend_from_slice(&(row.len() as u16).to_be_bytes());
+        }
+        for row in &rows {
+            out.extend_from_slice(row);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod plane_tests {
+    use super::*;
+
+    #[test]
+    fn packbits_plane_round_trips_and_uses_rle_header() {
+        let (w, h) = (6usize, 2usize);
+        let plane = vec![1u8, 1, 1, 2, 3, 3, 9, 9, 9, 9, 9, 7];
+        let enc = encode_packbits_plane(&plane, w, h);
+        assert_eq!(&enc[..2], &[0, 1]);
+        let mut cursor = 2usize;
+        let mut lens = vec![0usize; h];
+        for len in &mut lens {
+            *len = u16::from_be_bytes([enc[cursor], enc[cursor + 1]]) as usize;
+            cursor += 2;
+        }
+        let mut decoded = Vec::new();
+        for len in lens {
+            let row = &enc[cursor..cursor + len];
+            cursor += len;
+            decoded.extend_from_slice(&decode_packbits(row, w));
+        }
+        assert_eq!(cursor, enc.len());
+        assert_eq!(decoded, plane);
+    }
+
+    #[test]
+    fn packbits_merged_encodes_all_planes_and_falls_back_on_overflow() {
+        let (w, h, count) = (4usize, 2usize, 3usize);
+        let data: Vec<u8> = (0..count * w * h).map(|i| (i % 5) as u8).collect();
+        let enc = encode_packbits_merged(&data, count, w, h);
+        assert_eq!(&enc[..2], &[0, 1]);
+        let rows = count * h;
+        let mut cursor = 2 + rows * 2;
+        let mut lens = Vec::new();
+        for i in 0..rows {
+            let base = 2 + i * 2;
+            let len = u16::from_be_bytes([enc[base], enc[base + 1]]) as usize;
+            lens.push(len);
+        }
+        let mut decoded = Vec::new();
+        for len in lens {
+            let row = &enc[cursor..cursor + len];
+            cursor += len;
+            decoded.extend_from_slice(&decode_packbits(row, w));
+        }
+        assert_eq!(cursor, enc.len());
+        assert_eq!(decoded, data);
+
+        let big_w = 65535usize;
+        let big: Vec<u8> = (0..big_w).map(|i| (i % 2) as u8).collect();
+        let raw = encode_packbits_plane(&big, big_w, 1);
+        assert_eq!(&raw[..2], &[0, 0]);
+        assert_eq!(&raw[2..], &big[..]);
+    }
+}

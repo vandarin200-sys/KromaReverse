@@ -5,6 +5,7 @@ import android.graphics.Color
 import java.io.OutputStream
 import kotlin.math.min
 import kotlin.math.roundToInt
+import com.example.engine.core.NativeRustCore
 
 /**
  * Pure-Kotlin GIF89a encoder with zero external dependencies.
@@ -17,6 +18,7 @@ object GifEncoder {
 
     /** Builds a fast deterministic 256-color RGB palette (216 web-cube + 40 grayscale). */
     fun buildPalette(): ByteArray {
+        NativeRustCore.gifBuildPalette()?.let { return it }
         val pal = ByteArray(PALETTE_SIZE * 3)
         var idx = 0
         val levels = intArrayOf(0, 51, 102, 153, 204, 255)
@@ -41,6 +43,7 @@ object GifEncoder {
 
     /** Maps an ARGB pixel to the nearest index in [buildPalette]. */
     fun quantizeArgb(argb: Int): Int {
+        NativeRustCore.gifQuantize(argb)?.let { return it }
         val r = (argb ushr 16) and 0xFF
         val g = (argb ushr 8) and 0xFF
         val b = argb and 0xFF
@@ -72,6 +75,20 @@ object GifEncoder {
         if (width <= 0 || height <= 0 || frames.isEmpty()) return false
         val w = width.coerceAtMost(0xFFFF)
         val h = height.coerceAtMost(0xFFFF)
+        if (NativeRustCore.isLoaded && frames.all { it.size == w * h }) {
+            val total = frames.sumOf { it.size }
+            val flat = ByteArray(total)
+            var offset = 0
+            for (frame in frames) {
+                frame.copyInto(flat, offset)
+                offset += frame.size
+            }
+            NativeRustCore.gifEncodeIndexed(w, h, flat, frames.size, delayCs, loop)?.let { gif ->
+                out.write(gif)
+                out.flush()
+                return true
+            }
+        }
         val palette = buildPalette()
 
         // Header
@@ -149,12 +166,18 @@ object GifEncoder {
             val scaled = if (bmp.width == targetW && bmp.height == targetH) bmp
             else Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
             scaled.getPixels(argbBuf, 0, targetW, 0, 0, targetW, targetH)
-            val indices = ByteArray(targetW * targetH)
-            for (i in argbBuf.indices) {
-                val p = argbBuf[i]
-                val a = Color.alpha(p)
-                val opaque = if (a < 128) Color.WHITE else p
-                indices[i] = quantizeArgb(opaque).toByte()
+            val nativeIndices = NativeRustCore.gifQuantizeFrame(argbBuf)
+            val indices = if (nativeIndices != null && nativeIndices.size == targetW * targetH) {
+                nativeIndices
+            } else {
+                val fallback = ByteArray(targetW * targetH)
+                for (i in argbBuf.indices) {
+                    val p = argbBuf[i]
+                    val a = Color.alpha(p)
+                    val opaque = if (a < 128) Color.WHITE else p
+                    fallback[i] = quantizeArgb(opaque).toByte()
+                }
+                fallback
             }
             if (scaled !== bmp) scaled.recycle()
             indices

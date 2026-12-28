@@ -507,12 +507,11 @@ object PatchRemoveEngine {
                 }
 
                 if (!lamaOk) {
-                    // Explicit Manga/Teks and PatchMatch selections must reach the native
-                    // structure-aware synthesizer. The old unconditional MangaLine branch routed
-                    // it to the Kotlin contour fallback, which often produced a soft averaged fill.
-                    val preferContourImagine = !NativeRustRemoveEngine.isLoaded ||
-                        effectiveMode == RemoveAlgorithmMode.HYBRID ||
-                        (effectiveMode == RemoveAlgorithmMode.AUTO && (metrics.isMangaLike || metrics.edgeDensity >= 0.04f))
+                    // When Rust is available, every offline mode (Cepat, Manga/Teks, PatchMatch,
+                    // and Hybrid without LaMa) runs through the same Rust engine so AUTO and
+                    // explicit mode choices stay consistent. Kotlin contour fill is only the
+                    // fallback when the native library is unavailable or returns failure.
+                    val preferContourImagine = !NativeRustRemoveEngine.isLoaded
                     val missingOnnxNote = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX && !lamaReady
 
                     if (preferContourImagine) {

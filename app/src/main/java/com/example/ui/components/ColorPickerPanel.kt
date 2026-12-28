@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -306,46 +307,31 @@ fun ColorPickerPanel(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // HSB owns the hue wheel. MHB is a clean three-channel RGB editor.
-                        if (activeTab == ColorPickerTab.HSB) {
-                            HueRingAndDiamond(
-                                hue = hue,
-                                sat = sat,
-                                bri = bri,
-                                currentColor = selectedColor,
-                                onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
-                                modifier = Modifier
-                                    .size(196.dp)
-                                    .padding(2.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                        } else {
-                            Text(
-                                text = "MERAH  •  HIJAU  •  BIRU",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
-                                color = InkSecondary,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        // Both MHB and HSB share the ibisPaint-style hue ring + SV diamond.
+                        HueRingAndDiamond(
+                            hue = hue,
+                            sat = sat,
+                            bri = bri,
+                            currentColor = selectedColor,
+                            onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
+                            modifier = Modifier
+                                .fillMaxWidth(0.9f)
+                                .aspectRatio(1f)
+                                .padding(2.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
 
                         // Hex readout
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = hexText,
                                 style = NumericReadoutStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                 color = InkPrimary
-                            )
-                            Text(
-                                text = "R $currentR  G $currentG  B $currentB",
-                                style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                                color = InkSecondary
                             )
                         }
 
@@ -386,10 +372,7 @@ fun ColorPickerPanel(
                             GradientSliderRow(
                                 readout = "$currentR",
                                 fraction = currentR / 255f,
-                                gradientColors = listOf(
-                                    Color(AndroidColor.rgb(0, currentG, currentB)),
-                                    Color(AndroidColor.rgb(255, currentG, currentB))
-                                ),
+                                gradientColors = listOf(Color.Black, Color(0xFFFF0000)),
                                 checkerboard = false,
                                 onFractionChange = { f -> emitRgb((f * 255f).roundToInt(), currentG, currentB) },
                                 onStep = { d -> emitRgb(currentR + d, currentG, currentB) }
@@ -397,10 +380,7 @@ fun ColorPickerPanel(
                             GradientSliderRow(
                                 readout = "$currentG",
                                 fraction = currentG / 255f,
-                                gradientColors = listOf(
-                                    Color(AndroidColor.rgb(currentR, 0, currentB)),
-                                    Color(AndroidColor.rgb(currentR, 255, currentB))
-                                ),
+                                gradientColors = listOf(Color.Black, Color(0xFF00FF00)),
                                 checkerboard = false,
                                 onFractionChange = { f -> emitRgb(currentR, (f * 255f).roundToInt(), currentB) },
                                 onStep = { d -> emitRgb(currentR, currentG + d, currentB) }
@@ -408,10 +388,7 @@ fun ColorPickerPanel(
                             GradientSliderRow(
                                 readout = "$currentB",
                                 fraction = currentB / 255f,
-                                gradientColors = listOf(
-                                    Color(AndroidColor.rgb(currentR, currentG, 0)),
-                                    Color(AndroidColor.rgb(currentR, currentG, 255))
-                                ),
+                                gradientColors = listOf(Color.Black, Color(0xFF0000FF)),
                                 checkerboard = false,
                                 onFractionChange = { f -> emitRgb(currentR, currentG, (f * 255f).roundToInt()) },
                                 onStep = { d -> emitRgb(currentR, currentG, currentB + d) }

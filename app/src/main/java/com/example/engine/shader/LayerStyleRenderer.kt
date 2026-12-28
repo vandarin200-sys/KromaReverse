@@ -532,6 +532,12 @@ object LayerStyleRenderer {
 
     /** Evaluates Photoshop Blend If alpha multiplier (0..1) given this layer's pixel and underlying pixel luminance. */
     fun computeBlendIfAlpha(srcLuma: Float, dstLuma: Float, style: LayerStyleSpec): Float {
+        com.example.engine.core.NativeRustCore.blendIfAlpha(
+            srcLuma, dstLuma,
+            style.blendIfThisBlack, style.blendIfThisWhite,
+            style.blendIfUnderBlack, style.blendIfUnderWhite,
+            style.blendIfFeather
+        )?.let { return it }
         if (!style.hasBlendIfActive()) return 1f
         val f = style.blendIfFeather.coerceAtLeast(0.01f)
         var a = 1f
@@ -1041,6 +1047,10 @@ object LayerStyleRenderer {
         }
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
+        if (com.example.engine.core.NativeRustCore.applyContourAlpha(px, lut) == true) {
+            bmp.setPixels(px, 0, w, 0, 0, w, h)
+            return
+        }
         for (i in px.indices) {
             val a = px[i] ushr 24
             if (a == 0) continue
@@ -1053,6 +1063,10 @@ object LayerStyleRenderer {
     private fun applyNoiseToAlpha(bmp: Bitmap, noise: Float) {
         val px = IntArray(bmp.width * bmp.height)
         bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        if (com.example.engine.core.NativeRustCore.applyNoiseAlpha(px, noise) == true) {
+            bmp.setPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            return
+        }
         for (i in px.indices) {
             val a = (px[i] ushr 24) and 0xFF
             if (a == 0) continue

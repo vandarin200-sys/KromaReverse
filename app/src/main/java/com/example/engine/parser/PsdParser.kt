@@ -622,6 +622,9 @@ object PsdParser {
         width: Int,
         height: Int
     ): ByteArray {
+        com.example.engine.core.NativeRustCore
+            .psdDecodeChannelPlane(compression, payload, width, height)
+            ?.let { return it }
         val pixelCount = width * height
         return when (compression) {
             0 -> {
@@ -661,13 +664,16 @@ object PsdParser {
         val gPlane = planes[1] ?: rPlane
         val bPlane = planes[2] ?: rPlane
         val aPlane = planes[-1]
-        val pixels = IntArray(width * height)
-        for (i in pixels.indices) {
-            val a = if (aPlane != null && i < aPlane.size) aPlane[i].toInt() and 0xFF else 255
-            val rr = rPlane[i].toInt() and 0xFF
-            val gg = if (i < gPlane.size) gPlane[i].toInt() and 0xFF else rr
-            val bb = if (i < bPlane.size) bPlane[i].toInt() and 0xFF else rr
-            pixels[i] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
+        val pixels = com.example.engine.core.NativeRustCore.psdBuildBitmapPixels(
+            rPlane, planes[1], planes[2], aPlane, width, height
+        ) ?: IntArray(width * height).also { out ->
+            for (i in out.indices) {
+                val a = if (aPlane != null && i < aPlane.size) aPlane[i].toInt() and 0xFF else 255
+                val rr = rPlane[i].toInt() and 0xFF
+                val gg = if (i < gPlane.size) gPlane[i].toInt() and 0xFF else rr
+                val bb = if (i < bPlane.size) bPlane[i].toInt() and 0xFF else rr
+                out[i] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
+            }
         }
         val rawBmp = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
         if (scale >= 0.999f) return rawBmp
@@ -692,18 +698,23 @@ object PsdParser {
     ): Bitmap {
         val defV = defaultColor.coerceIn(0, 255)
         val defArgb = Color.rgb(defV, defV, defV)
-        val fullPixels = IntArray(docW * docH) { defArgb }
-        for (y in 0 until mh) {
-            val dy = maskTop + y
-            if (dy !in 0 until docH) continue
-            val srcRow = y * mw
-            val dstRow = dy * docW
-            for (x in 0 until mw) {
-                val dx = maskLeft + x
-                if (dx !in 0 until docW) continue
-                val v = maskPlane[srcRow + x].toInt() and 0xFF
-                fullPixels[dstRow + dx] = Color.rgb(v, v, v)
+        val fullPixels = com.example.engine.core.NativeRustCore.psdBuildMaskPixels(
+            maskPlane, mw, mh, maskLeft, maskTop, defaultColor, docW, docH
+        ) ?: run {
+            val fallback = IntArray(docW * docH) { defArgb }
+            for (y in 0 until mh) {
+                val dy = maskTop + y
+                if (dy !in 0 until docH) continue
+                val srcRow = y * mw
+                val dstRow = dy * docW
+                for (x in 0 until mw) {
+                    val dx = maskLeft + x
+                    if (dx !in 0 until docW) continue
+                    val v = maskPlane[srcRow + x].toInt() and 0xFF
+                    fallback[dstRow + dx] = Color.rgb(v, v, v)
+                }
             }
+            fallback
         }
         val fullBmp = Bitmap.createBitmap(fullPixels, docW, docH, Bitmap.Config.ARGB_8888)
         if (docW == outW && docH == outH) return fullBmp

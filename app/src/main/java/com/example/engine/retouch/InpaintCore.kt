@@ -6,6 +6,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import com.example.engine.core.NativeRustCore
 
 /** One network forward pass. [image] is CHW RGB in 0..1, [mask] is 1 = fill. Returns CHW in 0..1 or 0..255. */
 internal fun interface InpaintRunner {
@@ -31,10 +32,14 @@ internal object InpaintCore {
     private const val EDGE_MISMATCH = 48f
 
     /** Extra mask growth that covers anti-aliased glyph edges, scaled to the image resolution. */
-    fun adaptiveDilatePx(width: Int, height: Int): Int = (min(width, height) / 400f).roundToInt().coerceIn(2, 6)
+    fun adaptiveDilatePx(width: Int, height: Int): Int {
+        NativeRustCore.inpaintDilatePx(width, height)?.let { return it }
+        return (min(width, height) / 400f).roundToInt().coerceIn(2, 6)
+    }
 
     /** 4-connected components. The queue grows as needed and doubles as the pixel list. */
     fun components(mask: BooleanArray, w: Int, h: Int): List<MaskComponent> {
+        NativeRustCore.inpaintComponentsPacked(mask, w, h)?.let { return decodeComponents(it) }
         val visited = BooleanArray(w * h)
         val out = ArrayList<MaskComponent>()
         var queue = IntArray(1024)
@@ -81,6 +86,7 @@ internal object InpaintCore {
      * scale so strokes stay sharp, even when the user painted the strip densely.
      */
     fun planWindows(rw: Int, rh: Int, hole: BooleanArray, netSize: Int): List<Window> {
+        NativeRustCore.inpaintPlanWindowsPacked(rw, rh, hole, netSize)?.let { return decodeWindows(it) }
         var minX = rw
         var minY = rh
         var maxX = -1
@@ -152,6 +158,9 @@ internal object InpaintCore {
         isCancelled: () -> Boolean = { false },
         onWindow: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Boolean {
+        NativeRustCore.inpaintRun(
+            rw, rh, hole, unknown, r, g, b, netSize, runner, isCancelled, onWindow
+        )?.let { return it }
         val n = rw * rh
         val pending = hole.copyOf(n)
         val outR = r.copyOf(n)
@@ -175,6 +184,42 @@ internal object InpaintCore {
             r[i] = outR[i]; g[i] = outG[i]; b[i] = outB[i]
         }
         return true
+    }
+
+    private fun decodeComponents(packed: IntArray): List<MaskComponent> {
+        if (packed.isEmpty()) return emptyList()
+        val count = packed[0].coerceAtLeast(0)
+        val out = ArrayList<MaskComponent>(count)
+        var cursor = 1
+        for (c in 0 until count) {
+            if (cursor + 5 > packed.size) break
+            val minX = packed[cursor]
+            val minY = packed[cursor + 1]
+            val maxX = packed[cursor + 2]
+            val maxY = packed[cursor + 3]
+            val len = packed[cursor + 4].coerceAtLeast(0)
+            cursor += 5
+            if (cursor + len > packed.size) break
+            out += MaskComponent(minX, minY, maxX, maxY, packed.copyOfRange(cursor, cursor + len))
+            cursor += len
+        }
+        return out
+    }
+
+    private fun decodeWindows(packed: IntArray): List<Window> {
+        if (packed.isEmpty()) return emptyList()
+        val count = packed[0].coerceAtLeast(0)
+        val out = ArrayList<Window>(count)
+        var cursor = 1
+        for (w in 0 until count) {
+            if (cursor + 7 > packed.size) break
+            out += Window(
+                packed[cursor], packed[cursor + 1], packed[cursor + 2],
+                packed[cursor + 3], packed[cursor + 4], packed[cursor + 5], packed[cursor + 6]
+            )
+            cursor += 7
+        }
+        return out
     }
 
     private fun hasPending(pending: BooleanArray, rw: Int, win: Window): Boolean {

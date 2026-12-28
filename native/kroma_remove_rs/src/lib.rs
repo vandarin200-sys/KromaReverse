@@ -265,6 +265,216 @@ struct MatchOffset {
     valid: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SynthesisTuning {
+    max_accept_err: f32,
+    max_donors: usize,
+    refine_steps: usize,
+    donor_weight: f32,
+    manga_directional: bool,
+    max_color_jump: f32,
+}
+
+impl Default for SynthesisTuning {
+    fn default() -> Self {
+        Self {
+            max_accept_err: 0.07,
+            max_donors: 128,
+            refine_steps: 0,
+            donor_weight: 0.90,
+            manga_directional: false,
+            max_color_jump: 0.58,
+        }
+    }
+}
+
+fn scan_line_endpoint(
+    known: &[f32],
+    remaining: &[bool],
+    excluded: &[bool],
+    w: usize,
+    h: usize,
+    x: isize,
+    y: isize,
+    dx: isize,
+    dy: isize,
+    max_scan: usize,
+) -> Option<(f32, [f32; 4])> {
+    let wi = w as isize;
+    let hi = h as isize;
+    let mut cx = x;
+    let mut cy = y;
+    for step in 1..=max_scan as isize {
+        cx += dx;
+        cy += dy;
+        if cx < 0 || cy < 0 || cx >= wi || cy >= hi {
+            return None;
+        }
+        let ni = (cy * wi + cx) as usize;
+        if remaining[ni] || excluded[ni] {
+            continue;
+        }
+        let p = ni * 4;
+        let a = known[p + 3];
+        if a <= 0.05 {
+            continue;
+        }
+        return Some((step as f32, [known[p], known[p + 1], known[p + 2], a]));
+    }
+    None
+}
+
+/// Directional interpolation for manga/line art: find opposite known boundary pixels along
+/// horizontal, vertical and diagonal axes. Only axes where both endpoints agree in color are
+/// used, so ink lines bridge cleanly instead of averaging black and white into grey blur.
+fn directional_line_base(
+    known: &[f32],
+    remaining: &[bool],
+    excluded: &[bool],
+    w: usize,
+    h: usize,
+    x: isize,
+    y: isize,
+    max_scan: usize,
+) -> Option<[f32; 4]> {
+    let axes: [((isize, isize), (isize, isize)); 4] = [
+        ((1, 0), (-1, 0)),
+        ((0, 1), (0, -1)),
+        ((1, 1), (-1, -1)),
+        ((1, -1), (-1, 1)),
+    ];
+    let mut best: Option<(f32, [f32; 4])> = None;
+    for (da, db) in axes {
+        let Some((dist_a, ca)) =
+            scan_line_endpoint(known, remaining, excluded, w, h, x, y, da.0, da.1, max_scan)
+        else {
+            continue;
+        };
+        let Some((dist_b, cb)) =
+            scan_line_endpoint(known, remaining, excluded, w, h, x, y, db.0, db.1, max_scan)
+        else {
+            continue;
+        };
+        let dr = ca[0] - cb[0];
+        let dg = ca[1] - cb[1];
+        let dbb = ca[2] - cb[2];
+        let diff_sq = dr * dr + dg * dg + dbb * dbb;
+        if diff_sq > 0.035 {
+            continue;
+        }
+        let sum = (dist_a + dist_b).max(1.0);
+        let wa = dist_b / sum;
+        let wb = dist_a / sum;
+        let color = [
+            ca[0] * wa + cb[0] * wb,
+            ca[1] * wa + cb[1] * wb,
+            ca[2] * wa + cb[2] * wb,
+            ca[3] * wa + cb[3] * wb,
+        ];
+        let score = diff_sq * 8.0 + sum * 0.0015;
+        if best.map_or(true, |(best_score, _)| score < best_score) {
+            best = Some((score, color));
+        }
+    }
+    best.map(|(_, color)| color)
+}
+
+/// Fast bounded harmonic fill for dust/small blemishes. Uses Gauss-Seidel with mild SOR so
+/// gradients across the hole stay smooth and aligned with the surrounding pixels.
+fn fast_spot_fill(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) {
+    let w = img.width;
+    let h = img.height;
+    let n = w * h;
+    if w < 3 || h < 3 || hole.len() != n || excluded.len() != n {
+        return;
+    }
+    seed_holes_from_nearest(img, hole, excluded);
+    let mut hole_idx: Vec<usize> = Vec::new();
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (w, 0usize, h, 0usize);
+    for i in 0..n {
+        if hole[i] && !excluded[i] {
+            let x = i % w;
+            let y = i / w;
+            if x < min_x { min_x = x; }
+            if x > max_x { max_x = x; }
+            if y < min_y { min_y = y; }
+            if y > max_y { max_y = y; }
+            hole_idx.push(i);
+        }
+    }
+    if hole_idx.is_empty() {
+        return;
+    }
+    let span = (max_x - min_x + 1).max(max_y - min_y + 1);
+    let iterations = (span * 2).clamp(24, 160);
+    let omega = 1.55f32;
+    let dirs: [(isize, isize, f32); 8] = [
+        (1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+        (1, 1, 0.5), (-1, 1, 0.5), (1, -1, 0.5), (-1, -1, 0.5),
+    ];
+    let wi = w as isize;
+    let hi = h as isize;
+    for _ in 0..iterations {
+        let mut max_change = 0.0f32;
+        for &idx in &hole_idx {
+            let x = (idx % w) as isize;
+            let y = (idx / w) as isize;
+            let mut sr = 0.0f32;
+            let mut sg = 0.0f32;
+            let mut sb = 0.0f32;
+            let mut sa = 0.0f32;
+            let mut sw = 0.0f32;
+            for &(dx, dy, base_w) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                if nx < 0 || ny < 0 || nx >= wi || ny >= hi {
+                    continue;
+                }
+                let ni = (ny * wi + nx) as usize;
+                if excluded[ni] {
+                    continue;
+                }
+                let np = ni * 4;
+                let a = img.data[np + 3];
+                if a <= 0.05 {
+                    continue;
+                }
+                let wt = base_w / ((dx * dx + dy * dy) as f32);
+                sr += img.data[np] * wt;
+                sg += img.data[np + 1] * wt;
+                sb += img.data[np + 2] * wt;
+                sa += a * wt;
+                sw += wt;
+            }
+            if sw <= 1e-6 {
+                continue;
+            }
+            let p = idx * 4;
+            let nr = (sr / sw).clamp(0.0, 1.0);
+            let ng = (sg / sw).clamp(0.0, 1.0);
+            let nb = (sb / sw).clamp(0.0, 1.0);
+            let na = (sa / sw).clamp(0.0, 1.0);
+            let next_r = (img.data[p] + omega * (nr - img.data[p])).clamp(0.0, 1.0);
+            let next_g = (img.data[p + 1] + omega * (ng - img.data[p + 1])).clamp(0.0, 1.0);
+            let next_b = (img.data[p + 2] + omega * (nb - img.data[p + 2])).clamp(0.0, 1.0);
+            let next_a = na.max(img.data[p + 3].min(1.0));
+            let change = (next_r - img.data[p]).abs()
+                + (next_g - img.data[p + 1]).abs()
+                + (next_b - img.data[p + 2]).abs();
+            if change > max_change {
+                max_change = change;
+            }
+            img.data[p] = next_r;
+            img.data[p + 1] = next_g;
+            img.data[p + 2] = next_b;
+            img.data[p + 3] = next_a;
+        }
+        if max_change < 0.0015 {
+            break;
+        }
+    }
+}
+
 /// Zero-speckle onion-peel exemplar synthesis.
 ///
 /// Fills the hole ring-by-ring from the real exterior boundary inward:
@@ -282,6 +492,7 @@ fn run_onion_peel_synthesis(
     neural_confidence: f32,
     half_patch: usize,
     grad_weight: f32,
+    tuning: SynthesisTuning,
 ) {
     let w = img.width;
     let h = img.height;
@@ -319,7 +530,7 @@ fn run_onion_peel_synthesis(
     // Build deterministic strided sample list (<= 48 candidates) covering the whole ROI evenly.
     let mut sampled_donors: Vec<(isize, isize)> = Vec::new();
     if !clean_donors.is_empty() {
-        let max_samples = 128usize;
+        let max_samples = tuning.max_donors.max(1);
         let stride = (clean_donors.len() / max_samples).max(1);
         for (idx, &pt) in clean_donors.iter().enumerate() {
             if idx % stride == 0 {
@@ -380,11 +591,9 @@ fn run_onion_peel_synthesis(
     let mut matches = vec![MatchOffset { sx: 0, sy: 0, valid: false }; n];
     let w_i = w as isize;
     let h_i = h as isize;
-    // A strict 0.045 threshold rejects nearly every real donor patch on colored manga,
-    // leaving only the harmonic average (visually a blur). Allow a moderately wider
-    // SSD range, but keep it below the level where donor snaps create visible seams
-    // between onion-peel layers (regression covered by the zero-speckle unit test).
-    let max_accept_err = 0.07f32;
+    // Per-mode accept threshold. Hybrid stays conservative to avoid seams; Manga/line art
+    // allows sharper donor patches, and PatchMatch allows texture-rich patches.
+    let max_accept_err = tuning.max_accept_err;
     let neural_mix = if neural_prior.is_some() {
         // Keep the learned prior conservative: on flat paper / speech bubbles it can
         // hallucinate a grey halo from text edges. Let coherent boundary + donor
@@ -451,7 +660,23 @@ fn run_onion_peel_synthesis(
             } else {
                 [known_snap[dp], known_snap[dp + 1], known_snap[dp + 2]]
             };
-            let base_a = if sw > 1e-5 { (sa / sw).max(0.0) } else { known_snap[dp + 3].max(1.0) };
+            let mut base_a = if sw > 1e-5 { (sa / sw).max(0.0) } else { known_snap[dp + 3].max(1.0) };
+
+            if tuning.manga_directional {
+                if let Some(dir_rgba) = directional_line_base(
+                    &known_snap,
+                    &remaining,
+                    excluded,
+                    w,
+                    h,
+                    x,
+                    y,
+                    64,
+                ) {
+                    base_rgb = [dir_rgba[0], dir_rgba[1], dir_rgba[2]];
+                    base_a = dir_rgba[3];
+                }
+            }
 
             if let Some(np) = neural_prior {
                 for c in 0..3 {
@@ -520,6 +745,43 @@ fn run_onion_peel_synthesis(
                 }
             }
 
+            // Local PatchMatch refinement around the best offset (aligns lines and patterns).
+            if tuning.refine_steps > 0 && best_err < f32::MAX && !sampled_donors.is_empty() {
+                for _ in 0..tuning.refine_steps {
+                    let mut step_sx = best_sx;
+                    let mut step_sy = best_sy;
+                    let mut step_err = best_err;
+                    for &(ox, oy) in &dirs8 {
+                        let csx = best_sx + ox;
+                        let csy = best_sy + oy;
+                        let e = patch_ssd(
+                            img,
+                            &known_grad,
+                            &invalid_donor,
+                            &remaining,
+                            x,
+                            y,
+                            csx,
+                            csy,
+                            hp,
+                            grad_weight,
+                        );
+                        if e < step_err {
+                            step_err = e;
+                            step_sx = csx;
+                            step_sy = csy;
+                        }
+                    }
+                    if step_err + 1e-7 < best_err {
+                        best_err = step_err;
+                        best_sx = step_sx;
+                        best_sy = step_sy;
+                    } else {
+                        break;
+                    }
+                }
+            }
+
             let mut out_rgb = base_rgb;
             let mut match_out = MatchOffset { sx: 0, sy: 0, valid: false };
             if best_err < max_accept_err {
@@ -530,8 +792,14 @@ fn run_onion_peel_synthesis(
                 let dg = known_snap[si + 1] - base_rgb[1];
                 let db = known_snap[si + 2] - base_rgb[2];
                 let color_jump = (dr * dr + dg * dg + db * db).sqrt();
-                if color_jump < 0.58 {
-                    let w_donor = 0.90 * quality;
+                if color_jump < tuning.max_color_jump {
+                    // Manga/PatchMatch trust accepted donor patches much more strongly so
+                    // repeated textures and crisp ink lines do not fade toward a harmonic average.
+                    let w_donor = if tuning.refine_steps > 0 {
+                        tuning.donor_weight * (0.95 + 0.05 * quality)
+                    } else {
+                        tuning.donor_weight * quality
+                    };
                     out_rgb[0] = clamp01(base_rgb[0] * (1.0 - w_donor) + known_snap[si] * w_donor);
                     out_rgb[1] = clamp01(base_rgb[1] * (1.0 - w_donor) + known_snap[si + 1] * w_donor);
                     out_rgb[2] = clamp01(base_rgb[2] * (1.0 - w_donor) + known_snap[si + 2] * w_donor);
@@ -704,6 +972,8 @@ fn run_poisson_seamless_blend(
     hole_mask: &[bool],
     excluded: &[bool],
     iterations: usize,
+    guidance_strength: f32,
+    guidance_clamp: f32,
 ) {
     let w = img.width;
     let h = img.height;
@@ -729,8 +999,9 @@ fn run_poisson_seamless_blend(
             for ch in 0..3 {
                 let lap = 4.0 * img.data[ci + ch]
                     - (img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch]);
-                // Dampen strong synthetic Laplacian so edges blend smoothly without noise growth
-                div_g[gi + ch] = lap.clamp(-0.35, 0.35) * 0.45;
+                // Dampen strong synthetic Laplacian for Hybrid/Spot, while keeping nearly
+                // full donor texture/lines for Manga and PatchMatch.
+                div_g[gi + ch] = (lap * guidance_strength).clamp(-guidance_clamp, guidance_clamp);
             }
         }
     }
@@ -885,13 +1156,98 @@ pub fn inpaint_roi(
         _ => config.poisson_iterations,
     };
 
-    // Tune PatchMatch + Poisson parameters per mode (manga preserves crisp lines, spot runs ultra-fast)
-    let (half_patch, grad_weight, poisson_iters, run_neural_prior, run_despeckle) = match resolved_mode {
-        RemoveMode::SpotFast => (2usize, 0.35f32, quality_poisson.min(14), false, true),
-        RemoveMode::MangaLine => (2usize, 0.90f32, quality_poisson.min(12), false, false),
-        RemoveMode::PatchMatch => (config.half_patch.max(3), 0.55f32, quality_poisson.min(20), false, false),
-        _ => (config.half_patch, config.gradient_weight, quality_poisson, true, true),
-    };
+    // Tune synthesis + Poisson parameters per mode.
+    const SPOT_FAST_MAX_PIXELS: usize = 2500;
+    let (
+        half_patch,
+        grad_weight,
+        poisson_iters,
+        run_neural_prior,
+        run_despeckle,
+        guidance,
+        guidance_clamp,
+        tuning,
+    ) = match resolved_mode {
+            RemoveMode::SpotFast => (
+                2usize,
+                0.35f32,
+                quality_poisson.min(14),
+                false,
+                true,
+                0.35f32,
+                0.12f32,
+                SynthesisTuning {
+                    max_accept_err: 0.07,
+                    max_donors: 96,
+                    refine_steps: 0,
+                    donor_weight: 0.90,
+                    manga_directional: false,
+                    max_color_jump: 0.58,
+                },
+            ),
+            RemoveMode::MangaLine => (
+                2usize,
+                0.90f32,
+                quality_poisson.min(8),
+                false,
+                false,
+                0.97f32,
+                3.5f32,
+                SynthesisTuning {
+                    max_accept_err: 0.12,
+                    max_donors: 160,
+                    refine_steps: 1,
+                    donor_weight: 0.98,
+                    manga_directional: true,
+                    max_color_jump: 1.5,
+                },
+            ),
+            RemoveMode::PatchMatch => (
+                config.half_patch.max(3),
+                0.55f32,
+                quality_poisson.min(10),
+                false,
+                false,
+                0.985f32,
+                4.0f32,
+                SynthesisTuning {
+                    max_accept_err: 0.10,
+                    max_donors: 192,
+                    refine_steps: 2,
+                    donor_weight: 1.0,
+                    manga_directional: true,
+                    max_color_jump: 2.0,
+                },
+            ),
+            _ => (
+                config.half_patch,
+                config.gradient_weight,
+                quality_poisson,
+                true,
+                true,
+                0.45f32,
+                0.1575f32,
+                SynthesisTuning::default(),
+            ),
+        };
+
+    // Small, low-detail blemishes take the fast harmonic path (with gentle seam cleanup).
+    if resolved_mode == RemoveMode::SpotFast && hole_count <= SPOT_FAST_MAX_PIXELS {
+        fast_spot_fill(img, hole_mask, excluded_donor);
+        harmonize_local_color(img, hole_mask, excluded_donor);
+        run_poisson_seamless_blend(
+            img,
+            hole_mask,
+            excluded_donor,
+            quality_poisson.min(8),
+            guidance,
+            guidance_clamp,
+        );
+        if run_despeckle {
+            despeckle_hole_3x3(img, hole_mask);
+        }
+        return "AI Rust · Spot Cepat";
+    }
 
     // Stage A: Seed hole pixels from nearest real boundary donor (zero stale object bleed)
     seed_holes_from_nearest(img, hole_mask, excluded_donor);
@@ -917,11 +1273,19 @@ pub fn inpaint_roi(
         neural_conf,
         half_patch,
         grad_weight,
+        tuning,
     );
 
     // Stage D: Color harmonization + stable precomputed-guidance Poisson blend + optional despeckle
     harmonize_local_color(img, hole_mask, excluded_donor);
-    run_poisson_seamless_blend(img, hole_mask, excluded_donor, poisson_iters);
+    run_poisson_seamless_blend(
+        img,
+        hole_mask,
+        excluded_donor,
+        poisson_iters,
+        guidance,
+        guidance_clamp,
+    );
     if run_despeckle {
         despeckle_hole_3x3(img, hole_mask);
     }
@@ -1250,6 +1614,117 @@ mod tests {
         assert!((img.data[210 * 4 + 1] - 0.8).abs() < 0.10);
         assert!(img.data[210 * 4 + 1] > img.data[210 * 4]);
         assert!(img.data[210 * 4 + 1] > img.data[210 * 4 + 2]);
+    }
+
+    fn make_image_with_hole(w: usize, h: usize, grad: impl Fn(usize, usize) -> [f32; 3], hole_rect: (usize, usize, usize, usize), garbage: [f32; 3]) -> (ImageRgba, Vec<bool>, Vec<bool>) {
+        let mut img = ImageRgba::new(w, h, 1.0);
+        let mut hole = vec![false; w * h];
+        let excluded = vec![false; w * h];
+        let (x0, y0, x1, y1) = hole_rect;
+        for y in 0..h {
+            for x in 0..w {
+                let p = img.idx(x, y);
+                let in_hole = x >= x0 && x < x1 && y >= y0 && y < y1;
+                let rgb = if in_hole { garbage } else { grad(x, y) };
+                img.data[p] = rgb[0];
+                img.data[p + 1] = rgb[1];
+                img.data[p + 2] = rgb[2];
+                hole[y * w + x] = in_hole;
+            }
+        }
+        (img, hole, excluded)
+    }
+
+    #[test]
+    fn spot_fast_fills_small_hole_smoothly_on_gradient() {
+        let w = 64usize;
+        let h = 64usize;
+        let (mut img, hole, excluded) = make_image_with_hole(
+            w, h,
+            |x, y| [0.15 + 0.7 * x as f32 / (w - 1) as f32, 0.25 + 0.5 * y as f32 / (h - 1) as f32, 0.45],
+            (28, 28, 36, 36),
+            [1.0, 0.0, 0.0],
+        );
+        let cfg = InpaintConfig { mode: RemoveMode::SpotFast, quality: 1, ..InpaintConfig::default() };
+        let tag = inpaint_roi(&mut img, &hole, &excluded, cfg, None);
+        assert_eq!(tag, "AI Rust · Spot Cepat");
+        let p = img.idx(32, 32);
+        let expect_r = 0.15 + 0.7 * 32.0 / 63.0;
+        let expect_g = 0.25 + 0.5 * 32.0 / 63.0;
+        assert!((img.data[p] - expect_r).abs() < 0.04, "R was {}", img.data[p]);
+        assert!((img.data[p + 1] - expect_g).abs() < 0.04, "G was {}", img.data[p + 1]);
+        assert!((img.data[p + 2] - 0.45).abs() < 0.04, "B was {}", img.data[p + 2]);
+        let mut max_diff = 0.0f32;
+        for y in 28..36 {
+            for x in 28..36 {
+                let q = img.idx(x, y);
+                if x + 1 < w {
+                    let r = img.idx(x + 1, y);
+                    for c in 0..3 {
+                        max_diff = max_diff.max((img.data[q + c] - img.data[r + c]).abs());
+                    }
+                }
+            }
+        }
+        assert!(max_diff < 0.06, "spot fill left a seam: {}", max_diff);
+    }
+
+    #[test]
+    fn manga_line_bridges_ink_line_without_grey_blur() {
+        let w = 96usize;
+        let h = 96usize;
+        let (mut img, hole, excluded) = make_image_with_hole(
+            w, h,
+            |_x, y| if (45..=51).contains(&y) { [0.04, 0.04, 0.05] } else { [0.97, 0.97, 0.97] },
+            (40, 32, 57, 65),
+            [0.9, 0.2, 0.2],
+        );
+        let cfg = InpaintConfig { mode: RemoveMode::MangaLine, quality: 2, ..InpaintConfig::default() };
+        let tag = inpaint_roi(&mut img, &hole, &excluded, cfg, None);
+        assert_eq!(tag, "AI Rust · Manga & Line Art");
+        let line_px = img.idx(48, 48);
+        let paper_px = img.idx(48, 36);
+        let line_luma = luma(img.data[line_px], img.data[line_px + 1], img.data[line_px + 2]);
+        let paper_luma = luma(img.data[paper_px], img.data[paper_px + 1], img.data[paper_px + 2]);
+        assert!(line_luma < 0.35, "ink line was blurred out, luma={}", line_luma);
+        assert!(paper_luma > 0.80, "paper was darkened, luma={}", paper_luma);
+    }
+
+    #[test]
+    fn patch_match_preserves_repeating_texture_contrast() {
+        let w = 96usize;
+        let h = 64usize;
+        let (mut img, hole, excluded) = make_image_with_hole(
+            w, h,
+            |x, _y| if (x / 4) % 2 == 0 { [0.12, 0.16, 0.22] } else { [0.86, 0.84, 0.78] },
+            (36, 20, 60, 44),
+            [0.5, 0.5, 0.5],
+        );
+        let cfg = InpaintConfig { mode: RemoveMode::PatchMatch, quality: 2, ..InpaintConfig::default() };
+        let tag = inpaint_roi(&mut img, &hole, &excluded, cfg, None);
+        assert_eq!(tag, "AI Rust · PatchMatch Tekstur");
+        let mut min_l = 1.0f32;
+        let mut max_l = 0.0f32;
+        let mut error = 0.0f32;
+        let mut count = 0.0f32;
+        for y in 22..42 {
+            for x in 38..58 {
+                let p = img.idx(x, y);
+                let l = luma(img.data[p], img.data[p + 1], img.data[p + 2]);
+                min_l = min_l.min(l);
+                max_l = max_l.max(l);
+                let expected = if (x / 4) % 2 == 0 {
+                    luma(0.12, 0.16, 0.22)
+                } else {
+                    luma(0.86, 0.84, 0.78)
+                };
+                error += (l - expected).abs();
+                count += 1.0;
+            }
+        }
+        assert!(max_l - min_l > 0.45, "texture contrast collapsed: {min_l}..{max_l}");
+        let mean_err = error / count;
+        assert!(mean_err < 0.12, "texture not aligned with pattern: mean err {mean_err}");
     }
 
     #[test]

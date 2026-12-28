@@ -7,8 +7,12 @@ pub mod adjust;
 pub mod blend;
 pub mod brush;
 pub mod filters;
+pub mod gif_encode;
+pub mod inpaint_core;
 pub mod psd_bin;
+pub mod psd_parse;
 pub mod retouch;
+pub mod shader_ops;
 pub mod text_script;
 
 #[cfg(target_os = "android")]

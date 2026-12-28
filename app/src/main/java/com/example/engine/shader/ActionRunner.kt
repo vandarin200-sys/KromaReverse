@@ -1122,6 +1122,7 @@ object ActionRunner {
     }
 
     private fun morphMask(src: BooleanArray, w: Int, h: Int, radius: Int, dilate: Boolean): BooleanArray {
+        com.example.engine.core.NativeRustCore.maskMorph(src, w, h, radius, dilate)?.let { return it }
         val r = radius.coerceIn(1, 32)
         val tmp = BooleanArray(w * h)
         val out = BooleanArray(w * h)
@@ -1200,6 +1201,9 @@ object ActionRunner {
 
     /** Downsamples a boolean selection mask; any source pixel in a destination cell marks that cell. */
     private fun downsampleMaskAnyHit(srcMask: BooleanArray, srcW: Int, srcH: Int, dstW: Int, dstH: Int): BooleanArray {
+        com.example.engine.core.NativeRustCore
+            .maskDownsampleAnyHit(srcMask, srcW, srcH, dstW, dstH)
+            ?.let { return it }
         val out = BooleanArray(dstW * dstH)
         for (y in 0 until dstH) {
             val y0 = (y.toLong() * srcH / dstH).toInt().coerceIn(0, srcH - 1)
