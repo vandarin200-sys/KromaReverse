@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: write
-  actions: read
 
 concurrency:
   group: kroma-release-${{ github.ref }}
@@ -254,8 +253,8 @@ jobs:
         run: |
           mkdir -p dist
           SRC_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
-          cp "$SRC_APK" dist/app-release.apk
-          APK="dist/app-release.apk"
+          APK="dist/KromaReverse-${TAG}.apk"
+          cp "$SRC_APK" "$APK"
           test -s "$APK"
           for ABI in arm64-v8a armeabi-v7a x86_64; do
             for LIB in libkroma_update_rs.so libkroma_update_jni.so libkroma_core_rs.so libkroma_remove_rs.so; do
@@ -264,19 +263,8 @@ jobs:
           done
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK"
-          sha256sum "$APK" | awk '{print $1 "  app-release.apk"}' > dist/app-release.apk.sha256
-          cat dist/app-release.apk.sha256
-
-      - name: Download debug APK from build run
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          mkdir -p dist/debug
-          gh run download "$RUN_ID" -n kromareverse-android-debug-apk -D dist/debug
-          DEBUG_APK="$(ls dist/debug/*.apk | head -n 1)"
-          cp "$DEBUG_APK" "dist/KromaReverse-${TAG}-debug.apk"
+          sha256sum "$APK" | awk -v name="KromaReverse-${TAG}.apk" '{print $1 "  " name}' > "dist/KromaReverse-${TAG}.apk.sha256"
+          cat "dist/KromaReverse-${TAG}.apk.sha256"
 
       - name: Generate changelog
         run: |
@@ -292,7 +280,7 @@ jobs:
             echo
             echo
             echo "---"
-            echo "Checksum APK (SHA-256): \`$(awk '{print $1}' dist/app-release.apk.sha256)\`"
+            echo "Checksum APK (SHA-256): \`$(awk '{print $1}' "dist/KromaReverse-${TAG}.apk.sha256")\`"
           } > changelog.md
           cat changelog.md
 
@@ -303,7 +291,8 @@ jobs:
           MANDATORY_UPDATE: ${{ vars.UPDATE_MANDATORY }}
         run: |
           python3 scripts/generate-update-metadata.py \
-            --apk dist/app-release.apk \
+            --apk "dist/KromaReverse-${TAG}.apk" \
+            --asset-name "KromaReverse-${TAG}.apk" \
             --version "$VERSION_NAME" \
             --version-code "$VERSION_CODE" \
             --release-type "$RELEASE_TYPE" \
@@ -325,10 +314,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ASSETS=(dist/app-release.apk dist/app-release.apk.sha256 dist/update.json)
-          if [ -f "dist/KromaReverse-${TAG}-debug.apk" ]; then
-            ASSETS+=("dist/KromaReverse-${TAG}-debug.apk")
-          fi
+          ASSETS=("dist/KromaReverse-${TAG}.apk" "dist/KromaReverse-${TAG}.apk.sha256" dist/update.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           elif [ "$PRERELEASE" = "true" ]; then
