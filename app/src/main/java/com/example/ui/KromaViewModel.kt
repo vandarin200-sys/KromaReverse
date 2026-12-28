@@ -4158,7 +4158,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 s.copy(localAiModels = models, activeOnnxModelId = autoOnnx)
             }
             // Warm the session off the UI thread so the first Remove stroke avoids model-load latency.
-            selectedPath?.let { path -> runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = false) } }
+            selectedPath?.let { path -> runCatching { OnnxLamaEngine.ensureSessionLoaded(path, _uiState.value.removeToolSettings.useNnapi) } }
         }
     }
 
@@ -4166,7 +4166,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (modelId == null) OnnxLamaEngine.release() else {
             val path = _uiState.value.localAiModels.firstOrNull { it.id == modelId && it.kind == LocalAiModelKind.LAMA_ONNX }?.filePath
             if (path != null) viewModelScope.launch(Dispatchers.IO) {
-                runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = true) }
+                runCatching { OnnxLamaEngine.ensureSessionLoaded(path, _uiState.value.removeToolSettings.useNnapi) }
             }
         }
         _uiState.update { it.copy(activeOnnxModelId = modelId) }
