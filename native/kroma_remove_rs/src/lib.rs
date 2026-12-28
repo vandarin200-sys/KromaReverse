@@ -590,41 +590,101 @@ fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
 
 /// Harmonizes mean RGB inside the reconstructed hole toward the surrounding unmasked collar.
 fn harmonize_local_color(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) {
-    let n = img.width * img.height;
-    let (mut r_in, mut g_in, mut b_in, mut n_in) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let (mut r_out, mut g_out, mut b_out, mut n_out) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for i in 0..n {
-        let p = i * 4;
-        if img.data[p + 3] <= 0.05 {
-            continue;
-        }
-        if hole[i] {
-            r_in += img.data[p] as f64;
-            g_in += img.data[p + 1] as f64;
-            b_in += img.data[p + 2] as f64;
-            n_in += 1.0;
-        } else if !excluded[i] {
-            r_out += img.data[p] as f64;
-            g_out += img.data[p + 1] as f64;
-            b_out += img.data[p + 2] as f64;
-            n_out += 1.0;
-        }
-    }
-    if n_in < 4.0 || n_out < 12.0 {
+    let w = img.width;
+    let h = img.height;
+    let n = w * h;
+    if w < 3 || h < 3 || hole.len() != n || excluded.len() != n {
         return;
     }
-    let dr = ((r_out / n_out) - (r_in / n_in)) as f32 * 0.42;
-    let dg = ((g_out / n_out) - (g_in / n_in)) as f32 * 0.42;
-    let db = ((b_out / n_out) - (b_in / n_in)) as f32 * 0.42;
 
-    for i in 0..n {
-        if !hole[i] {
+    // Estimate a robust color correction only from the actual inpaint boundary.
+    // Comparing the mean of the entire hole with the entire ROI is unsafe: large
+    // regions of unrelated scenery can shift a clean white/flat reconstruction.
+    let mut boundary_delta: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut distance = vec![u16::MAX; n];
+    let mut queue = std::collections::VecDeque::new();
+
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let i = y * w + x;
+            if !hole[i] || excluded[i] {
+                continue;
+            }
+            let neighbors = [i - 1, i + 1, i - w, i + w];
+            let mut sums = [0.0f32; 3];
+            let mut count = 0.0f32;
+            for ni in neighbors {
+                if hole[ni] || excluded[ni] || img.data[ni * 4 + 3] <= 0.05 {
+                    continue;
+                }
+                let p = ni * 4;
+                for ch in 0..3 {
+                    sums[ch] += img.data[p + ch];
+                }
+                count += 1.0;
+            }
+            if count > 0.0 {
+                let p = i * 4;
+                for ch in 0..3 {
+                    // Clip outliers caused by real edges/textures before robust median.
+                    boundary_delta[ch].push(((sums[ch] / count) - img.data[p + ch]).clamp(-0.12, 0.12));
+                }
+                distance[i] = 0;
+                queue.push_back(i);
+            }
+        }
+    }
+
+    if queue.is_empty() {
+        return;
+    }
+
+    // Median is much less sensitive to a dark letter edge or a single high-contrast
+    // texture sample than a global average.
+    let mut correction = [0.0f32; 3];
+    for ch in 0..3 {
+        let values = &mut boundary_delta[ch];
+        if values.is_empty() {
+            return;
+        }
+        values.sort_by(|a, b| a.total_cmp(b));
+        correction[ch] = values[values.len() / 2].clamp(-0.08, 0.08);
+    }
+
+    // Propagate distance inward and fade the correction over a narrow collar.
+    // The center of a large reconstruction is left to the inpainting algorithm.
+    const COLLAR_PX: u16 = 8;
+    while let Some(i) = queue.pop_front() {
+        let d = distance[i];
+        if d >= COLLAR_PX {
             continue;
         }
+        let x = i % w;
+        let y = i / w;
+        let neighbors = [
+            if x > 0 { Some(i - 1) } else { None },
+            if x + 1 < w { Some(i + 1) } else { None },
+            if y > 0 { Some(i - w) } else { None },
+            if y + 1 < h { Some(i + w) } else { None },
+        ];
+        for ni in neighbors.into_iter().flatten() {
+            if hole[ni] && !excluded[ni] && distance[ni] == u16::MAX {
+                distance[ni] = d.saturating_add(1);
+                queue.push_back(ni);
+            }
+        }
+    }
+
+    for i in 0..n {
+        let d = distance[i];
+        if d == u16::MAX || d >= COLLAR_PX || excluded[i] {
+            continue;
+        }
+        let fade = 1.0 - (d as f32 / COLLAR_PX as f32);
         let p = i * 4;
-        img.data[p] = clamp01(img.data[p] + dr);
-        img.data[p + 1] = clamp01(img.data[p + 1] + dg);
-        img.data[p + 2] = clamp01(img.data[p + 2] + db);
+        for ch in 0..3 {
+            img.data[p + ch] = clamp01(img.data[p + ch] + correction[ch] * fade);
+        }
     }
 }
 
@@ -1119,6 +1179,30 @@ mod tests {
         let corner = img.idx(2, 2);
         assert!((img.data[corner] - 0.25).abs() < 1e-4);
         assert!((img.data[corner + 2] - 0.85).abs() < 1e-4);
+    }
+ 
+    #[test]
+    fn local_harmonization_only_corrects_boundary_collar() {
+        let w = 24usize;
+        let h = 24usize;
+        let mut img = ImageRgba::new(w, h, 1.0);
+        let mut hole = vec![false; w * h];
+        let excluded = vec![false; w * h];
+        for y in 6..18 {
+            for x in 6..18 {
+                let i = y * w + x;
+                hole[i] = true;
+                let p = i * 4;
+                img.data[p] = 0.20;
+                img.data[p + 1] = 0.20;
+                img.data[p + 2] = 0.20;
+            }
+        }
+        harmonize_local_color(&mut img, &hole, &excluded);
+        let edge = (6 * w + 10) * 4;
+        let center = (12 * w + 12) * 4;
+        assert!(img.data[edge] > 0.20, "boundary collar was not corrected");
+        assert!((img.data[center] - 0.20).abs() < 1e-5, "center should not be globally color-shifted");
     }
 
     #[test]
