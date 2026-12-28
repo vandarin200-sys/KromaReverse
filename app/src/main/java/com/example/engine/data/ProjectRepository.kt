@@ -3,6 +3,7 @@ package com.example.engine.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.system.Os
 import com.example.engine.model.BlendMode
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
@@ -61,13 +62,11 @@ object ProjectRepository {
             stream.write(content.toByteArray(Charsets.UTF_8))
             stream.fd.sync()
         }
-        if (target.exists() && !target.delete()) {
+        try {
+            Os.rename(temp.absolutePath, target.absolutePath)
+        } catch (error: Throwable) {
             temp.delete()
-            throw IllegalStateException("Cannot replace ${target.name}")
-        }
-        if (!temp.renameTo(target)) {
-            temp.delete()
-            throw IllegalStateException("Cannot commit ${target.name}")
+            throw IllegalStateException("Cannot commit ${target.name}", error)
         }
     }
 
