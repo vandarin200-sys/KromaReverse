@@ -596,20 +596,30 @@ fun TextCanvasOverlay(
                 center = rotCenter,
                 style = Stroke(width = 1.3.dp.toPx())
             )
+            // Clear clockwise rotate glyph: open circular arrow with a distinct arrowhead.
+            val rotateIconRadius = 6.2.dp.toPx()
             drawArc(
                 color = AccentIvory,
-                startAngle = 30f,
-                sweepAngle = 290f,
+                startAngle = 42f,
+                sweepAngle = 278f,
                 useCenter = false,
-                topLeft = Offset(rotCenter.x - 5.5.dp.toPx(), rotCenter.y - 5.5.dp.toPx()),
-                size = Size(11.dp.toPx(), 11.dp.toPx()),
-                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                topLeft = Offset(rotCenter.x - rotateIconRadius, rotCenter.y - rotateIconRadius),
+                size = Size(rotateIconRadius * 2f, rotateIconRadius * 2f),
+                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            )
+            val arrowTip = Offset(rotCenter.x + 5.7.dp.toPx(), rotCenter.y - 5.0.dp.toPx())
+            drawLine(
+                color = AccentIvory,
+                start = arrowTip,
+                end = Offset(rotCenter.x + 2.1.dp.toPx(), rotCenter.y - 5.2.dp.toPx()),
+                strokeWidth = 1.8.dp.toPx(),
+                cap = StrokeCap.Round
             )
             drawLine(
                 color = AccentIvory,
-                start = Offset(rotCenter.x + 4.8.dp.toPx(), rotCenter.y + 2.8.dp.toPx()),
-                end = Offset(rotCenter.x + 6.4.dp.toPx(), rotCenter.y - 0.6.dp.toPx()),
-                strokeWidth = 1.6.dp.toPx(),
+                start = arrowTip,
+                end = Offset(rotCenter.x + 5.2.dp.toPx(), rotCenter.y - 1.5.dp.toPx()),
+                strokeWidth = 1.8.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
