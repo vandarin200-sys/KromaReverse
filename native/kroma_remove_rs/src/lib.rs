@@ -380,7 +380,10 @@ fn run_onion_peel_synthesis(
     let mut matches = vec![MatchOffset { sx: 0, sy: 0, valid: false }; n];
     let w_i = w as isize;
     let h_i = h as isize;
-    let max_accept_err = 0.045f32;
+    // A strict 0.045 threshold rejects nearly every real donor patch on colored manga,
+    // leaving only the harmonic average (visually a blur). Allow a wider SSD range;
+    // gradient-aware patch distance still rejects structurally unrelated candidates.
+    let max_accept_err = 0.14f32;
     let neural_mix = if neural_prior.is_some() {
         // Keep the learned prior conservative: on flat paper / speech bubbles it can
         // hallucinate a grey halo from text edges. Let coherent boundary + donor
@@ -526,7 +529,7 @@ fn run_onion_peel_synthesis(
                 let dg = known_snap[si + 1] - base_rgb[1];
                 let db = known_snap[si + 2] - base_rgb[2];
                 let color_jump = (dr * dr + dg * dg + db * db).sqrt();
-                if color_jump < 0.34 {
+                if color_jump < 0.58 {
                     let w_donor = 0.90 * quality;
                     out_rgb[0] = clamp01(base_rgb[0] * (1.0 - w_donor) + known_snap[si] * w_donor);
                     out_rgb[1] = clamp01(base_rgb[1] * (1.0 - w_donor) + known_snap[si + 1] * w_donor);
