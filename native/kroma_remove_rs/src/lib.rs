@@ -381,9 +381,10 @@ fn run_onion_peel_synthesis(
     let w_i = w as isize;
     let h_i = h as isize;
     // A strict 0.045 threshold rejects nearly every real donor patch on colored manga,
-    // leaving only the harmonic average (visually a blur). Allow a wider SSD range;
-    // gradient-aware patch distance still rejects structurally unrelated candidates.
-    let max_accept_err = 0.14f32;
+    // leaving only the harmonic average (visually a blur). Allow a moderately wider
+    // SSD range, but keep it below the level where donor snaps create visible seams
+    // between onion-peel layers (regression covered by the zero-speckle unit test).
+    let max_accept_err = 0.07f32;
     let neural_mix = if neural_prior.is_some() {
         // Keep the learned prior conservative: on flat paper / speech bubbles it can
         // hallucinate a grey halo from text edges. Let coherent boundary + donor
@@ -587,7 +588,7 @@ fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
                 // obvious salt-and-pepper noise. Keep the correction conservative:
                 // a pixel is changed only when it is a clear outlier from its 3x3
                 // neighborhood, and the median is blended rather than hard-replaced.
-                if (hole[idx] && (cur - med).abs() > 0.085) {
+                if hole[idx] && (cur - med).abs() > 0.085 {
                     img.data[p + ch] = clamp01(med * 0.82 + cur * 0.18);
                 }
             }
