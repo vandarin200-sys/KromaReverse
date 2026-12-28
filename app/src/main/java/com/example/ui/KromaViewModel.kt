@@ -3438,6 +3438,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: tm.activeLineIndex
             tm.copy(activePageNumber = pageNumber, activeLineIndex = firstIdx)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     fun selectScriptLine(lineIndex: Int, loadIntoEditor: Boolean = false) {
@@ -3635,6 +3636,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = tm.prefixes + prefix
             reparseTextManagement(tm, prefixes = next)
         }
+        syncActiveScriptLineToTextEditor()
         showHud("Prefix '${prefix.prefix}' ditambahkan")
     }
 
@@ -3643,6 +3645,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = tm.prefixes.map { if (it.id == updated.id) updated else it }
             reparseTextManagement(tm, prefixes = next)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     fun deleteScriptPrefix(prefixId: String) {
@@ -3650,6 +3653,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = tm.prefixes.filterNot { it.id == prefixId }
             reparseTextManagement(tm, prefixes = next)
         }
+        syncActiveScriptLineToTextEditor()
         showHud("Prefix dihapus")
     }
 
@@ -3658,6 +3662,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = tm.prefixes.map { if (it.id == prefixId) it.copy(enabled = !it.enabled) else it }
             reparseTextManagement(tm, prefixes = next)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     fun toggleScriptPrefixIgnored(prefixId: String) {
@@ -3665,6 +3670,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val next = tm.prefixes.map { if (it.id == prefixId) it.copy(ignored = !it.ignored) else it }
             reparseTextManagement(tm, prefixes = next)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     // --- Style Folders & Presets CRUD ---
@@ -3720,6 +3726,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             reparseTextManagement(tm, styles = nextStyles)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     fun duplicateTextStyle(styleId: String) {
@@ -3752,6 +3759,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } else tm.settings
             reparseTextManagement(tm, prefixes = nextPrefixes, styles = nextStyles, settings = nextSettings)
         }
+        syncActiveScriptLineToTextEditor()
         showHud("Style dihapus")
     }
 
@@ -3799,6 +3807,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val nextSettings = transform(tm.settings)
             reparseTextManagement(tm, settings = nextSettings)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     // --- TXT Script & JSON Styles Import/Export (SAF) ---
@@ -3865,6 +3874,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 styles = mergedStyles
             )
         }
+        syncActiveScriptLineToTextEditor()
         val missingNote = if (pack.unmatchedFontNames.isNotEmpty()) {
             " · ${pack.unmatchedFontNames.size} fon belum terpasang"
         } else ""
@@ -3972,6 +3982,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (linkedCount > 0) reparseTextManagement(tm, styles = nextStyles) else tm
         }
+        if (linkedCount > 0) syncActiveScriptLineToTextEditor()
     }
 
     fun exportTextStylesJsonUri(context: Context, uri: Uri) {
