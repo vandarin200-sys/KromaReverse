@@ -346,7 +346,7 @@ object OnnxLamaEngine {
             val opts = OrtSession.SessionOptions()
             return try {
                 opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
                 opts.setIntraOpNumThreads(cores)
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
@@ -523,7 +523,7 @@ object OnnxLamaEngine {
         maskBmp.recycle()
 
         if (cancelled?.get() == true) return false
-        onProgress?.invoke(0.45f, "Menjalankan inferensi LaMa AI (bisa 20–30 dtk di CPU)…")
+        onProgress?.invoke(0.45f, "AI sedang menyusun ulang tekstur dan detail…")
 
         var imgTensor: OnnxTensor? = null
         var maskTensor: OnnxTensor? = null
