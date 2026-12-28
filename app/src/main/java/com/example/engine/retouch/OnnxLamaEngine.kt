@@ -414,7 +414,12 @@ object OnnxLamaEngine {
         excludedContext: BooleanArray? = null,
         onProgress: ((Float, String) -> Unit)? = null
     ): Boolean {
-        if (rw <= 0 || rh <= 0 || holeMask.size < rw * rh) return false
+        val roiPixels = rw.toLong() * rh.toLong()
+        if (rw <= 0 || rh <= 0 || roiPixels <= 0L || roiPixels > 1_048_576L) return false
+        val n = roiPixels.toInt()
+        if (holeMask.size < n || colR.size < n || colG.size < n || colB.size < n || colA.size < n) return false
+        // Avoid quadratic temporary bitmap allocation for very long, thin selections.
+        if (max(rw, rh) > 1024) return false
         if (cancelled?.get() == true) return false
 
         val session: OrtSession
@@ -435,7 +440,6 @@ object OnnxLamaEngine {
         onProgress?.invoke(0.22f, "Menyiapkan input LaMa ${netSize}×${netSize}…")
 
         // Build ROI ARGB bitmap (pre-filled cleanly on hole pixels with mean neighbor color to avoid black bleed)
-        val n = rw * rh
         var sumR = 0L; var sumG = 0L; var sumB = 0L; var cnt = 0
         for (i in 0 until n) {
             if (!holeMask[i] && excludedContext?.get(i) != true && colA[i] > 16) {
@@ -573,7 +577,14 @@ object OnnxLamaEngine {
             runCatching { maskTensor?.close() }
         }
 
-        if (!ok || cancelled?.get() == true) return false
+        if (!ok || cancelled?.get() == true) {
+            if (!cancelled?.get() == true) {
+                synchronized(lock) {
+                    if (activeSession === session) releaseLocked()
+                }
+            }
+            return false
+        }
         onProgress?.invoke(0.82f, "Menyatukan tekstur, warna, dan tepi hasil rekonstruksi…")
 
         val outNetBmp = Bitmap.createBitmap(outNetPixels, netSize, netSize, Bitmap.Config.ARGB_8888)
