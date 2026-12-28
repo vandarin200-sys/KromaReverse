@@ -157,7 +157,7 @@ jobs:
             build --release -p kroma_core_rs -p kroma_remove_rs -p kroma_update_rs
 
       - name: Run JVM unit tests (KromaEngineTest, TextManagementTest, ResourceEfficiencyTest & UpdateSystemTest)
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.UpdateSystemTest" --stacktrace --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.UpdateSystemTest" --tests "com.example.PatchRemoveEngineTest" --tests "com.example.engine.retouch.InpaintCoreTest" --stacktrace --no-daemon
 
       - name: Build Debug APK (with Rust libs & C++ update helper)
         run: ./gradlew :app:assembleDebug -PenableUpdateCpp=true --stacktrace --no-daemon

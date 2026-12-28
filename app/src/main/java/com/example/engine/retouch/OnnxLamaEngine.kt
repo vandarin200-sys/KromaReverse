@@ -27,8 +27,8 @@ import kotlin.math.sqrt
  * - `output`: `[1, 3, 512, 512]` float32 in `[0.0, 255.0]` (or `[0.0, 1.0]`, auto-detected)
  *
  * Zero cloud calls, zero storage permissions: models live in app-private `filesDir/ai_models/`
- * or optional bundled `assets/models/`. Uses reusable direct FloatBuffers and supports clean
- * cancellation, NNAPI fallback to XNNPACK/CPU, and memory-pressure session eviction.
+ * or optional bundled `assets/models/`. Supports clean
+ * cancellation, NNAPI fallback to CPU, and memory-pressure session eviction.
  */
 object OnnxLamaEngine {
     const val MODEL_INPUT_SIZE = 512
@@ -47,9 +47,10 @@ object OnnxLamaEngine {
     private var activeOutputName: String = "output"
     private var activeModelSize: Int = MODEL_INPUT_SIZE
 
-    // Reusable direct buffers to minimize GC churn during repeated Remove strokes
-    private var reusableImageBuf: FloatBuffer? = null
-    private var reusableMaskBuf: FloatBuffer? = null
+    // Closing a session while `run` is executing crashes natively, so closing is deferred.
+    private var runningCount = 0
+    private val activeRunOptions = mutableSetOf<OrtSession.RunOptions>()
+    private val retiredSessions = mutableListOf<OrtSession>()
 
     fun modelsDir(context: Context): File =
         File(context.filesDir, MODELS_DIR).apply { if (!exists()) mkdirs() }
@@ -299,8 +300,14 @@ object OnnxLamaEngine {
                 error("File unduhan terlalu kecil atau terpotong (${downloaded / 1024L} KB).")
             }
 
+            onProgress(downloaded, downloaded, "Memverifikasi checksum model…")
+            spec.sha256?.let { expected ->
+                if (!sha256Of(tempFile).equals(expected, ignoreCase = true)) {
+                    error("Checksum SHA-256 model tidak cocok. File tidak disimpan.")
+                }
+            }
+
             onProgress(downloaded, downloaded, "Menyimpan model ke perangkat…")
-            if (destFile.exists()) destFile.delete()
             if (!tempFile.renameTo(destFile)) {
                 tempFile.copyTo(destFile, overwrite = true)
                 tempFile.delete()
@@ -319,6 +326,19 @@ object OnnxLamaEngine {
             runCatching { conn?.disconnect() }
             if (tempFile.exists()) tempFile.delete()
         }
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun isUsingNnapi(): Boolean = synchronized(lock) { activeSession != null && activeUseNnapi }
@@ -385,24 +405,27 @@ object OnnxLamaEngine {
         return true
     }
 
-    /** Releases native ONNX session & reusable buffers immediately on memory pressure / teardown. */
+    /** Releases the native ONNX session (after any in-flight run) on memory pressure / teardown. */
     fun release() = synchronized(lock) {
         releaseLocked()
     }
 
     private fun releaseLocked() {
-        runCatching { activeSession?.close() }
+        activeSession?.let { retiredSessions.add(it) }
         activeSession = null
         activeModelPath = null
-        reusableImageBuf = null
-        reusableMaskBuf = null
+        if (runningCount == 0) closeRetiredLocked()
+    }
+
+    private fun closeRetiredLocked() {
+        retiredSessions.forEach { runCatching { it.close() } }
+        retiredSessions.clear()
     }
 
     /**
-     * Runs optimized local LaMa ONNX inference strictly inside the cropped ROI (`rw x rh`).
-     * Automatically pads/crops a square context window, dilates the mask slightly to remove halo
-     * artifacts, executes 512×512 inference, harmonizes boundary luminance/color shift, and writes
-     * ONLY masked pixels back into [colR]/[colG]/[colB]/[colA].
+     * Runs local LaMa ONNX inference for one ROI. Window planning, resampling, color matching and
+     * compositing live in [InpaintCore]; ONLY pixels in [holeMask] are written back.
+     * [unknownContext] marks pixels (other text still to be removed) the model must not see.
      */
     fun inpaintRoi(
         rw: Int,
@@ -412,17 +435,13 @@ object OnnxLamaEngine {
         colG: IntArray,
         colB: IntArray,
         colA: IntArray,
-        featherPx: Int = 4,
         cancelled: AtomicBoolean? = null,
-        excludedContext: BooleanArray? = null,
+        unknownContext: BooleanArray? = null,
         onProgress: ((Float, String) -> Unit)? = null
     ): Boolean {
-        val roiPixels = rw.toLong() * rh.toLong()
-        if (rw <= 0 || rh <= 0 || roiPixels <= 0L || roiPixels > 2_359_296L) return false
-        val n = roiPixels.toInt()
+        if (rw <= 0 || rh <= 0) return false
+        val n = rw * rh
         if (holeMask.size < n || colR.size < n || colG.size < n || colB.size < n || colA.size < n) return false
-        // Avoid quadratic temporary bitmap allocation for very long, thin selections.
-        if (max(rw, rh) > 1536) return false
         if (cancelled?.get() == true) return false
 
         val session: OrtSession
@@ -431,254 +450,78 @@ object OnnxLamaEngine {
         val maskName: String
         val outName: String
         val netSize: Int
+        val options = OrtSession.RunOptions()
         synchronized(lock) {
-            session = activeSession ?: return false
-            env = ortEnv ?: return false
+            val current = activeSession
+            val currentEnv = ortEnv
+            if (current == null || currentEnv == null) {
+                options.close()
+                return false
+            }
+            session = current
+            env = currentEnv
             imgName = activeInputImageName
             maskName = activeInputMaskName
             outName = activeOutputName
             netSize = activeModelSize
+            runningCount++
+            activeRunOptions.add(options)
         }
 
-        onProgress?.invoke(0.22f, "Menyiapkan input LaMa ${netSize}×${netSize}…")
+        var failed = false
+        val unknown = BooleanArray(n) { unknownContext?.get(it) == true || colA[it] <= 16 }
+        var hasContext = false
+        for (i in 0 until n) if (!holeMask[i] && !unknown[i]) { hasContext = true; break }
 
-        // Estimate a clean fill colour from unmasked context.
-        var sumR = 0L; var sumG = 0L; var sumB = 0L; var cnt = 0
-        for (i in 0 until n) {
-            if (!holeMask[i] && excludedContext?.get(i) != true && colA[i] > 16) {
-                sumR += colR[i]; sumG += colG[i]; sumB += colB[i]; cnt++
+        val runner = InpaintRunner { image, mask ->
+            var imgTensor: OnnxTensor? = null
+            var maskTensor: OnnxTensor? = null
+            var results: OrtSession.Result? = null
+            try {
+                val side = netSize.toLong()
+                imgTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(image), longArrayOf(1L, 3L, side, side))
+                maskTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(mask), longArrayOf(1L, 1L, side, side))
+                results = session.run(mapOf(imgName to imgTensor, maskName to maskTensor), options)
+                val named = results.get(outName)
+                val tensor = (if (named.isPresent) named.get() else results.get(0)) as? OnnxTensor
+                tensor?.floatBuffer?.let { buffer -> FloatArray(buffer.remaining()).also { buffer.get(it) } }
+            } catch (_: Throwable) {
+                failed = true
+                null
+            } finally {
+                runCatching { results?.close() }
+                runCatching { imgTensor?.close() }
+                runCatching { maskTensor?.close() }
             }
         }
-        val fillR = if (cnt > 0) (sumR / cnt).toInt() else 128
-        val fillG = if (cnt > 0) (sumG / cnt).toInt() else 128
-        val fillB = if (cnt > 0) (sumB / cnt).toInt() else 128
 
-        // Keep geometry undistorted. Build the 512px tensor directly: no temporary ARGB
-        // bitmaps, scaled bitmaps, or full-size pixel/mask arrays.
-        val cropSide = max(rw, rh)
-        val padX = (cropSide - rw) / 2
-        val padY = (cropSide - rh) / 2
-        val planeSize = netSize * netSize
-        val imgBuf = ensureBuffer(reusableImageBuf, 3 * planeSize).also { reusableImageBuf = it }
-        val maskBuf = ensureBuffer(reusableMaskBuf, planeSize).also { reusableMaskBuf = it }
-        imgBuf.clear()
-        maskBuf.clear()
-
-        // One compact source plane is cheaper than several Bitmap/scale/getPixels copies,
-        // and lets the resampler use direct array reads in its hot loop.
-        val srcPixels = IntArray(cropSide * cropSide)
-        for (sy in 0 until cropSide) {
-            val ry = (sy - padY).coerceIn(0, rh - 1)
-            val srcRow = ry * rw
-            val dstRow = sy * cropSide
-            for (sx in 0 until cropSide) {
-                val rx = (sx - padX).coerceIn(0, rw - 1)
-                val ri = srcRow + rx
-                srcPixels[dstRow + sx] = if (holeMask[ri] || excludedContext?.get(ri) == true) {
-                    Color.rgb(fillR, fillG, fillB)
-                } else {
-                    Color.rgb(
-                        colR[ri].coerceIn(0, 255),
-                        colG[ri].coerceIn(0, 255),
-                        colB[ri].coerceIn(0, 255)
-                    )
+        return try {
+            val badge = if (isUsingNnapi()) "dengan akselerasi perangkat" else "di CPU"
+            val ok = hasContext && InpaintCore.inpaint(
+                rw, rh, holeMask, unknown, colR, colG, colB, netSize, runner,
+                isCancelled = { cancelled?.get() == true },
+                onWindow = { done, total ->
+                    val part = if (total > 1) " bagian ${done + 1}/$total" else ""
+                    onProgress?.invoke(done.toFloat() / total, "Menjalankan inferensi LaMa $badge$part…")
                 }
-            }
-        }
-
-        val inv255 = 1f / 255f
-        for (y in 0 until netSize) {
-            val sy = ((y + 0.5f) * cropSide / netSize - 0.5f).coerceIn(0f, (cropSide - 1).toFloat())
-            val sy0 = sy.toInt()
-            val sy1 = min(cropSide - 1, sy0 + 1)
-            val fy = sy - sy0
-            val insideY = sy >= padY && sy < padY + rh
-            for (x in 0 until netSize) {
-                val sx = ((x + 0.5f) * cropSide / netSize - 0.5f).coerceIn(0f, (cropSide - 1).toFloat())
-                val sx0 = sx.toInt()
-                val sx1 = min(cropSide - 1, sx0 + 1)
-                val fx = sx - sx0
-                val c00 = srcPixels[sy0 * cropSide + sx0]
-                val c10 = srcPixels[sy0 * cropSide + sx1]
-                val c01 = srcPixels[sy1 * cropSide + sx0]
-                val c11 = srcPixels[sy1 * cropSide + sx1]
-                val p = y * netSize + x
-                val sxNearest = (sx + 0.5f).toInt()
-                val syNearest = (sy + 0.5f).toInt()
-                val rx = (sxNearest - padX).coerceIn(0, rw - 1)
-                val ry = (syNearest - padY).coerceIn(0, rh - 1)
-                val ri = ry * rw + rx
-                val insideX = sxNearest >= padX && sxNearest < padX + rw
-                val insideYNearest = syNearest >= padY && syNearest < padY + rh
-                val masked = (insideX && insideYNearest && holeMask[ri]) || excludedContext?.get(ri) == true
-
-                val invFx = 1f - fx
-                val invFy = 1f - fy
-                val r0 = ((c00 ushr 16) and 255) * invFx + ((c10 ushr 16) and 255) * fx
-                val r1 = ((c01 ushr 16) and 255) * invFx + ((c11 ushr 16) and 255) * fx
-                val g0 = ((c00 ushr 8) and 255) * invFx + ((c10 ushr 8) and 255) * fx
-                val g1 = ((c01 ushr 8) and 255) * invFx + ((c11 ushr 8) and 255) * fx
-                val b0 = (c00 and 255) * invFx + (c10 and 255) * fx
-                val b1 = (c01 and 255) * invFx + (c11 and 255) * fx
-                imgBuf.put(p, if (masked) 0f else (r0 * invFy + r1 * fy) * inv255)
-                imgBuf.put(planeSize + p, if (masked) 0f else (g0 * invFy + g1 * fy) * inv255)
-                imgBuf.put(planeSize * 2 + p, if (masked) 0f else (b0 * invFy + b1 * fy) * inv255)
-                maskBuf.put(p, if (masked) 1f else 0f)
-            }
-        }
-        imgBuf.rewind()
-        maskBuf.rewind()
-
-        if (cancelled?.get() == true) return false
-        onProgress?.invoke(0.45f, if (isUsingNnapi()) "AI sedang merekonstruksi dengan akselerasi perangkat…" else "AI sedang merekonstruksi di CPU…")
-
-        var imgTensor: OnnxTensor? = null
-        var maskTensor: OnnxTensor? = null
-        var results: OrtSession.Result? = null
-        val outNetPixels = IntArray(planeSize)
-        val ok = try {
-            val imgShape = longArrayOf(1L, 3L, netSize.toLong(), netSize.toLong())
-            val maskShape = longArrayOf(1L, 1L, netSize.toLong(), netSize.toLong())
-            imgTensor = OnnxTensor.createTensor(env, imgBuf, imgShape)
-            maskTensor = OnnxTensor.createTensor(env, maskBuf, maskShape)
-            val inputs = mapOf(imgName to imgTensor, maskName to maskTensor)
-            results = session.run(inputs)
-            if (cancelled?.get() == true) return false
-
-            val rawOpt = results.get(outName)
-            val tensor = (if (rawOpt.isPresent) rawOpt.get() else results.get(0)) as? OnnxTensor
-                ?: return false
-            val outBuf = tensor.floatBuffer ?: return false
-            outBuf.rewind()
-            val totalFloats = outBuf.remaining()
-            if (totalFloats < 3 * planeSize) return false
-
-            // Auto-detect [0..255] (Carve/LaMa-ONNX) vs [0..1] normalized output range
-            var maxSample = 0f
-            val step = max(1, planeSize / 1024)
-            var idx = 0
-            while (idx < planeSize) {
-                val v = outBuf.get(idx)
-                if (v > maxSample) maxSample = v
-                idx += step
-            }
-            val scaleOut = if (maxSample <= 1.5f) 255f else 1f
-
-            for (p in 0 until planeSize) {
-                val r = (outBuf.get(p) * scaleOut).roundToInt().coerceIn(0, 255)
-                val g = (outBuf.get(planeSize + p) * scaleOut).roundToInt().coerceIn(0, 255)
-                val b = (outBuf.get(planeSize * 2 + p) * scaleOut).roundToInt().coerceIn(0, 255)
-                outNetPixels[p] = Color.rgb(r, g, b)
-            }
-            true
-        } catch (_: Throwable) {
-            false
+            )
+            if (ok) for (i in 0 until n) if (holeMask[i]) colA[i] = 255
+            ok
         } finally {
-            runCatching { results?.close() }
-            runCatching { imgTensor?.close() }
-            runCatching { maskTensor?.close() }
-        }
-
-        if (!ok || cancelled?.get() == true) {
-            if (cancelled?.get() != true) {
-                synchronized(lock) {
-                    if (activeSession === session) releaseLocked()
-                }
-            }
-            return false
-        }
-        onProgress?.invoke(0.82f, "Menyatukan tekstur, warna, dan tepi hasil rekonstruksi…")
-
-        // Bilinear sample the network output directly back into the ROI. This mirrors
-        // Bitmap's filtered resize while avoiding two more temporary native bitmaps.
-        val outRoiPx = IntArray(n)
-        val netScale = netSize.toFloat() / cropSide.toFloat()
-        for (y in 0 until rh) {
-            val ny = ((padY + y + 0.5f) * netScale - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
-            val y0 = ny.toInt()
-            val y1 = min(netSize - 1, y0 + 1)
-            val fy = ny - y0
-            for (x in 0 until rw) {
-                val nx = ((padX + x + 0.5f) * netScale - 0.5f).coerceIn(0f, (netSize - 1).toFloat())
-                val x0 = nx.toInt()
-                val x1 = min(netSize - 1, x0 + 1)
-                val fx = nx - x0
-                val c00 = outNetPixels[y0 * netSize + x0]
-                val c10 = outNetPixels[y0 * netSize + x1]
-                val c01 = outNetPixels[y1 * netSize + x0]
-                val c11 = outNetPixels[y1 * netSize + x1]
-                val invFx = 1f - fx
-                val invFy = 1f - fy
-                val r0 = ((c00 ushr 16) and 255) * invFx + ((c10 ushr 16) and 255) * fx
-                val r1 = ((c01 ushr 16) and 255) * invFx + ((c11 ushr 16) and 255) * fx
-                val g0 = ((c00 ushr 8) and 255) * invFx + ((c10 ushr 8) and 255) * fx
-                val g1 = ((c01 ushr 8) and 255) * invFx + ((c11 ushr 8) and 255) * fx
-                val b0 = (c00 and 255) * invFx + (c10 and 255) * fx
-                val b1 = (c01 and 255) * invFx + (c11 and 255) * fx
-                val r = (r0 * invFy + r1 * fy).roundToInt().coerceIn(0, 255)
-                val g = (g0 * invFy + g1 * fy).roundToInt().coerceIn(0, 255)
-                val b = (b0 * invFy + b1 * fy).roundToInt().coerceIn(0, 255)
-                outRoiPx[y * rw + x] = Color.rgb(r, g, b)
+            synchronized(lock) {
+                runningCount--
+                activeRunOptions.remove(options)
+                options.close()
+                // A genuine model failure drops the session; a user cancel keeps it warm.
+                if (failed && cancelled?.get() != true && activeSession === session) releaseLocked()
+                if (runningCount == 0) closeRetiredLocked()
             }
         }
+    }
 
-        // Gentle boundary collar color harmonization so resized output matches exact original exposure
-        var drSum = 0.0; var dgSum = 0.0; var dbSum = 0.0; var collarCnt = 0
-        for (y in 1 until rh - 1) {
-            val row = y * rw
-            for (x in 1 until rw - 1) {
-                val i = row + x
-                if (holeMask[i] || excludedContext?.get(i) == true || colA[i] <= 16) continue
-                val nearHole = holeMask[i - 1] || holeMask[i + 1] || holeMask[i - rw] || holeMask[i + rw]
-                if (!nearHole) continue
-                val pred = outRoiPx[i]
-                drSum += (colR[i] - Color.red(pred))
-                dgSum += (colG[i] - Color.green(pred))
-                dbSum += (colB[i] - Color.blue(pred))
-                collarCnt++
-            }
-        }
-        val biasR = if (collarCnt >= 8) (drSum / collarCnt).toFloat().coerceIn(-18f, 18f) else 0f
-        val biasG = if (collarCnt >= 8) (dgSum / collarCnt).toFloat().coerceIn(-18f, 18f) else 0f
-        val biasB = if (collarCnt >= 8) (dbSum / collarCnt).toFloat().coerceIn(-18f, 18f) else 0f
-
-        // Restore subtle high-frequency crispness when the 512px prediction was upscaled to a larger ROI
-        val upscaleRatio = cropSide.toFloat() / netSize.toFloat().coerceAtLeast(1f)
-        val sharpBoost = if (upscaleRatio > 1.05f) {
-            ((upscaleRatio - 1f) * 0.62f).coerceIn(0.16f, 0.62f)
-        } else {
-            0f
-        }
-        val outR = FloatArray(n) { Color.red(outRoiPx[it]).toFloat() }
-        val outG = FloatArray(n) { Color.green(outRoiPx[it]).toFloat() }
-        val outB = FloatArray(n) { Color.blue(outRoiPx[it]).toFloat() }
-
-        // Keep seam feather tight (1..2px) so original removed-object pixels never ghost back inside the hole
-        val alphaMask = buildInnerFeatherAlpha(holeMask, rw, rh, featherPx.coerceIn(1, 2))
-        val targetAlpha = if (cnt > 0) 255 else 0
-        for (y in 0 until rh) {
-            val row = y * rw
-            val yTop = max(0, y - 1) * rw
-            val yBot = min(rh - 1, y + 1) * rw
-            for (x in 0 until rw) {
-                val i = row + x
-                if (!holeMask[i]) continue
-                val t = alphaMask[i]
-                val xl = max(0, x - 1)
-                val xr = min(rw - 1, x + 1)
-                val blurR = (outR[yTop + x] + outR[yBot + x] + outR[row + xl] + outR[row + xr] + outR[i] * 2f) / 6f
-                val blurG = (outG[yTop + x] + outG[yBot + x] + outG[row + xl] + outG[row + xr] + outG[i] * 2f) / 6f
-                val blurB = (outB[yTop + x] + outB[yBot + x] + outB[row + xl] + outB[row + xr] + outB[i] * 2f) / 6f
-                val pr = (outR[i] + (outR[i] - blurR) * sharpBoost + biasR).coerceIn(0f, 255f)
-                val pg = (outG[i] + (outG[i] - blurG) * sharpBoost + biasG).coerceIn(0f, 255f)
-                val pb = (outB[i] + (outB[i] - blurB) * sharpBoost + biasB).coerceIn(0f, 255f)
-                colR[i] = (colR[i] * (1f - t) + pr * t).roundToInt().coerceIn(0, 255)
-                colG[i] = (colG[i] * (1f - t) + pg * t).roundToInt().coerceIn(0, 255)
-                colB[i] = (colB[i] * (1f - t) + pb * t).roundToInt().coerceIn(0, 255)
-                if (colA[i] < targetAlpha) colA[i] = max(colA[i], (targetAlpha * t).roundToInt())
-            }
-        }
-        return true
+    /** Interrupts in-flight `session.run` calls so Cancel does not wait for the model to finish. */
+    fun terminateActiveRuns() = synchronized(lock) {
+        activeRunOptions.forEach { runCatching { it.setTerminate(true) } }
     }
 
     /**
@@ -779,44 +622,5 @@ object OnnxLamaEngine {
             isGradientOrFlat = isGradientOrFlat,
             recommendedMode = recommended
         )
-    }
-
-    private fun ensureBuffer(current: FloatBuffer?, requiredFloats: Int): FloatBuffer {
-        if (current != null && current.capacity() >= requiredFloats) {
-            return current
-        }
-        return FloatBuffer.allocate(requiredFloats)
-    }
-
-    private fun buildInnerFeatherAlpha(holeMask: BooleanArray, rw: Int, rh: Int, featherPx: Int): FloatArray {
-        val n = rw * rh
-        val out = FloatArray(n) { if (holeMask[it]) 1f else 0f }
-        if (featherPx <= 1) return out
-        // Compute gentle inward ramp strictly inside the hole (1..featherPx)
-        val dist = IntArray(n) { if (holeMask[it]) featherPx + 1 else 0 }
-        for (y in 0 until rh) {
-            val row = y * rw
-            for (x in 0 until rw) {
-                val i = row + x
-                if (!holeMask[i]) continue
-                var d = dist[i]
-                if (x > 0) d = min(d, dist[i - 1] + 1)
-                if (y > 0) d = min(d, dist[i - rw] + 1)
-                dist[i] = d
-            }
-        }
-        for (y in rh - 1 downTo 0) {
-            val row = y * rw
-            for (x in rw - 1 downTo 0) {
-                val i = row + x
-                if (!holeMask[i]) continue
-                var d = dist[i]
-                if (x + 1 < rw) d = min(d, dist[i + 1] + 1)
-                if (y + 1 < rh) d = min(d, dist[i + rw] + 1)
-                dist[i] = d
-                out[i] = (d.toFloat() / featherPx.toFloat()).coerceIn(0.62f, 1f)
-            }
-        }
-        return out
     }
 }

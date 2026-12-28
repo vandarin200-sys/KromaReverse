@@ -1085,10 +1085,10 @@ mod android_jni {
                 continue;
             }
             let p = i * 4;
-            let a = (clamp01(img.data[p + 3]) * 255.0) as u32;
-            let r = (clamp01(img.data[p]) * 255.0) as u32;
-            let g = (clamp01(img.data[p + 1]) * 255.0) as u32;
-            let b = (clamp01(img.data[p + 2]) * 255.0) as u32;
+            let a = (clamp01(img.data[p + 3]) * 255.0 + 0.5) as u32;
+            let r = (clamp01(img.data[p]) * 255.0 + 0.5) as u32;
+            let g = (clamp01(img.data[p + 1]) * 255.0 + 0.5) as u32;
+            let b = (clamp01(img.data[p + 2]) * 255.0 + 0.5) as u32;
             argb[i] = ((a << 24) | (r << 16) | (g << 8) | b) as i32;
         }
 
