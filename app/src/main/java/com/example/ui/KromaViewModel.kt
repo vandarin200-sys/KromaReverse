@@ -4149,17 +4149,26 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
             val models = OnnxLamaEngine.listAvailableModels(ctx)
+            var selectedPath: String? = null
             _uiState.update { s ->
                 val activeId = s.activeOnnxModelId
                 val stillValid = activeId != null && models.any { it.id == activeId && it.kind == LocalAiModelKind.LAMA_ONNX }
                 val autoOnnx = if (stillValid) activeId else models.firstOrNull { it.kind == LocalAiModelKind.LAMA_ONNX }?.id
+                selectedPath = models.firstOrNull { it.id == autoOnnx && it.kind == LocalAiModelKind.LAMA_ONNX }?.filePath
                 s.copy(localAiModels = models, activeOnnxModelId = autoOnnx)
             }
+            // Warm the session off the UI thread so the first Remove stroke avoids model-load latency.
+            selectedPath?.let { path -> runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = true) } }
         }
     }
 
     fun selectActiveOnnxModel(modelId: String?) {
-        if (modelId == null) OnnxLamaEngine.release()
+        if (modelId == null) OnnxLamaEngine.release() else {
+            val path = _uiState.value.localAiModels.firstOrNull { it.id == modelId && it.kind == LocalAiModelKind.LAMA_ONNX }?.filePath
+            if (path != null) viewModelScope.launch(Dispatchers.IO) {
+                runCatching { OnnxLamaEngine.ensureSessionLoaded(path, useNnapi = true) }
+            }
+        }
         _uiState.update { it.copy(activeOnnxModelId = modelId) }
         val name = _uiState.value.localAiModels.firstOrNull { it.id == modelId }?.name ?: "Hybrid Rust Lokal"
         showHud("Mesin AI: $name")
