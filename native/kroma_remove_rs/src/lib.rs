@@ -583,8 +583,12 @@ fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
                 vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let med = vals[4];
                 let cur = src[p + ch];
-                if (cur - med).abs() > 0.14 {
-                    img.data[p + ch] = med * 0.72 + cur * 0.28;
+                // Catch smaller isolated jumps left by Poisson blending as well as
+                // obvious salt-and-pepper noise. Keep the correction conservative:
+                // a pixel is changed only when it is a clear outlier from its 3x3
+                // neighborhood, and the median is blended rather than hard-replaced.
+                if (hole[idx] && (cur - med).abs() > 0.085) {
+                    img.data[p + ch] = clamp01(med * 0.82 + cur * 0.18);
                 }
             }
         }
