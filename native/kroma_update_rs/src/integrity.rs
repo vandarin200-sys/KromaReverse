@@ -138,7 +138,7 @@ mod tests {
         assert!(!is_valid_sha256_hex("abc"));
         assert!(!is_valid_sha256_hex(&"g".repeat(64)));
         assert_eq!(
-            normalize_sha256_hex(&"ABCDEF".repeat(10) + "ABCD").unwrap(),
+            normalize_sha256_hex(&("ABCDEF".repeat(10) + "ABCD")).unwrap(),
             "abcdef".repeat(10) + "abcd"
         );
         assert_eq!(normalize_sha256_hex("short"), Err(UpdateError::InvalidHash));
