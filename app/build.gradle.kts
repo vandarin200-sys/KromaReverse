@@ -75,7 +75,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Robolectric downloads Android SDK jars at test runtime using HttpURLConnection,
+      // bypassing Gradle's repository/proxy configuration. Use Maven Central's canonical
+      // endpoint instead of repo1.maven.org to avoid intermittent CI connection failures.
+      all {
+        it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        it.systemProperty("robolectric.dependency.repo.id", "central")
+      }
+    }
+  }
   // Unified pixel runtime is pure Rust (`libkroma_core_rs.so` + `libkroma_remove_rs.so` +
   // `libkroma_update_rs.so`). C++ via NDK is used only for the small auto-update helper
   // (`libkroma_update_jni.so`), enabled with `-PenableUpdateCpp=true` (release workflow does this).
