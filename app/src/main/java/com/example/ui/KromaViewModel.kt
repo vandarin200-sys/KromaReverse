@@ -3351,16 +3351,36 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Keep the active canvas text editor in sync with the currently selected script line.
+     * The management tabs own a separate script state; without this bridge, edits are only
+     * visible in the script/queue UI and the canvas keeps rendering the previous editor text
+     * until the user presses Smart Insert manually.
+     */
+    private fun syncActiveScriptLineToTextEditor() {
+        val snapshot = _uiState.value
+        val editor = snapshot.activeTextEditor ?: return
+        val doc = snapshot.document ?: return
+        val tm = snapshot.textManagement
+        val line = tm.activeLine ?: return
+        if (line.isPageHeader || line.isBlank || line.isIgnored) return
+        updateTextEditor { current ->
+            buildSmartTextStateForLine(current, line, tm, doc.width)
+        }
+    }
+
     fun updateFullScript(rawScript: String) {
         updateTextManagement { tm ->
             reparseTextManagement(tm, rawScript = rawScript)
         }
+        syncActiveScriptLineToTextEditor()
     }
 
     fun pasteFullScript(rawScript: String) {
         updateTextManagement { tm ->
             reparseTextManagement(tm, rawScript = rawScript)
         }
+        syncActiveScriptLineToTextEditor()
         val (lineCount, charCount) = TextScriptEngine.scriptStats(rawScript)
         showHud("Naskah dimuat · $lineCount baris, $charCount karakter")
     }
@@ -3388,6 +3408,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (count > 0) {
             updateTextManagement { cur -> reparseTextManagement(cur, rawScript = updated) }
+            syncActiveScriptLineToTextEditor()
             showHud("$count teks berhasil diganti")
         } else {
             showHud("Kata tidak ditemukan")
