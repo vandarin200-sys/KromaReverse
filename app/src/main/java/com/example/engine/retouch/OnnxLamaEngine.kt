@@ -41,6 +41,7 @@ object OnnxLamaEngine {
     private var activeSession: OrtSession? = null
     private var activeModelPath: String? = null
     private var activeUseNnapi: Boolean = false
+    private var activeRequestedNnapi: Boolean = false
     private var activeInputImageName: String = "image"
     private var activeInputMaskName: String = "mask"
     private var activeOutputName: String = "output"
@@ -334,7 +335,7 @@ object OnnxLamaEngine {
     fun ensureSessionLoaded(modelPath: String, useNnapi: Boolean): Boolean = synchronized(lock) {
         val file = File(modelPath)
         if (!file.isFile || file.length() < 64L) return false
-        if (activeSession != null && activeModelPath == modelPath && activeUseNnapi == useNnapi) {
+        if (activeSession != null && activeModelPath == modelPath && activeRequestedNnapi == useNnapi) {
             return true
         }
         releaseLocked()
@@ -380,6 +381,7 @@ object OnnxLamaEngine {
         activeSession = session
         activeModelPath = modelPath
         activeUseNnapi = sessionUsesNnapi
+        activeRequestedNnapi = useNnapi
         return true
     }
 
@@ -416,11 +418,11 @@ object OnnxLamaEngine {
         onProgress: ((Float, String) -> Unit)? = null
     ): Boolean {
         val roiPixels = rw.toLong() * rh.toLong()
-        if (rw <= 0 || rh <= 0 || roiPixels <= 0L || roiPixels > 1_048_576L) return false
+        if (rw <= 0 || rh <= 0 || roiPixels <= 0L || roiPixels > 2_359_296L) return false
         val n = roiPixels.toInt()
         if (holeMask.size < n || colR.size < n || colG.size < n || colB.size < n || colA.size < n) return false
         // Avoid quadratic temporary bitmap allocation for very long, thin selections.
-        if (max(rw, rh) > 1024) return false
+        if (max(rw, rh) > 1536) return false
         if (cancelled?.get() == true) return false
 
         val session: OrtSession
@@ -645,7 +647,7 @@ object OnnxLamaEngine {
         val sharpBoost = if (upscaleRatio > 1.05f) {
             ((upscaleRatio - 1f) * 0.62f).coerceIn(0.16f, 0.62f)
         } else {
-            0.12f
+            0f
         }
         val outR = FloatArray(n) { Color.red(outRoiPx[it]).toFloat() }
         val outG = FloatArray(n) { Color.green(outRoiPx[it]).toFloat() }

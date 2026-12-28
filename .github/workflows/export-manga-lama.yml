@@ -1,0 +1,39 @@
+name: Export AnimeMangaInpainting ONNX
+
+on:
+  push:
+    branches: [fix/retouch-ai-speed-quality]
+    paths:
+      - tools/export_manga_lama.py
+      - .github/workflows/export-manga-lama.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install onnx==1.17.0 onnxruntime==1.20.1 "numpy<2"
+      - run: curl -fL --retry 3 -o model.ckpt https://huggingface.co/dreMaz/AnimeMangaInpainting/resolve/main/lama_large_512px.ckpt
+      - run: python tools/export_manga_lama.py model.ckpt anime_manga_lama_fp32.onnx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anime-manga-lama-onnx
+          path: anime_manga_lama_fp32.onnx
+          retention-days: 30
+      - name: Publish model as a pre-release (never "latest", ignored by the app updater)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view manga-lama-v1 >/dev/null 2>&1 || gh release create manga-lama-v1 --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "AnimeMangaInpainting ONNX" \
+            --notes "ONNX export of dreMaz/AnimeMangaInpainting (MIT): https://huggingface.co/dreMaz/AnimeMangaInpainting"
+          gh release upload manga-lama-v1 anime_manga_lama_fp32.onnx --clobber

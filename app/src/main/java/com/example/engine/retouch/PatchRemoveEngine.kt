@@ -28,6 +28,8 @@ import kotlin.math.sqrt
  */
 object PatchRemoveEngine {
 
+    private const val LAMA_MASK_DILATE_PX = 3
+
     data class StrokeUndoTile(
         val layerId: String,
         val previousBitmap: Bitmap
@@ -220,11 +222,21 @@ object PatchRemoveEngine {
         }
         val w = source.width
         val h = source.height
-        val effectiveMask = if (settings.expandPx != 0) {
-            applyMorphology(mask, w, h, settings.expandPx.coerceIn(-12, 16))
-        } else {
-            mask
+        val lamaCandidatePath = activeOnnxModelPath?.takeIf { it.isNotBlank() }
+        val lamaRequested = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX ||
+            settings.algorithmMode == RemoveAlgorithmMode.HYBRID ||
+            settings.algorithmMode == RemoveAlgorithmMode.AUTO
+
+        // Lazy-load ONNX LaMa session only if user actually installed a model and requested an AI mode
+        var lamaReady = false
+        if (lamaCandidatePath != null && lamaRequested) {
+            onProgress?.invoke(0.10f, "Memuat model LaMa AI lokal…", "LaMa ONNX")
+            lamaReady = OnnxLamaEngine.ensureSessionLoaded(lamaCandidatePath, settings.useNnapi)
         }
+
+        // LaMa needs the mask to cover anti-aliased edges, otherwise the removed object leaves a halo.
+        val expandPx = settings.expandPx.coerceIn(-12, 16) + if (lamaReady) LAMA_MASK_DILATE_PX else 0
+        val effectiveMask = if (expandPx != 0) applyMorphology(mask, w, h, expandPx) else mask
 
         val components = splitConnectedComponents(effectiveMask, w, h)
         if (components.isEmpty()) return RemoveOutput(source, emptyAnalysis)
@@ -244,23 +256,11 @@ object PatchRemoveEngine {
             ctxScaled.recycle()
         }
 
-        val lamaCandidatePath = activeOnnxModelPath?.takeIf { it.isNotBlank() }
-        val lamaRequested = settings.algorithmMode == RemoveAlgorithmMode.LAMA_ONNX ||
-            settings.algorithmMode == RemoveAlgorithmMode.HYBRID ||
-            settings.algorithmMode == RemoveAlgorithmMode.AUTO
-
         var lastAnalysis = emptyAnalysis
         var lastMetrics: RegionMetrics? = null
         val engineLabels = LinkedHashSet<String>()
         val featherPx = settings.featherPx.coerceIn(1, 12)
         val quality = settings.qualityPreset
-
-        // Lazy-load ONNX LaMa session only if user actually installed a model and requested an AI mode
-        var lamaReady = false
-        if (lamaCandidatePath != null && lamaRequested) {
-            onProgress?.invoke(0.10f, "Memuat model LaMa AI lokal…", "LaMa ONNX")
-            lamaReady = OnnxLamaEngine.ensureSessionLoaded(lamaCandidatePath, settings.useNnapi)
-        }
 
         val totalComps = components.size
         for ((compIdx, comp) in components.withIndex()) {
@@ -276,10 +276,22 @@ object PatchRemoveEngine {
             val holeH = comp.maxY - comp.minY + 1
             val padBase = max(44, min(140, max(holeW, holeH) / 2 + 32))
             val pad = padBase.coerceAtMost(max(44, quality.maxContextDim / 6))
-            val rx0 = max(0, comp.minX - pad)
-            val ry0 = max(0, comp.minY - pad)
-            val rx1 = min(w - 1, comp.maxX + pad)
-            val ry1 = min(h - 1, comp.maxY + pad)
+            var rx0 = max(0, comp.minX - pad)
+            var ry0 = max(0, comp.minY - pad)
+            var rx1 = min(w - 1, comp.maxX + pad)
+            var ry1 = min(h - 1, comp.maxY + pad)
+            if (lamaReady) {
+                val wantW = min(OnnxLamaEngine.MODEL_INPUT_SIZE, w)
+                if (rx1 - rx0 + 1 < wantW) {
+                    rx0 = (rx0 - (wantW - (rx1 - rx0 + 1)) / 2).coerceIn(0, w - wantW)
+                    rx1 = rx0 + wantW - 1
+                }
+                val wantH = min(OnnxLamaEngine.MODEL_INPUT_SIZE, h)
+                if (ry1 - ry0 + 1 < wantH) {
+                    ry0 = (ry0 - (wantH - (ry1 - ry0 + 1)) / 2).coerceIn(0, h - wantH)
+                    ry1 = ry0 + wantH - 1
+                }
+            }
             val rw = rx1 - rx0 + 1
             val rh = ry1 - ry0 + 1
             val roiSize = rw * rh
@@ -442,8 +454,14 @@ object PatchRemoveEngine {
                 lastMetrics = metrics
 
                 val effectiveMode = if (settings.algorithmMode == RemoveAlgorithmMode.AUTO) {
-                    // Manga/illustration benefits from contour-first reconstruction to protect ink lines and screentone.
-                    if (metrics.isMangaLike) RemoveAlgorithmMode.MANGA_LINE else metrics.recommendedMode
+                    // With a model loaded, only tiny spots, flat areas and screentone stay on the classic engines.
+                    val classicIsEnough = metrics.isHalftoneLike || metrics.isGradientOrFlat ||
+                        (metrics.isSmallSpot && !metrics.isMangaLike)
+                    when {
+                        lamaReady && !classicIsEnough -> RemoveAlgorithmMode.LAMA_ONNX
+                        metrics.isMangaLike -> RemoveAlgorithmMode.MANGA_LINE
+                        else -> metrics.recommendedMode
+                    }
                 } else {
                     settings.algorithmMode
                 }
@@ -599,39 +617,29 @@ object PatchRemoveEngine {
     fun applyMorphology(mask: BooleanArray, w: Int, h: Int, deltaPx: Int): BooleanArray {
         val steps = abs(deltaPx).coerceAtMost(16)
         if (steps == 0 || mask.size != w * h) return mask
-        val dilate = deltaPx > 0
-        var src = mask.copyOf()
-        var dst = BooleanArray(w * h)
-        repeat(steps) {
-            for (y in 0 until h) {
-                val row = y * w
-                val y0 = max(0, y - 1)
-                val y1 = min(h - 1, y + 1)
-                for (x in 0 until w) {
-                    val x0 = max(0, x - 1)
-                    val x1 = min(w - 1, x + 1)
-                    var out = if (dilate) false else true
-                    outer@ for (ny in y0..y1) {
-                        val nRow = ny * w
-                        for (nx in x0..x1) {
-                            val v = src[nRow + nx]
-                            if (dilate && v) {
-                                out = true
-                                break@outer
-                            } else if (!dilate && !v) {
-                                out = false
-                                break@outer
-                            }
-                        }
-                    }
-                    dst[row + x] = out
-                }
+        // Dilate looks for any set pixel, erode for any clear pixel; one row pass + one column pass.
+        val target = deltaPx > 0
+        val rows = BooleanArray(w * h)
+        val out = BooleanArray(w * h)
+        spreadLines(mask, rows, target, lines = h, length = w, lineStep = w, step = 1, radius = steps)
+        spreadLines(rows, out, target, lines = w, length = h, lineStep = 1, step = w, radius = steps)
+        return out
+    }
+
+    private fun spreadLines(
+        src: BooleanArray, dst: BooleanArray, target: Boolean,
+        lines: Int, length: Int, lineStep: Int, step: Int, radius: Int
+    ) {
+        for (line in 0 until lines) {
+            val base = line * lineStep
+            var hits = 0
+            for (k in 0 until min(radius, length)) if (src[base + k * step] == target) hits++
+            for (k in 0 until length) {
+                if (k + radius < length && src[base + (k + radius) * step] == target) hits++
+                if (k - radius - 1 >= 0 && src[base + (k - radius - 1) * step] == target) hits--
+                dst[base + k * step] = if (hits > 0) target else !target
             }
-            val tmp = src
-            src = dst
-            dst = tmp
         }
-        return src
     }
 
     /** Splits disconnected brushed holes into compact bounding boxes (capped at 12 largest). */
