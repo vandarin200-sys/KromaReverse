@@ -320,6 +320,8 @@ object OnnxLamaEngine {
         }
     }
 
+    fun isUsingNnapi(): Boolean = synchronized(lock) { activeSession != null && activeUseNnapi }
+
     fun hasActiveOnnxModelLoaded(): Boolean = synchronized(lock) {
         activeSession != null && activeModelPath != null
     }
@@ -342,28 +344,26 @@ object OnnxLamaEngine {
             return false
         }
 
-        fun tryOpen(withNnapi: Boolean): OrtSession? {
+        fun tryOpen(withNnapi: Boolean): Pair<OrtSession, Boolean>? {
             val opts = OrtSession.SessionOptions()
+            var nnapiEnabled = false
             return try {
                 opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
                 opts.setIntraOpNumThreads(cores)
                 opts.setInterOpNumThreads(1)
                 opts.setMemoryPatternOptimization(true)
                 if (withNnapi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    runCatching { opts.addNnapi() }
+                    try { opts.addNnapi(); nnapiEnabled = true } catch (_: Throwable) { nnapiEnabled = false }
                 }
-                env.createSession(modelPath, opts)
-            } catch (_: Throwable) {
-                null
-            } finally {
-                runCatching { opts.close() }
-            }
+                env.createSession(modelPath, opts)?.let { it to nnapiEnabled }
+            } catch (_: Throwable) { null } finally { runCatching { opts.close() } }
         }
 
-        // Try NNAPI if requested; automatically fall back to reliable CPU/XNNPACK if LaMa FFC ops fail on NPU
-        val session = if (useNnapi) tryOpen(true) ?: tryOpen(false) else tryOpen(false)
-        if (session == null) return false
+        // Prefer NNAPI when available; safely fall back to CPU otherwise.
+        val opened = if (useNnapi) tryOpen(true) ?: tryOpen(false) else tryOpen(false)
+        val session = opened?.first ?: return false
+        val sessionUsesNnapi = opened.second
 
         // Introspect tensor names (handles Carve/LaMa-ONNX, MI-GAN, MAT/ZITS exports cleanly)
         val inputNames = session.inputNames.toList()
@@ -377,7 +377,7 @@ object OnnxLamaEngine {
         activeModelSize = MODEL_INPUT_SIZE
         activeSession = session
         activeModelPath = modelPath
-        activeUseNnapi = useNnapi
+        activeUseNnapi = sessionUsesNnapi
         return true
     }
 
@@ -523,7 +523,7 @@ object OnnxLamaEngine {
         maskBmp.recycle()
 
         if (cancelled?.get() == true) return false
-        onProgress?.invoke(0.45f, "AI sedang menyusun ulang tekstur dan detail…")
+        onProgress?.invoke(0.45f, if (isUsingNnapi()) "AI sedang merekonstruksi dengan akselerasi perangkat…" else "AI sedang merekonstruksi di CPU…")
 
         var imgTensor: OnnxTensor? = null
         var maskTensor: OnnxTensor? = null
@@ -573,7 +573,7 @@ object OnnxLamaEngine {
         }
 
         if (!ok || cancelled?.get() == true) return false
-        onProgress?.invoke(0.82f, "Menyelaraskan tepi, warna & ketajaman hasil LaMa…")
+        onProgress?.invoke(0.82f, "Menyatukan tekstur, warna, dan tepi hasil rekonstruksi…")
 
         val outNetBmp = Bitmap.createBitmap(outNetPixels, netSize, netSize, Bitmap.Config.ARGB_8888)
         val outSqBmp = if (cropSide == netSize) outNetBmp else Bitmap.createScaledBitmap(outNetBmp, cropSide, cropSide, true)
@@ -605,7 +605,7 @@ object OnnxLamaEngine {
         // Restore subtle high-frequency crispness when the 512px prediction was upscaled to a larger ROI
         val upscaleRatio = cropSide.toFloat() / netSize.toFloat().coerceAtLeast(1f)
         val sharpBoost = if (upscaleRatio > 1.05f) {
-            ((upscaleRatio - 1f) * 0.55f).coerceIn(0.14f, 0.58f)
+            ((upscaleRatio - 1f) * 0.62f).coerceIn(0.16f, 0.62f)
         } else {
             0.12f
         }
