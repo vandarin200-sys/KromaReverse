@@ -1183,13 +1183,41 @@ fun TextEditorPanel(
                                 tag = "text_reset_scale"
                             )
                         }
-                        TextSliderRow("Skala X", state.scaleX, 0.25f..4.0f, "${(state.scaleX * 100).roundToInt()}%") { v ->
-                            onUpdate { cur ->
-                                if (cur.lockAspectRatio) {
-                                    val ratio = if (cur.scaleX > 0.01f) v / cur.scaleX else 1f
-                                    cur.copy(scaleX = v, scaleY = (cur.scaleY * ratio).coerceIn(0.25f, 4.0f))
-                                } else cur.copy(scaleX = v)
-                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Lebar teks",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextToggleChip(
+                                label = "↔ Fit Otomatis",
+                                selected = false,
+                                onClick = {
+                                    val natural = TextRenderer.measure(
+                                        state.copy(boxWidthNorm = 0.96f, scaleX = 1f),
+                                        960f,
+                                        fallbackPlaceholder = "Teks"
+                                    )
+                                    val targetWidth = (state.boxWidthNorm * 960f -
+                                        natural.paddingPx * 2f).coerceAtLeast(1f)
+                                    val fittedScale = if (natural.contentWidthPx > targetWidth) {
+                                        (targetWidth / natural.contentWidthPx).coerceIn(0.25f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                    onUpdate { it.copy(scaleX = minOf(it.scaleX, fittedScale)) }
+                                },
+                                tag = "text_auto_fit_width",
+                                icon = Icons.Rounded.Waves
+                            )
+                        }
+                        TextSliderRow("Skala H", state.scaleX, 0.25f..4.0f, "${(state.scaleX * 100).roundToInt()}%") { v ->
+                            onUpdate { it.copy(scaleX = v) }
                         }
                         TextSliderRow("Skala Y", state.scaleY, 0.25f..4.0f, "${(state.scaleY * 100).roundToInt()}%") { v ->
                             onUpdate { cur ->
