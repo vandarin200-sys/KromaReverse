@@ -20,13 +20,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.GridView
@@ -55,6 +56,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -300,14 +302,69 @@ fun ColorPickerPanel(
                     )
                 }
 
-                ColorPickerTab.RGB, ColorPickerTab.HSB -> {
+                // MHB: pratinjau warna besar + tiga slider kanal, tanpa roda.
+                ColorPickerTab.RGB -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Both MHB and HSB share the ibisPaint-style hue ring + SV diamond.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(selectedColor))
+                                .border(1.dp, StudioDivider, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = hexText,
+                                style = NumericReadoutStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (Color(selectedColor).luminance() > 0.4f) Color.Black else Color.White
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        GradientSliderRow(
+                            label = "M",
+                            readout = "$currentR",
+                            fraction = currentR / 255f,
+                            gradientColors = listOf(Color(0, currentG, currentB), Color(255, currentG, currentB)),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitRgb((f * 255f).roundToInt(), currentG, currentB) },
+                            onStep = { d -> emitRgb(currentR + d, currentG, currentB) }
+                        )
+                        GradientSliderRow(
+                            label = "H",
+                            readout = "$currentG",
+                            fraction = currentG / 255f,
+                            gradientColors = listOf(Color(currentR, 0, currentB), Color(currentR, 255, currentB)),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitRgb(currentR, (f * 255f).roundToInt(), currentB) },
+                            onStep = { d -> emitRgb(currentR, currentG + d, currentB) }
+                        )
+                        GradientSliderRow(
+                            label = "B",
+                            readout = "$currentB",
+                            fraction = currentB / 255f,
+                            gradientColors = listOf(Color(currentR, currentG, 0), Color(currentR, currentG, 255)),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitRgb(currentR, currentG, (f * 255f).roundToInt()) },
+                            onStep = { d -> emitRgb(currentR, currentG, currentB + d) }
+                        )
+                    }
+                }
+
+                // HSB: roda warna berukuran sedang, lalu slider H, S, B.
+                ColorPickerTab.HSB -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         HueRingAndDiamond(
                             hue = hue,
                             sat = sat,
@@ -315,85 +372,53 @@ fun ColorPickerPanel(
                             currentColor = selectedColor,
                             onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
                             modifier = Modifier
-                                .fillMaxWidth(0.9f)
+                                .widthIn(max = 230.dp)
+                                .fillMaxWidth(0.68f)
                                 .aspectRatio(1f)
-                                .padding(2.dp)
                         )
-                        Spacer(Modifier.height(2.dp))
-
-                        // Hex readout
-                        Row(
+                        Text(
+                            text = hexText,
+                            style = NumericReadoutStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = InkPrimary,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = hexText,
-                                style = NumericReadoutStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = InkPrimary
-                            )
-                        }
-
+                                .clip(RoundedCornerShape(50))
+                                .background(StudioBackdrop)
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                        )
                         Spacer(Modifier.height(4.dp))
-
-                        if (activeTab == ColorPickerTab.HSB) {
-                            GradientSliderRow(
-                                readout = "${hue.roundToInt()}°",
-                                fraction = hue / 360f,
-                                gradientColors = listOf(
-                                    Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00),
-                                    Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000)
-                                ),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitHsv(f * 360f, sat, bri) },
-                                onStep = { d -> emitHsv(hue + d * 2f, sat, bri) }
-                            )
-                            val satStart = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 0f, bri)))
-                            val satEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, bri)))
-                            GradientSliderRow(
-                                readout = "${(sat * 100).roundToInt()}%",
-                                fraction = sat,
-                                gradientColors = listOf(satStart, satEnd),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitHsv(hue, f, bri) },
-                                onStep = { d -> emitHsv(hue, sat + d * 0.02f, bri) }
-                            )
-                            val briEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, 1f)))
-                            GradientSliderRow(
-                                readout = "${(bri * 100).roundToInt()}%",
-                                fraction = bri,
-                                gradientColors = listOf(Color.Black, briEnd),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitHsv(hue, sat, f) },
-                                onStep = { d -> emitHsv(hue, sat, bri + d * 0.02f) }
-                            )
-                        } else {
-                            GradientSliderRow(
-                                readout = "$currentR",
-                                fraction = currentR / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFFFF0000)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb((f * 255f).roundToInt(), currentG, currentB) },
-                                onStep = { d -> emitRgb(currentR + d, currentG, currentB) }
-                            )
-                            GradientSliderRow(
-                                readout = "$currentG",
-                                fraction = currentG / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFF00FF00)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb(currentR, (f * 255f).roundToInt(), currentB) },
-                                onStep = { d -> emitRgb(currentR, currentG + d, currentB) }
-                            )
-                            GradientSliderRow(
-                                readout = "$currentB",
-                                fraction = currentB / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFF0000FF)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb(currentR, currentG, (f * 255f).roundToInt()) },
-                                onStep = { d -> emitRgb(currentR, currentG, currentB + d) }
-                            )
-                        }
+                        GradientSliderRow(
+                            label = "H",
+                            readout = "${hue.roundToInt()}°",
+                            fraction = hue / 360f,
+                            gradientColors = listOf(
+                                Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00),
+                                Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000)
+                            ),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitHsv(f * 360f, sat, bri) },
+                            onStep = { d -> emitHsv(hue + d * 2f, sat, bri) }
+                        )
+                        val satStart = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 0f, bri)))
+                        val satEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, bri)))
+                        GradientSliderRow(
+                            label = "S",
+                            readout = "${(sat * 100).roundToInt()}%",
+                            fraction = sat,
+                            gradientColors = listOf(satStart, satEnd),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitHsv(hue, f, bri) },
+                            onStep = { d -> emitHsv(hue, sat + d * 0.02f, bri) }
+                        )
+                        val briEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, 1f)))
+                        GradientSliderRow(
+                            label = "B",
+                            readout = "${(bri * 100).roundToInt()}%",
+                            fraction = bri,
+                            gradientColors = listOf(Color.Black, briEnd),
+                            checkerboard = false,
+                            onFractionChange = { f -> emitHsv(hue, sat, f) },
+                            onStep = { d -> emitHsv(hue, sat, bri + d * 0.02f) }
+                        )
                     }
                 }
             }
@@ -409,6 +434,7 @@ fun ColorPickerPanel(
                 .padding(horizontal = 12.dp, vertical = 2.dp)
         ) {
             GradientSliderRow(
+                label = "Op",
                 readout = "${(opacity * 100).roundToInt()}%",
                 fraction = opacity,
                 gradientColors = listOf(Color.Transparent, Color(selectedColor)),
@@ -436,7 +462,7 @@ fun ColorPickerPanel(
                 modifier = Modifier.weight(1f).testTag("color_tab_palet")
             )
             ColorTabButton(
-                icon = Icons.Rounded.BlurCircular,
+                icon = Icons.Rounded.Tune,
                 label = "MHB",
                 selected = activeTab == ColorPickerTab.RGB,
                 onClick = { activeTab = ColorPickerTab.RGB },
@@ -722,6 +748,7 @@ private fun HueRingAndDiamond(
 
 @Composable
 private fun GradientSliderRow(
+    label: String,
     readout: String,
     fraction: Float,
     gradientColors: List<Color>,
@@ -742,14 +769,11 @@ private fun GradientSliderRow(
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
-            text = readout,
-            style = NumericReadoutStyle.copy(fontSize = 11.sp),
-            color = InkPrimary,
-            textAlign = TextAlign.End,
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = InkSecondary,
             maxLines = 1,
-            modifier = Modifier
-                .width(38.dp)
-                .padding(end = 4.dp)
+            modifier = Modifier.width(22.dp)
         )
         StepperDotButton(icon = Icons.Rounded.Remove, contentDescription = "Kurangi", onClick = { onStep(-1) })
 
@@ -818,6 +842,14 @@ private fun GradientSliderRow(
         }
 
         StepperDotButton(icon = Icons.Rounded.Add, contentDescription = "Tambah", onClick = { onStep(1) })
+        Text(
+            text = readout,
+            style = NumericReadoutStyle.copy(fontSize = 12.sp),
+            color = InkPrimary,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(40.dp)
+        )
     }
 }
 
