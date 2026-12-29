@@ -33,6 +33,8 @@
 # WorkManager starts at app launch and creates WorkDatabase_Impl by reflection.
 # Without its no-arg constructor the release APK crashes before the first screen.
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
+# WorkManager instantiates this worker by class name.
+-keep class com.example.update.UpdateCheckWorker { <init>(...); }
 
 # ONNX Runtime's native code looks up its Java classes and members by name.
 -keep class ai.onnxruntime.** { *; }

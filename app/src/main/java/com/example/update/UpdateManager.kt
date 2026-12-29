@@ -1,6 +1,8 @@
 package com.example.update
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import com.example.BuildConfig
 import com.example.security.ApkSignatureInspector
 import kotlinx.coroutines.CancellationException
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -48,6 +51,7 @@ class UpdateManager internal constructor(
     private val downloadMutex = Mutex()
     private var downloadJob: Job? = null
     private var eventsJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var started = false
     private var activeMetadata: UpdateMetadata? = null
     private var activeApkPath: String? = null
@@ -64,7 +68,56 @@ class UpdateManager internal constructor(
             _state.value = UpdateUiState.Completed(completed.versionName)
         }
         UpdateWorkScheduler.schedule(appContext)
-        scope.launch { performCheck(manual = false) }
+        registerNetworkCallback()
+        scope.launch {
+            restorePendingUpdate()
+            performCheck(manual = false)
+        }
+    }
+
+    /** Runs a background update check as soon as an internet connection becomes available. */
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { checkForBackgroundNotification() }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Throwable) {
+            // Network callbacks are optional; WorkManager still checks in the background.
+        }
+    }
+
+    /**
+     * Used by the "Unduh" action on the update notification: checks the latest release and
+     * makes it available for download without opening the app UI.
+     * Returns true when an update is available and the download can start.
+     */
+    suspend fun checkAndStartDownloadFromNotification(): Boolean {
+        if (!checkMutex.tryLock()) return false
+        return try {
+            when (val result = createChecker().check(preferences.channel)) {
+                is UpdateCheckResult.Available -> {
+                    val metadata = result.metadata
+                    if (metadata.versionCode <= config.currentVersionCode) return false
+                    preferences.lastCheckedAtMs = System.currentTimeMillis()
+                    activeMetadata = metadata
+                    _state.value = UpdateUiState.Available(metadata, config.currentVersionName, config.currentVersionCode)
+                    true
+                }
+                else -> false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } finally {
+            checkMutex.unlock()
+        }
     }
 
     /** Called when the host returns to the foreground (e.g. back from the "install unknown apps" screen). */
@@ -72,6 +125,55 @@ class UpdateManager internal constructor(
         val current = _state.value
         if (current is UpdateUiState.NeedInstallPermission && installer.canRequestPackageInstalls()) {
             startInstall()
+            return
+        }
+        if (current is UpdateUiState.Idle || current is UpdateUiState.Available) {
+            scope.launch { restorePendingUpdate() }
+        }
+    }
+
+    /**
+     * Restores a verified download that was saved before the process died or when the app went
+     * to the background. Prevents downloading the same APK again after granting install permission.
+     */
+    private suspend fun restorePendingUpdate() {
+        val current = _state.value
+        if (current is UpdateUiState.Downloading || current is UpdateUiState.Verifying ||
+            current is UpdateUiState.Installing || current is UpdateUiState.ReadyToInstall ||
+            current is UpdateUiState.NeedInstallPermission
+        ) return
+        val metadata = preferences.pendingMetadata ?: return
+        if (metadata.versionCode <= config.currentVersionCode) {
+            preferences.clearPendingUpdate()
+            return
+        }
+        if (preferences.skippedVersionCode == metadata.versionCode) return
+        val apk = resolvePendingApk(metadata) ?: return
+        val reason = withContext(ioDispatcher) { validateApkForInstall(metadata, apk) }
+        if (reason != null) {
+            preferences.clearPendingUpdate()
+            return
+        }
+        val state = if (installer.canRequestPackageInstalls()) {
+            UpdateUiState.ReadyToInstall(metadata, apk.absolutePath)
+        } else {
+            UpdateUiState.NeedInstallPermission(metadata, apk.absolutePath)
+        }
+        activeMetadata = metadata
+        activeApkPath = apk.absolutePath
+        _state.value = state
+    }
+
+    /** Returns an existing APK file for [metadata] that matches its size, or null. */
+    private fun resolvePendingApk(metadata: UpdateMetadata): File? {
+        val candidates = listOfNotNull(
+            preferences.pendingApkPath?.let { File(it) },
+            activeApkPath?.let { File(it) },
+            File(File(appContext.filesDir, "updates"), "kroma-${metadata.versionCode}.apk"),
+        )
+        return candidates.firstOrNull { file ->
+            file.isFile && file.length() > 0L &&
+                (metadata.apkSize <= 0L || file.length() == metadata.apkSize)
         }
     }
 
@@ -105,12 +207,19 @@ class UpdateManager internal constructor(
             if (error.retryable) checkManually()
             return
         }
-        val path = activeApkPath
-        val apk = if (path != null) File(path) else null
-        if (apk != null && apk.isFile && NativeUpdateCore.verifyFile(apk, metadata.sha256, metadata.apkSize)) {
+        val apk = resolvePendingApk(metadata) ?: activeApkPath?.let { File(it) }
+        if (apk != null && apk.isFile) {
             val reason = validateApkForInstall(metadata, apk)
             if (reason == null) {
-                _state.value = UpdateUiState.ReadyToInstall(metadata, apk.absolutePath)
+                preferences.pendingMetadata = metadata
+                preferences.pendingApkPath = apk.absolutePath
+                activeMetadata = metadata
+                activeApkPath = apk.absolutePath
+                _state.value = if (installer.canRequestPackageInstalls()) {
+                    UpdateUiState.ReadyToInstall(metadata, apk.absolutePath)
+                } else {
+                    UpdateUiState.NeedInstallPermission(metadata, apk.absolutePath)
+                }
                 startInstall()
                 return
             }
@@ -163,6 +272,7 @@ class UpdateManager internal constructor(
             is UpdateUiState.ReadyToInstall -> {
                 if (current.metadata.mandatory) return
                 preferences.skippedVersionCode = current.metadata.versionCode
+                preferences.clearPendingUpdate()
                 _state.value = UpdateUiState.Idle
             }
 
@@ -290,17 +400,40 @@ class UpdateManager internal constructor(
                 activeMetadata = metadata
                 val target = File(File(appContext.filesDir, "updates"), "kroma-${metadata.versionCode}.apk")
                 activeApkPath = target.absolutePath
+
+                // Reuse an APK that was already downloaded and verified (e.g. after returning
+                // from the install permission screen or after the app was restarted).
+                val existing = resolvePendingApk(metadata)
+                if (existing != null) {
+                    val existingReason = withContext(ioDispatcher) { validateApkForInstall(metadata, existing) }
+                    if (existingReason == null) {
+                        val state = if (installer.canRequestPackageInstalls()) {
+                            UpdateUiState.ReadyToInstall(metadata, existing.absolutePath)
+                        } else {
+                            UpdateUiState.NeedInstallPermission(metadata, existing.absolutePath)
+                        }
+                        preferences.pendingMetadata = metadata
+                        preferences.pendingApkPath = existing.absolutePath
+                        activeApkPath = existing.absolutePath
+                        _state.value = state
+                        return@launch
+                    }
+                }
+
                 _state.value = UpdateUiState.Downloading(metadata, UpdateDownloadProgress(0, metadata.apkSize, 0))
                 val downloader = UpdateDownloader(
                     transport = transport,
                     verifyFile = { file, sha, size -> NativeUpdateCore.verifyFile(file, sha, size) },
                     freeBytes = { path -> NativeUpdateHelper.availableBytes(path) },
                     apkContainerCheck = { file -> NativeUpdateHelper.looksLikeApk(file) },
+                    ioDispatcher = ioDispatcher,
                 )
-                val result = downloader.download(metadata, target) { progress ->
-                    val cur = _state.value
-                    if (cur is UpdateUiState.Downloading) {
-                        _state.value = cur.copy(progress = progress)
+                val result = withContext(ioDispatcher) {
+                    downloader.download(metadata, target) { progress ->
+                        val cur = _state.value
+                        if (cur is UpdateUiState.Downloading) {
+                            _state.value = cur.copy(progress = progress)
+                        }
                     }
                 }
                 when (result) {
@@ -310,7 +443,7 @@ class UpdateManager internal constructor(
 
                     is DownloadResult.Success -> {
                         _state.value = UpdateUiState.Verifying(metadata)
-                        verifyDownloadedApk(metadata, result.file)
+                        withContext(ioDispatcher) { verifyDownloadedApk(metadata, result.file) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -336,11 +469,14 @@ class UpdateManager internal constructor(
         val reason = validateApkForInstall(metadata, apkFile)
         if (reason != null) {
             runCatching { apkFile.delete() }
+            preferences.clearPendingUpdate()
             _state.value = UpdateUiState.Error(reason, retryable = true, metadata = metadata)
             return
         }
         activeMetadata = metadata
         activeApkPath = apkFile.absolutePath
+        preferences.pendingMetadata = metadata
+        preferences.pendingApkPath = apkFile.absolutePath
         _state.value = UpdateUiState.ReadyToInstall(metadata, apkFile.absolutePath)
     }
 
@@ -375,6 +511,7 @@ class UpdateManager internal constructor(
             is UpdateInstallBus.Event.Succeeded -> {
                 preferences.skippedVersionCode = 0
                 preferences.lastNotifiedVersionCode = 0
+                preferences.clearPendingUpdate()
                 _state.value = UpdateUiState.Completed(metadata?.version ?: config.currentVersionName)
             }
 

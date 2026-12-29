@@ -44,7 +44,7 @@ object UpdateWorkScheduler {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
-            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(12, TimeUnit.HOURS, 3, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(6, TimeUnit.HOURS, 1, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
@@ -61,18 +61,31 @@ object UpdateWorkScheduler {
 
 internal object UpdateNotifier {
     private const val CHANNEL_ID = "kroma_updates"
+    const val DOWNLOAD_CHANNEL_ID = "kroma_update_download"
     private const val NOTIFICATION_ID = 2001
+
+    /** Creates the update notification channels (safe to call many times). */
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Pembaruan Aplikasi", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        if (manager.getNotificationChannel(DOWNLOAD_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(DOWNLOAD_CHANNEL_ID, "Unduhan Pembaruan", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun notifyUpdateAvailable(context: Context, version: String) {
         try {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "Pembaruan Aplikasi", NotificationManager.IMPORTANCE_DEFAULT)
-                )
-            }
+            ensureChannels(context)
             val intent = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val pending = PendingIntent.getActivity(
@@ -81,12 +94,30 @@ internal object UpdateNotifier {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val downloadIntent = Intent(context, UpdateDownloadService::class.java)
+                .setAction(UpdateDownloadService.ACTION_DOWNLOAD_LATEST)
+            val downloadPending = if (Build.VERSION.SDK_INT >= 26) {
+                PendingIntent.getForegroundService(
+                    context,
+                    NOTIFICATION_ID + 1,
+                    downloadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    context,
+                    NOTIFICATION_ID + 1,
+                    downloadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("Pembaruan KromaReverse tersedia")
-                .setContentText("Versi $version siap diunduh. Ketuk untuk membuka.")
+                .setContentText("Versi $version siap diunduh. Ketuk untuk membuka atau tekan Unduh.")
                 .setAutoCancel(true)
                 .setContentIntent(pending)
+                .addAction(0, "Unduh", downloadPending)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
         } catch (_: Exception) {

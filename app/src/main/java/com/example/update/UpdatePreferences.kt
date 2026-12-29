@@ -41,6 +41,51 @@ class UpdatePreferences(context: Context) {
             prefs.edit().putInt(KEY_LAST_RUN_VERSION, value).apply()
         }
 
+    /** True after the app asked for notification permission once (Android 13+). */
+    var notificationPermissionAsked: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, value).apply()
+        }
+
+    /** Metadata of the update whose APK was already downloaded and verified (survives process death). */
+    var pendingMetadata: UpdateMetadata?
+        get() {
+            val raw = prefs.getString(KEY_PENDING_METADATA, null) ?: return null
+            return (UpdateMetadataParser.parse(raw) as? MetadataParseResult.Valid)?.metadata
+        }
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_PENDING_METADATA).remove(KEY_PENDING_APK_PATH).apply()
+                return
+            }
+            val json = org.json.JSONObject().apply {
+                put("version", value.version)
+                put("versionCode", value.versionCode)
+                put("releaseType", value.releaseType.wireName)
+                put("mandatory", value.mandatory)
+                put("packageName", value.packageName)
+                put("downloadUrl", value.downloadUrl)
+                put("sha256", value.sha256)
+                put("apkSize", value.apkSize)
+                put("releaseNotes", value.releaseNotes)
+                put("publishedAt", value.publishedAt)
+                put("signature", value.signatureBase64)
+            }
+            prefs.edit().putString(KEY_PENDING_METADATA, json.toString()).apply()
+        }
+
+    /** Absolute path of the verified APK for [pendingMetadata], or null. */
+    var pendingApkPath: String?
+        get() = prefs.getString(KEY_PENDING_APK_PATH, null)
+        set(value) {
+            prefs.edit().putString(KEY_PENDING_APK_PATH, value).apply()
+        }
+
+    fun clearPendingUpdate() {
+        prefs.edit().remove(KEY_PENDING_METADATA).remove(KEY_PENDING_APK_PATH).apply()
+    }
+
     /**
      * Detects that the app was just updated (the previous run used an older versionCode than the
      * currently installed one). Returns one-shot info for the "Update Completed" status screen.
@@ -64,5 +109,8 @@ class UpdatePreferences(context: Context) {
         private const val KEY_LAST_NOTIFIED = "last_notified_version_code"
         private const val KEY_LAST_CHECKED_AT = "last_checked_at_ms"
         private const val KEY_LAST_RUN_VERSION = "last_run_version_code"
+        private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
+        private const val KEY_PENDING_METADATA = "pending_update_metadata"
+        private const val KEY_PENDING_APK_PATH = "pending_update_apk_path"
     }
 }

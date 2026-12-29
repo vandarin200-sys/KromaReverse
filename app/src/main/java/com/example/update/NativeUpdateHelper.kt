@@ -37,7 +37,7 @@ object NativeUpdateHelper {
                 try {
                     val native = nativeAbiTag()
                     if (native.isNotBlank() && native != "unknown") return native
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     // Fall through to the platform value.
                 }
             }
@@ -54,7 +54,7 @@ object NativeUpdateHelper {
             try {
                 val native = nativeAvailableBytes(path)
                 if (native > 0) return native
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Fall through to the standard library implementation.
             }
         }
@@ -72,7 +72,7 @@ object NativeUpdateHelper {
         if (isLoaded) {
             try {
                 return nativeHasZipEntries(file.absolutePath, names)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Fall through to java.util.zip.
             }
         }

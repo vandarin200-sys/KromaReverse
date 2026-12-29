@@ -41,7 +41,7 @@ object NativeUpdateCore {
             try {
                 val native = nativeSha256File(file.absolutePath)
                 if (!native.isNullOrBlank()) return native.lowercase()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Fall through to the Kotlin implementation.
             }
         }
@@ -53,7 +53,7 @@ object NativeUpdateCore {
             try {
                 val native = nativeSha256Bytes(data)
                 if (!native.isNullOrBlank()) return native.lowercase()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Fall through to the Kotlin implementation.
             }
         }
@@ -72,7 +72,7 @@ object NativeUpdateCore {
         if (isLoaded) {
             try {
                 return nativeVerifyFile(file.absolutePath, expected, expectedSize)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Fall through to the Kotlin implementation.
             }
         }

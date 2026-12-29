@@ -276,6 +276,36 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
+    // Notification permission (Android 13+): needed for update notices and background download progress.
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun hasNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        val nextAction = pendingNotificationAction
+        pendingNotificationAction = null
+        nextAction?.invoke()
+    }
+    fun withNotificationPermission(action: () -> Unit) {
+        if (hasNotificationPermission()) {
+            action()
+        } else {
+            pendingNotificationAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (!hasNotificationPermission()) {
+            val prefs = com.example.update.UpdatePreferences(context)
+            if (!prefs.notificationPermissionAsked) {
+                prefs.notificationPermissionAsked = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     DisposableEffect(context, vm) {
         val callbacks = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
@@ -718,7 +748,11 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             state = updateState,
             appName = context.getString(R.string.app_name),
             currentVersionName = updateVm.currentVersionName,
-            onUpdateNow = updateVm::startDownload,
+            onUpdateNow = {
+                withNotificationPermission {
+                    com.example.update.UpdateDownloadService.start(context)
+                }
+            },
             onLater = updateVm::dismiss,
             onCancelDownload = updateVm::cancelDownload,
             onRetry = updateVm::retry,
