@@ -8,7 +8,7 @@ use std::ptr;
 
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JObject, JString, JValue};
 use jni::sys::{
-    jboolean, jbyteArray, jdoubleArray, jfloat, jfloatArray, jint, jintArray, jlong, jstring,
+    jboolean, jbyteArray, jdoubleArray, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jstring,
     JNI_FALSE, JNI_TRUE,
 };
 use jni::JNIEnv;
