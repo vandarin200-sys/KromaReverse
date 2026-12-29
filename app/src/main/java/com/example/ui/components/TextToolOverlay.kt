@@ -1,5 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.vector.VectorPainter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
 import com.example.engine.data.FinderFamily
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -173,8 +185,12 @@ fun TextCanvasOverlay(
     onTransformEnd: (() -> Unit)? = null,
     onTapInside: (() -> Unit)? = null,
     onTapOutside: ((normX: Float, normY: Float) -> Unit)? = null,
+    canvasGestures: CanvasGestureController? = null,
     modifier: Modifier = Modifier
 ) {
+    val rotateIcon = rememberVectorPainter(Icons.Rounded.Autorenew)
+    val moveIcon = rememberVectorPainter(Icons.Rounded.OpenWith)
+    val latestCanvasGestures by rememberUpdatedState(canvasGestures)
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
@@ -292,7 +308,13 @@ fun TextCanvasOverlay(
                     val halfH = measured.heightPx * 0.5f
                     val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
 
-                    val mode = matrix.hitTestHandle(
+                    // Tombol geser berada di bawah kotak, cermin dari tombol putar di atas.
+                    val rotatePoint = matrix.rotateHandlePoint(halfH, stemLen)
+                    val onMoveButton = kotlin.math.hypot(
+                        downDoc.x - (2f * matrix.centerX - rotatePoint.first),
+                        downDoc.y - (2f * matrix.centerY - rotatePoint.second)
+                    ) <= handleHitRadius
+                    val mode = if (onMoveButton) TextTransformHandle.MOVE else matrix.hitTestHandle(
                         screenX = downDoc.x,
                         screenY = downDoc.y,
                         unscaledHalfW = halfW,
@@ -304,7 +326,7 @@ fun TextCanvasOverlay(
                     )
                     if (mode == TextTransformHandle.NONE) {
                         val outsideHandler = latestOnTapOutside
-                        if (outsideHandler != null) {
+                        run {
                             val downTime = System.currentTimeMillis()
                             var totalMoved = 0f
                             var lastPos = down.position
@@ -312,7 +334,11 @@ fun TextCanvasOverlay(
                             do {
                                 val ev = awaitPointerEvent(PointerEventPass.Main)
                                 val activeCount = ev.changes.count { it.pressed }
-                                if (activeCount > maxPointers) maxPointers = activeCount
+                                if (activeCount > maxPointers) {
+                                    maxPointers = activeCount
+                                    if (activeCount == 2) latestCanvasGestures?.onStart?.invoke()
+                                }
+                                if (activeCount >= 2) forwardToCanvas(ev, latestCanvasGestures)
                                 val ch = ev.changes.firstOrNull { it.id == down.id }
                                 if (ch != null) {
                                     totalMoved += (ch.position - lastPos).getDistance()
@@ -320,7 +346,7 @@ fun TextCanvasOverlay(
                                 }
                             } while (ev.changes.any { it.pressed })
                             val elapsed = System.currentTimeMillis() - downTime
-                            if (maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
+                            if (outsideHandler != null && maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
                                 val nx = (downDoc.x - rect.left) / rect.width
                                 val ny = (downDoc.y - rect.top) / rect.height
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -329,7 +355,7 @@ fun TextCanvasOverlay(
                         }
                         return@awaitEachGesture
                     }
-                    if (mode != TextTransformHandle.MOVE) {
+                    if (mode != TextTransformHandle.MOVE || onMoveButton) {
                         down.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
@@ -355,6 +381,7 @@ fun TextCanvasOverlay(
                     var currentLocal = s
                     var transformStarted = false
                     var abortedMultitouch = false
+                    val downAt = down.uptimeMillis
                     try {
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Main)
@@ -362,6 +389,15 @@ fun TextCanvasOverlay(
                             if (pressedCount == 0) break
                             if (pressedCount >= 2) {
                                 abortedMultitouch = true
+                                // Jari kedua menyusul cepat: maksudnya mengatur canvas, batalkan geseran awal.
+                                val second = event.changes.maxOf { it.uptimeMillis }
+                                if (second - downAt < 250L) currentLocal = s
+                                latestCanvasGestures?.onStart?.invoke()
+                                var ev = event
+                                do {
+                                    forwardToCanvas(ev, latestCanvasGestures)
+                                    ev = awaitPointerEvent(PointerEventPass.Main)
+                                } while (ev.changes.any { it.pressed })
                                 break
                             }
                             val ch = event.changes.firstOrNull { it.id == activePointerId && it.pressed } ?: break
@@ -466,7 +502,7 @@ fun TextCanvasOverlay(
                             if (!latestDrawTextContent && liveState != null) {
                                 // Keep live preview painted until ViewModel finishes committing the new frame
                             }
-                        } else if (!abortedMultitouch && mode == TextTransformHandle.MOVE) {
+                        } else if (!abortedMultitouch && !onMoveButton && mode == TextTransformHandle.MOVE) {
                             latestOnTapInside?.invoke()
                         }
                         snapX = false
@@ -604,32 +640,24 @@ fun TextCanvasOverlay(
                 center = rotCenter,
                 style = Stroke(width = 1.3.dp.toPx())
             )
-            // Clear clockwise rotate glyph: open circular arrow with a distinct arrowhead.
-            val rotateIconRadius = 6.2.dp.toPx()
-            drawArc(
-                color = AccentIvory,
-                startAngle = 42f,
-                sweepAngle = 278f,
-                useCenter = false,
-                topLeft = Offset(rotCenter.x - rotateIconRadius, rotCenter.y - rotateIconRadius),
-                size = Size(rotateIconRadius * 2f, rotateIconRadius * 2f),
-                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-            )
-            val arrowTip = Offset(rotCenter.x + 5.7.dp.toPx(), rotCenter.y - 5.0.dp.toPx())
+            drawHandleIcon(rotateIcon, rotCenter, 18.dp.toPx())
+
+            // Tombol geser di bawah kotak
+            val moveCenter = Offset(0f, halfH + stemLen)
             drawLine(
-                color = AccentIvory,
-                start = arrowTip,
-                end = Offset(rotCenter.x + 2.1.dp.toPx(), rotCenter.y - 5.2.dp.toPx()),
-                strokeWidth = 1.8.dp.toPx(),
-                cap = StrokeCap.Round
+                color = InkPrimary.copy(alpha = 0.85f),
+                start = Offset(0f, halfH),
+                end = Offset(0f, halfH + stemLen - handleR),
+                strokeWidth = 1.2.dp.toPx()
             )
-            drawLine(
-                color = AccentIvory,
-                start = arrowTip,
-                end = Offset(rotCenter.x + 5.2.dp.toPx(), rotCenter.y - 1.5.dp.toPx()),
-                strokeWidth = 1.8.dp.toPx(),
-                cap = StrokeCap.Round
+            drawCircle(color = StudioBackdrop, radius = handleR, center = moveCenter)
+            drawCircle(
+                color = if (activeHandle == TextTransformHandle.MOVE) AccentCoral else AccentIvory.copy(alpha = 0.92f),
+                radius = handleR,
+                center = moveCenter,
+                style = Stroke(width = 1.3.dp.toPx())
             )
+            drawHandleIcon(moveIcon, moveCenter, 18.dp.toPx())
 
             // Right circular Width Resize (<->) handle
             val resCenter = Offset(halfW + widthGap, 0f)
@@ -675,6 +703,21 @@ fun TextCanvasOverlay(
         }
         }
     }
+}
+
+private fun DrawScope.drawHandleIcon(icon: VectorPainter, center: Offset, sizePx: Float) {
+    translate(center.x - sizePx / 2f, center.y - sizePx / 2f) {
+        with(icon) { draw(Size(sizePx, sizePx), colorFilter = ColorFilter.tint(AccentIvory)) }
+    }
+}
+
+private fun forwardToCanvas(event: PointerEvent, controller: CanvasGestureController?) {
+    if (event.changes.count { it.pressed } < 2) return
+    val centroid = event.calculateCentroid()
+    if (centroid != Offset.Unspecified) {
+        controller?.onTransform?.invoke(centroid, event.calculatePan(), event.calculateZoom(), event.calculateRotation())
+    }
+    event.changes.forEach { it.consume() }
 }
 
 /**

@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -109,6 +110,15 @@ import com.example.ui.theme.StudioSheet
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * Meneruskan gestur dua jari dari overlay yang menutupi canvas (mis. kotak teks)
+ * agar canvas tetap bisa digeser, diperbesar, dan diputar.
+ */
+class CanvasGestureController {
+    var onStart: () -> Unit = {}
+    var onTransform: (centroid: Offset, pan: Offset, zoom: Float, rotationDeg: Float) -> Unit = { _, _, _, _ -> }
+}
 
 /**
  * Advanced GPU-accelerated studio canvas engine supporting:
@@ -188,6 +198,7 @@ fun CanvasViewport(
     onCommitLoupeColor: (colorArgb: Int, hex: String) -> Unit = { _, _ -> },
     showFloatingUndoRedo: Boolean = false,
     topOverlayInset: androidx.compose.ui.unit.Dp = 58.dp,
+    gestureController: CanvasGestureController? = null,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -360,6 +371,50 @@ fun CanvasViewport(
         latestOnZoomChange(nextZoom)
         latestOnTransformChange(nextZoom, nextPan)
         emitViewportTransform(viewportSize, nextZoom, nextPan, docW, docH, nextRot)
+    }
+
+    val external = remember {
+        object {
+            var rawRotation = 0f
+            var rotationDrift = 0f
+            var rotating = false
+        }
+    }
+    SideEffect {
+        gestureController?.onStart = {
+            external.rawRotation = canvasRotationDeg
+            external.rotationDrift = 0f
+            external.rotating = abs(canvasRotationDeg) > 0.5f
+        }
+        gestureController?.onTransform = { centroid, pan, factor, rotation ->
+            if (!external.rotating) {
+                external.rotationDrift += rotation
+                external.rotating = abs(external.rotationDrift) >= 1.2f
+            }
+            val nextZoom = (zoom * factor).coerceIn(0.15f, 32f)
+            var nextRot = canvasRotationDeg
+            if (external.rotating) {
+                external.rawRotation = SelectionEngine.normalizeAngleDeg(external.rawRotation + rotation)
+                val (snapped, didSnap) = SelectionEngine.snapCanvasRotation(external.rawRotation, thresholdDeg = 1.5f)
+                if (didSnap && !rotationSnapped) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                rotationSnapped = didSnap
+                nextRot = snapped
+            }
+            val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
+                currentPanX = panOffset.x,
+                currentPanY = panOffset.y,
+                currentZoom = zoom,
+                nextZoom = nextZoom,
+                rotationDeltaDeg = SelectionEngine.normalizeAngleDeg(nextRot - canvasRotationDeg),
+                centroidOffsetFromCenterX = centroid.x - viewportSize.width * 0.5f,
+                centroidOffsetFromCenterY = centroid.y - viewportSize.height * 0.5f,
+                panDeltaX = pan.x,
+                panDeltaY = pan.y
+            )
+            applyZoomAndPan(nextZoom, Offset(nx, ny), nextRot)
+        }
     }
 
     // snapshotFlow: zoom/pan/rotasi dipantau tanpa dibaca saat composition
