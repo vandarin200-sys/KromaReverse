@@ -788,4 +788,42 @@ class ExampleRobolectricTest {
       }
     }
   }
+
+  @Test
+  fun `psd text layer exports TySh and reimports editable text`() {
+    val docW = 48
+    val docH = 32
+    val ts = com.example.engine.model.TextBoxState(
+      id = "tx_tysh",
+      text = "HALO TYSH",
+      centerNormX = 0.5f,
+      centerNormY = 0.5f,
+      fontSizePx = 40f,
+      textColor = android.graphics.Color.WHITE
+    )
+    val textLayer = com.example.engine.model.LayerNode(
+      id = "l_text_tysh",
+      name = "Judul TySh",
+      kind = com.example.engine.model.LayerKind.TYPE_LAYER,
+      textState = ts
+    )
+    val doc = com.example.engine.model.KromaDocument(
+      id = "doc_tysh",
+      name = "TySh.psd",
+      width = docW,
+      height = docH,
+      layers = listOf(textLayer)
+    )
+    val merged = android.graphics.Bitmap.createBitmap(docW, docH, android.graphics.Bitmap.Config.ARGB_8888)
+    val baos = java.io.ByteArrayOutputStream()
+    com.example.engine.export.PsdExporter.writeLayeredPsdV1(doc, merged, baos)
+    val psdBytes = baos.toByteArray()
+    assertTrue("PSD bytes should be non-empty", psdBytes.size > 100)
+    assertTrue("Exported PSD must contain TySh block", String(psdBytes, Charsets.ISO_8859_1).contains("TySh"))
+    val parsed = com.example.engine.parser.PsdParser.parse("TySh.psd", psdBytes).getOrThrow()
+    val pText = parsed.layers.first { it.name == "Judul TySh" }
+    org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.TYPE_LAYER, pText.kind)
+    org.junit.Assert.assertNotNull("Text state should survive round-trip", pText.textState)
+    org.junit.Assert.assertEquals("HALO TYSH", pText.textState!!.text)
+  }
 }

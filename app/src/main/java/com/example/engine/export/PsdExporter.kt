@@ -714,6 +714,11 @@ object PsdExporter {
             writeAliBlock(out, "lfx2", AtnAslWriter.encodeLfx2Block(entry.style, entry.effectsVisible))
         }
 
+        // Photoshop Type Layer (TySh) so the layer stays editable in Photoshop
+        entry.textState?.let { ts ->
+            runCatching { writeAliBlock(out, "TySh", encodeTyShBlock(ts)) }
+        }
+
         // KromaReverse lossless editable text metadata (safe unknown 8BIM tag ignored by Photoshop)
         entry.textState?.let { ts ->
             val jsonBytes = textStateToJson(ts).toString().toByteArray(Charsets.UTF_8)
@@ -966,4 +971,97 @@ object PsdExporter {
         activeTab = runCatching { TextPanelTab.valueOf(obj.optString("activeTab", "TEXT")) }
             .getOrDefault(TextPanelTab.TEXT)
     )
+
+    // ---------- Photoshop Type Layer (TySh) encoding ----------
+
+    private fun encodeTyShBlock(ts: TextBoxState): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val out = DataOutputStream(bos)
+        out.writeShort(1) // version
+        val cos = kotlin.math.cos(Math.toRadians(ts.rotationDeg.toDouble()))
+        val sin = kotlin.math.sin(Math.toRadians(ts.rotationDeg.toDouble()))
+        out.writeDouble(ts.scaleX.toDouble() * cos)
+        out.writeDouble(ts.scaleX.toDouble() * sin)
+        out.writeDouble(-ts.scaleY.toDouble() * sin)
+        out.writeDouble(ts.scaleY.toDouble() * cos)
+        out.writeDouble(0.0) // tx
+        out.writeDouble(0.0) // ty
+        out.writeShort(50) // text version
+        out.writeInt(16) // descriptor version
+        out.write(encodeTyShTextDescriptor(ts))
+        out.writeShort(1) // warp version
+        out.writeInt(16) // descriptor version
+        out.write(encodeEmptyDescriptor())
+        out.writeFloat(0f)
+        out.writeFloat(0f)
+        out.writeFloat(100f)
+        out.writeFloat(100f)
+        val rem = (4 - (bos.size() % 4)) % 4
+        if (rem > 0) out.write(ByteArray(rem))
+        out.flush()
+        return bos.toByteArray()
+    }
+
+    private fun encodeTyShTextDescriptor(ts: TextBoxState): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val out = DataOutputStream(bos)
+        // name (empty)
+        out.writeInt(0)
+        // class id: TxLr
+        out.writeInt(0)
+        out.writeBytes("TxLr")
+        // item count
+        out.writeInt(4)
+        // Txt 
+        out.writeInt(0)
+        out.writeBytes("Txt ")
+        out.writeBytes("TEXT")
+        val text = ts.text.replace("\r", "\n")
+        out.writeInt(text.length)
+        for (ch in text) out.writeChar(ch.code)
+        // EngineData
+        out.writeInt(0)
+        out.writeBytes("EngineData")
+        out.writeBytes("TEXT")
+        val engineData = buildEngineData(ts)
+        out.writeInt(engineData.length)
+        for (ch in engineData) out.writeChar(ch.code)
+        // Ornt
+        out.writeInt(0)
+        out.writeBytes("Ornt")
+        out.writeBytes("enum")
+        out.writeInt(0)
+        out.writeBytes("Ornt")
+        out.writeInt(0)
+        out.writeBytes(if (ts.orientation == TextOrientation.VERTICAL) "Vrtc" else "Hrzn")
+        // AntA
+        out.writeInt(0)
+        out.writeBytes("AntA")
+        out.writeBytes("enum")
+        out.writeInt(0)
+        out.writeBytes("AntA")
+        out.writeInt(0)
+        out.writeBytes("AnSt")
+        out.flush()
+        return bos.toByteArray()
+    }
+
+    private fun encodeEmptyDescriptor(): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val out = DataOutputStream(bos)
+        out.writeInt(0) // name
+        out.writeInt(0) // class id len
+        out.writeBytes("null")
+        out.writeInt(0) // item count
+        out.flush()
+        return bos.toByteArray()
+    }
+
+    private fun buildEngineData(ts: TextBoxState): String {
+        val escaped = ts.text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        val r = (ts.textColor ushr 16) and 0xFF
+        val g = (ts.textColor ushr 8) and 0xFF
+        val b = ts.textColor and 0xFF
+        return "<< /EngineDict << /Editor << /Text ($escaped) >> >> /FontSet [ ] /StyleRun [ << /RunLength 1 /StyleSheet << /StyleSheetData << /FontSize ${ts.fontSizePx} /FillColor [ ${r / 255.0} ${g / 255.0} ${b / 255.0} ] >> >> >> ] >>"
+    }
 }
