@@ -1,0 +1,70 @@
+package com.example.engine.retouch
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import com.example.engine.model.LayerNode
+
+/** Satu sesi Transformasi pada sebuah layer raster. */
+data class FreeTransformSession(
+    val docId: String,
+    val layerId: String,
+    val sourceBitmap: Bitmap, // bitmap layer saat sesi dimulai, untuk mendeteksi perubahan
+    val content: Bitmap,      // isi layer yang sudah dipangkas ke piksel yang terlihat
+    val geometry: FreeTransformGeometry,
+    val opacity: Float,
+    val interpolate: Boolean = true,
+    val busy: Boolean = false
+)
+
+object FreeTransformRenderer {
+    const val STEPS = 48
+
+    /** Menempatkan bitmap layer ke ukuran dokumen dengan offset, skala, dan putarannya. */
+    fun materialize(layer: LayerNode, src: Bitmap, docW: Int, docH: Int): Bitmap {
+        val plain = layer.offsetX == 0 && layer.offsetY == 0 && layer.scaleX == 1f &&
+            layer.scaleY == 1f && layer.rotationDeg == 0f && src.width == docW && src.height == docH
+        if (plain) return src
+        val out = Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+        val m = Matrix().apply {
+            postTranslate(-src.width * 0.5f, -src.height * 0.5f)
+            postScale(docW.toFloat() / src.width * layer.scaleX, docH.toFloat() / src.height * layer.scaleY)
+            postRotate(layer.rotationDeg)
+            postTranslate(docW * 0.5f + layer.offsetX, docH * 0.5f + layer.offsetY)
+        }
+        Canvas(out).drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    /** Kotak terkecil yang memuat semua piksel terlihat, atau null bila layer kosong. */
+    fun contentBounds(bmp: Bitmap): Rect? {
+        val w = bmp.width
+        val row = IntArray(w)
+        var left = w
+        var right = -1
+        var top = -1
+        var bottom = -1
+        for (y in 0 until bmp.height) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            val first = row.indexOfFirst { (it ushr 24) > 8 }
+            if (first < 0) continue
+            val last = row.indexOfLast { (it ushr 24) > 8 }
+            if (top < 0) top = y
+            bottom = y
+            if (first < left) left = first
+            if (last > right) right = last
+        }
+        return if (top < 0) null else Rect(left, top, right + 1, bottom + 1)
+    }
+
+    /** Menggambar hasil transformasi menjadi bitmap seukuran dokumen. */
+    fun render(session: FreeTransformSession, docW: Int, docH: Int): Bitmap {
+        val out = Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.isFilterBitmap = session.interpolate
+        Canvas(out).drawBitmapMesh(session.content, STEPS, STEPS, session.geometry.vertices(STEPS), 0, null, 0, paint)
+        return out
+    }
+}

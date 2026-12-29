@@ -35,8 +35,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -220,7 +218,7 @@ fun BottomToolBar(
 ) {
     val haptic = LocalHapticFeedback.current
     var backMenuOpen by remember { mutableStateOf(false) }
-    var internalSizeStrip by remember { mutableStateOf(false) }
+    var internalSizeStrip by remember { mutableStateOf(true) }
     val showSizeStrip = showSizeStripExternal ?: internalSizeStrip
     val setShowSizeStrip: (Boolean) -> Unit = { v ->
         if (onShowSizeStripChange != null) onShowSizeStripChange(v) else internalSizeStrip = v
@@ -245,72 +243,6 @@ fun BottomToolBar(
     ) {
         // At most ONE contextual row above the 54dp BottomToolBar (never stacked!)
         when {
-            showSizeStrip && sizeRingInteractive && !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(StudioSheet)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (usesBrushSize) {
-                        Text(
-                            text = "Ukuran",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkSecondary
-                        )
-                        Slider(
-                            value = brushSizePx,
-                            onValueChange = onBrushSizeChange,
-                            valueRange = 1f..80f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentIvory,
-                                activeTrackColor = AccentIvory,
-                                inactiveTrackColor = StudioDivider
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "${brushSizePx.roundToInt()} px",
-                            style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                            color = InkPrimary,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.width(42.dp)
-                        )
-                    }
-                    Text(
-                        text = if (usesBrushSize) "Op" else "Opasitas",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary
-                    )
-                    Slider(
-                        value = brushOpacity,
-                        onValueChange = onBrushOpacityChange,
-                        valueRange = 0.05f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = AccentCoral,
-                            activeTrackColor = AccentCoral,
-                            inactiveTrackColor = StudioDivider
-                        ),
-                        modifier = Modifier.weight(if (usesBrushSize) 0.72f else 1f)
-                    )
-                    Text(
-                        text = "${(brushOpacity * 100f).roundToInt()}%",
-                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                        color = InkPrimary,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.width(36.dp)
-                    )
-                }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
-            }
-
             // Active 4-corner Free Distort / Perspective / Skew confirm bar (takes priority)
             quadTransformActive -> {
                 Row(
@@ -473,6 +405,35 @@ fun BottomToolBar(
             }
         }
 
+        // Slider cepat ala ibisPaint, tepat di atas toolbar. Tombol ukuran menyembunyikan/menampilkannya.
+        val usesTolerance = activeTool == CanvasTool.MAGIC_SELECT || activeTool == CanvasTool.FILL
+        if (showSizeStrip && (sizeRingInteractive || usesTolerance) &&
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
+            !quadTransformActive && removePreview == null
+        ) {
+            BrushQuickSliders(
+                showSize = usesBrushSize,
+                // Hapus Objek dan Spot Heal tidak memakai opasitas.
+                showOpacity = sizeRingInteractive && activeTool != CanvasTool.REMOVE && activeTool != CanvasTool.SPOT_HEAL,
+                showTolerance = usesTolerance,
+                sizePx = brushSizePx,
+                opacity = brushOpacity,
+                tolerance = selectionTolerance,
+                onSizeChange = onBrushSizeChange,
+                onOpacityChange = onBrushOpacityChange,
+                onAdjustTolerance = onAdjustTolerance,
+                // Alat retouch punya radius minimum: di bawah 10 px ukurannya tidak berpengaruh.
+                // Spot Heal juga dibatasi sampai 57 px oleh mesinnya.
+                sizeRange = when {
+                    activeTool == CanvasTool.SPOT_HEAL -> 10f..57f
+                    isRetouchGroupTool(activeTool) -> 10f..80f
+                    else -> 1f..80f
+                },
+                minOpacity = if (activeTool == CanvasTool.CLONE || activeTool == CanvasTool.HEALING_BRUSH) 0.1f else 0.05f,
+                opacityLabel = if (activeTool == CanvasTool.DODGE || activeTool == CanvasTool.BURN || activeTool == CanvasTool.SPONGE) "kekuatan" else "opasitas"
+            )
+        }
+
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
         // Single 54dp Bottom Tool Bar (dynamic order & top/bottom transferable!)
@@ -513,7 +474,6 @@ fun BottomToolBar(
                 selected = toolPopoverOpen,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    setShowSizeStrip(false)
                     onToggleToolPopover()
                 },
                 testTag = "bottom_tool_switcher",
@@ -532,7 +492,6 @@ fun BottomToolBar(
                 selected = brushPickerOpen,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    setShowSizeStrip(false)
                     if (isPaintGroupTool(activeTool)) {
                         onToggleBrushPicker()
                     } else {
@@ -616,7 +575,6 @@ fun BottomToolBar(
                     .height(48.dp)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        setShowSizeStrip(false)
                         onToggleColorPicker()
                     }
                     .testTag("bottom_color_swatch"),
@@ -640,7 +598,6 @@ fun BottomToolBar(
                 selected = layersActive,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    setShowSizeStrip(false)
                     onOpenLayers()
                 },
                 testTag = "tab_layers",

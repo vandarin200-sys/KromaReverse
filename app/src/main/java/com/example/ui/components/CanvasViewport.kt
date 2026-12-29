@@ -152,6 +152,7 @@ fun CanvasViewport(
     canRedo: Boolean = false,
     brushColor: Int = AndroidColor.BLACK,
     brushSizePx: Float = 3.0f,
+    showBrushSizePreview: Boolean = false,
     brushOpacity: Float = 1.0f,
     brushMaskMode: Boolean = false,
     removeMaskPoints: List<Pair<Float, Float>> = emptyList(),
@@ -1337,6 +1338,15 @@ fun CanvasViewport(
                     size = docRect.size,
                     style = Stroke(width = 1.dp.toPx())
                 )
+            }
+
+            // Temporary ibisPaint-style brush-size preview at the document center while adjusting the size slider.
+            if (showBrushSizePreview && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE)) {
+                val previewRadius = ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(2f, 120f)
+                val previewCenter = docRect.center
+                drawCircle(Color.Black.copy(alpha = 0.48f), previewRadius, previewCenter, style = Stroke(width = 3.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.92f), previewRadius, previewCenter, style = Stroke(width = 1.5.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.12f), previewRadius, previewCenter)
             }
 
             // Active Brush / Eraser / Smudge / Remove / Spot Heal / Healing / Clone / Dodge / Burn / Sponge ring

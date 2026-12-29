@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -159,6 +160,7 @@ import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.AddTextPromptPill
 import com.example.ui.components.CanvasGestureController
+import com.example.ui.components.FreeTransformOverlay
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
@@ -578,6 +580,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             AppScreen.EDITOR -> {
                 BackHandler {
                     when {
+                        state.freeTransform != null -> vm.cancelFreeTransform()
                         state.activeTextEditor != null -> vm.cancelTextEditor()
                         state.groupGalleryOpen -> vm.toggleGroupGallery(false)
                         state.rulerPopoverOpen -> vm.toggleRulerPopover(false)
@@ -882,8 +885,17 @@ private fun KromaStudioScreen(
 ) {
     val context = LocalContext.current
     var overflowSheetOpen by remember { mutableStateOf(false) }
-    var showSizeStrip by remember { mutableStateOf(false) }
+    var showSizeStrip by remember { mutableStateOf(true) }
     var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var showBrushSizePreview by remember { mutableStateOf(false) }
+    var brushSizePreviewPulse by remember { mutableIntStateOf(0) }
+    LaunchedEffect(brushSizePreviewPulse) {
+        if (brushSizePreviewPulse > 0) {
+            showBrushSizePreview = true
+            delay(850)
+            showBrushSizePreview = false
+        }
+    }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
     val canvasGestures = remember { CanvasGestureController() }
@@ -956,28 +968,23 @@ private fun KromaStudioScreen(
         onOpenGroupGallery = { vm.toggleGroupGallery(true) },
         onOpenOverflow = { overflowSheetOpen = true },
         onToggleToolPopover = {
-            showSizeStrip = false
             vm.toggleToolPopover()
         },
         onTapActiveTool = {
-            showSizeStrip = false
             if (isPaintGroupTool(state.activeTool)) vm.toggleBrushPicker() else vm.toggleToolPopover()
         },
         onToggleSizeStrip = { showSizeStrip = !showSizeStrip },
         onToggleColorPicker = {
-            showSizeStrip = false
             vm.toggleColorPicker()
         },
         onOpenLayers = {
-            showSizeStrip = false
             vm.selectTab(DrawerTab.LAYERS)
         },
         onExport = onExport,
         onOpenSettings = { vm.toggleAppSettingsSheet(true) },
         onBackToHome = onBackToHome,
         onSelectTool = { tool ->
-            showSizeStrip = false
-            vm.selectTool(tool)
+            vm.pickTool(tool)
         }
     )
 
@@ -1003,7 +1010,7 @@ private fun KromaStudioScreen(
                     event.isCtrlPressed && event.key == Key.T -> { vm.toggleTransformDialog(true); true }
                     !event.isCtrlPressed && event.key == Key.B -> { vm.selectTool(CanvasTool.BRUSH); true }
                     !event.isCtrlPressed && event.key == Key.E -> { vm.selectTool(CanvasTool.ERASER); true }
-                    !event.isCtrlPressed && event.key == Key.V -> { vm.selectTool(CanvasTool.PAN); true }
+                    !event.isCtrlPressed && event.key == Key.V -> { vm.pickTool(CanvasTool.PAN); true }
                     !event.isCtrlPressed && event.key == Key.H -> { vm.selectTool(CanvasTool.HAND); true }
                     !event.isCtrlPressed && event.key == Key.Z -> { vm.selectTool(CanvasTool.ZOOM); true }
                     else -> false
@@ -1049,6 +1056,8 @@ private fun KromaStudioScreen(
                                     canRedo = state.canRedo,
                                     brushColor = state.activeBrushColor,
                                     brushSizePx = state.activeBrushSizePx,
+                                showBrushSizePreview = showBrushSizePreview,
+                                    showBrushSizePreview = showBrushSizePreview,
                                     brushOpacity = state.activeBrushOpacity,
                                     brushMaskMode = state.brushPaintMaskMode,
                                     removeMaskPoints = state.removeMaskPoints,
@@ -1203,6 +1212,22 @@ private fun KromaStudioScreen(
                                             viewportTransform = viewportTransform,
                                             onDragEdgeDelta = vm::updateCropEdge
                                         )
+                                    }
+                                    state.freeTransform?.let { session ->
+                                        val doc = state.document
+                                        if (doc != null && doc.id == session.docId) {
+                                            FreeTransformOverlay(
+                                                session = session,
+                                                docWidth = doc.width,
+                                                docHeight = doc.height,
+                                                viewportTransform = viewportTransform,
+                                                onChange = vm::updateFreeTransform,
+                                                onInterpolateChange = vm::setFreeTransformInterpolate,
+                                                onCancel = vm::cancelFreeTransform,
+                                                onApply = vm::commitFreeTransform,
+                                                canvasGestures = canvasGestures
+                                            )
+                                        }
                                     }
                                     if (state.quadTransform.active && state.document != null) {
                                         PerspectiveTransformOverlay(
@@ -1371,6 +1396,7 @@ private fun KromaStudioScreen(
                                 canRedo = state.canRedo,
                                 brushColor = state.activeBrushColor,
                                 brushSizePx = state.activeBrushSizePx,
+                                showBrushSizePreview = showBrushSizePreview,
                                 brushOpacity = state.activeBrushOpacity,
                                 brushMaskMode = state.brushPaintMaskMode,
                                 removeMaskPoints = state.removeMaskPoints,
@@ -1525,6 +1551,22 @@ private fun KromaStudioScreen(
                                         viewportTransform = viewportTransform,
                                         onDragEdgeDelta = vm::updateCropEdge
                                     )
+                                }
+                                state.freeTransform?.let { session ->
+                                    val doc = state.document
+                                    if (doc != null && doc.id == session.docId) {
+                                        FreeTransformOverlay(
+                                            session = session,
+                                            docWidth = doc.width,
+                                            docHeight = doc.height,
+                                            viewportTransform = viewportTransform,
+                                            onChange = vm::updateFreeTransform,
+                                            onInterpolateChange = vm::setFreeTransformInterpolate,
+                                            onCancel = vm::cancelFreeTransform,
+                                            onApply = vm::commitFreeTransform,
+                                            canvasGestures = canvasGestures
+                                        )
+                                    }
                                 }
                                 if (state.quadTransform.active && state.document != null) {
                                     PerspectiveTransformOverlay(
@@ -1741,7 +1783,7 @@ private fun KromaStudioScreen(
                         ToolGridPopover(
                             activeTool = state.activeTool,
                             activeInspector = state.activeInspector,
-                            onSelectTool = vm::selectTool,
+                            onSelectTool = vm::pickTool,
                             toolVisibility = state.toolVisibility,
                             groupPrimaryTools = state.groupPrimaryTools,
                             onOpenSettings = {
@@ -1931,7 +1973,7 @@ private fun KromaStudioScreen(
                 onShowSizeStripChange = { showSizeStrip = it },
                 toolbarState = toolbarRenderState,
                 toolbarCallbacks = toolbarCallbacks,
-                onSelectTool = vm::selectTool,
+                onSelectTool = vm::pickTool,
                 onSelectToneRange = vm::setToneRange,
                 onSelectSpongeMode = vm::setSpongeMode,
                 onStartQuadTransform = vm::startQuadTransform,
@@ -1958,7 +2000,10 @@ private fun KromaStudioScreen(
                 onToggleToolPopover = vm::toggleToolPopover,
                 onToggleColorPicker = vm::toggleColorPicker,
                 onToggleBrushPicker = vm::toggleBrushPicker,
-                onBrushSizeChange = vm::updateBrushSize,
+                onBrushSizeChange = { value ->
+                    vm.updateBrushSize(value)
+                    brushSizePreviewPulse++
+                },
                 onBrushOpacityChange = vm::updateBrushOpacity,
                 onBrushColorChange = vm::updateBrushColor,
                 onToggleBrushMaskMode = vm::toggleBrushMaskMode,
