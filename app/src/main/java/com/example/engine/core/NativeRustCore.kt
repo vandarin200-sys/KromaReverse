@@ -500,6 +500,15 @@ object NativeRustCore {
         }
     }
 
+    fun psdParseHeader(bytes: ByteArray): LongArray? {
+        if (!isLoaded || bytes.isEmpty()) return null
+        return try {
+            nativePsdParseHeader(bytes)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
     private fun toBytes(src: BooleanArray): ByteArray {
         val out = ByteArray(src.size)
         for (i in src.indices) if (src[i]) out[i] = 1
@@ -726,5 +735,7 @@ object NativeRustCore {
         defaultColor: Int,
         docW: Int,
         docH: Int
-    ): IntArray?
+    ): IntArray
+
+    private external fun nativePsdParseHeader(bytes: ByteArray): LongArray?
 }

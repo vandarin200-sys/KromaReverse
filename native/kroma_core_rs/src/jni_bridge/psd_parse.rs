@@ -254,3 +254,33 @@ pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativePsdBuil
     }
     out_arr.into_raw()
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativePsdParseHeader(
+    env: JNIEnv,
+    _class: JClass,
+    bytes_arr: JByteArray,
+) -> jlongArray {
+    let Some(bytes) = read_byte_array_u8(&env, &bytes_arr) else {
+        return ptr::null_mut();
+    };
+    let Some(h) = crate::psd_bin::parse_psd_header(&bytes) else {
+        return ptr::null_mut();
+    };
+    let out = match env.new_long_array(6) {
+        Ok(a) => a,
+        Err(_) => return ptr::null_mut(),
+    };
+    let vals: [jlong; 6] = [
+        h.version as jlong,
+        h.channels as jlong,
+        h.height as jlong,
+        h.width as jlong,
+        h.depth as jlong,
+        h.color_mode as jlong,
+    ];
+    if env.set_long_array_region(&out, 0, &vals).is_err() {
+        return ptr::null_mut();
+    }
+    out.into_raw()
+}

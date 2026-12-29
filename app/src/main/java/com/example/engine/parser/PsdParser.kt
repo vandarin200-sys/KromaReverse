@@ -68,6 +68,11 @@ object PsdParser {
     )
 
     fun parse(fileName: String, bytes: ByteArray): Result<KromaDocument> = runCatching {
+        val rustHeader = com.example.engine.core.NativeRustCore.psdParseHeader(bytes)
+        if (rustHeader != null) {
+            require(rustHeader[0] == 1L || rustHeader[0] == 2L) { "Unsupported PSD version: ${rustHeader[0]}" }
+            require(rustHeader[3] > 0 && rustHeader[2] > 0) { "Invalid PSD dimensions." }
+        }
         val r = BinaryReader(bytes)
         require(r.remaining() >= 26) { "File too small to be a valid PSD/PSB header." }
 
@@ -286,7 +291,15 @@ object PsdParser {
                                         val tyStart = r.position
                                         val tyEnd = (tyStart + safeBlockLen).coerceAtMost(extraEnd)
                                         r.readUShort() // version 1
-                                        r.skip(48) // transform xx..ty
+                                        val xx = r.readDouble()
+                                        val xy = r.readDouble()
+                                        val yx = r.readDouble()
+                                        val yy = r.readDouble()
+                                        r.readDouble() // tx
+                                        r.readDouble() // ty
+                                        val rotationDeg = Math.toDegrees(kotlin.math.atan2(yx, xx))
+                                        val scaleX = kotlin.math.hypot(xx, xy).toFloat().coerceIn(0.01f, 100f)
+                                        val scaleY = kotlin.math.hypot(yx, yy).toFloat().coerceIn(0.01f, 100f)
                                         r.readUShort() // text version 50
                                         r.readUInt() // descriptor version 16
                                         val desc = AdobeDescriptorParser.readDescriptor(r)
@@ -295,7 +308,7 @@ object PsdParser {
                                         val rawText = txtVal?.value
                                         if (!rawText.isNullOrBlank()) {
                                             val text = rawText.replace("\r", "\n").trimEnd('\n')
-                                            var state = TextBoxState(text = text)
+                                            var state = TextBoxState(text = text, rotationDeg = rotationDeg.toFloat(), scaleX = scaleX, scaleY = scaleY)
                                             // Best-effort EngineData extraction for font/size/color/align
                                             val engineData = (desc?.entries?.get("EngineData") as? DescriptorValue.TextVal)?.value
                                             if (!engineData.isNullOrBlank()) {
@@ -304,7 +317,8 @@ object PsdParser {
                                                 if (parsedSize != null && parsedSize in 1f..4096f) {
                                                     state = state.copy(fontSizePx = parsedSize)
                                                 }
-                                                val fontMatch = Regex("/Font\\s*\\[\\s*\\(([^)]+)\\)").find(engineData)
+                                                val fontMatch = Regex("/FontName\\s*\\(([^)]+)\\)").find(engineData)
+                                                    ?: Regex("/Font\\s*\\[\\s*\\(([^)]+)\\)").find(engineData)
                                                 val fontName = fontMatch?.groupValues?.get(1)?.trim()
                                                 if (!fontName.isNullOrBlank()) {
                                                     state = state.copy(customFontName = fontName)

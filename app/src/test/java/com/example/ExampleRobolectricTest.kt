@@ -798,6 +798,9 @@ class ExampleRobolectricTest {
       text = "HALO TYSH",
       centerNormX = 0.5f,
       centerNormY = 0.5f,
+      rotationDeg = -15f,
+      scaleX = 1.2f,
+      scaleY = 1.2f,
       fontSizePx = 40f,
       textColor = android.graphics.Color.WHITE
     )
@@ -825,5 +828,7 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertEquals(com.example.engine.model.LayerKind.TYPE_LAYER, pText.kind)
     org.junit.Assert.assertNotNull("Text state should survive round-trip", pText.textState)
     org.junit.Assert.assertEquals("HALO TYSH", pText.textState!!.text)
+    org.junit.Assert.assertEquals(-15f, pText.textState!!.rotationDeg, 0.5f)
+    org.junit.Assert.assertEquals(1.2f, pText.textState!!.scaleX, 0.05f)
   }
 }

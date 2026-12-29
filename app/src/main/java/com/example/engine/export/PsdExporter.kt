@@ -716,7 +716,12 @@ object PsdExporter {
 
         // Photoshop Type Layer (TySh) so the layer stays editable in Photoshop
         entry.textState?.let { ts ->
-            runCatching { writeAliBlock(out, "TySh", encodeTyShBlock(ts)) }
+            val r = entry.pixels
+            val bLeft = r?.left ?: 0
+            val bTop = r?.top ?: 0
+            val bRight = r?.right ?: (bLeft + 100)
+            val bBottom = r?.bottom ?: (bTop + 100)
+            runCatching { writeAliBlock(out, "TySh", encodeTyShBlock(ts, bLeft, bTop, bRight, bBottom)) }
         }
 
         // KromaReverse lossless editable text metadata (safe unknown 8BIM tag ignored by Photoshop)
@@ -974,7 +979,7 @@ object PsdExporter {
 
     // ---------- Photoshop Type Layer (TySh) encoding ----------
 
-    private fun encodeTyShBlock(ts: TextBoxState): ByteArray {
+    private fun encodeTyShBlock(ts: TextBoxState, bLeft: Int, bTop: Int, bRight: Int, bBottom: Int): ByteArray {
         val bos = ByteArrayOutputStream()
         val out = DataOutputStream(bos)
         out.writeShort(1) // version
@@ -992,10 +997,10 @@ object PsdExporter {
         out.writeShort(1) // warp version
         out.writeInt(16) // descriptor version
         out.write(encodeEmptyDescriptor())
-        out.writeFloat(0f)
-        out.writeFloat(0f)
-        out.writeFloat(100f)
-        out.writeFloat(100f)
+        out.writeFloat(bLeft.toFloat())
+        out.writeFloat(bTop.toFloat())
+        out.writeFloat(bRight.toFloat())
+        out.writeFloat(bBottom.toFloat())
         val rem = (4 - (bos.size() % 4)) % 4
         if (rem > 0) out.write(ByteArray(rem))
         out.flush()
@@ -1062,6 +1067,7 @@ object PsdExporter {
         val r = (ts.textColor ushr 16) and 0xFF
         val g = (ts.textColor ushr 8) and 0xFF
         val b = ts.textColor and 0xFF
-        return "<< /EngineDict << /Editor << /Text ($escaped) >> >> /FontSet [ ] /StyleRun [ << /RunLength 1 /StyleSheet << /StyleSheetData << /FontSize ${ts.fontSizePx} /FillColor [ ${r / 255.0} ${g / 255.0} ${b / 255.0} ] >> >> >> ] >>"
+        val fontPart = if (!ts.customFontName.isNullOrBlank()) " /FontName (${ts.customFontName})" else ""
+        return "<< /EngineDict << /Editor << /Text ($escaped)$fontPart >> >> /FontSet [ ] /StyleRun [ << /RunLength 1 /StyleSheet << /StyleSheetData << /FontSize ${ts.fontSizePx} /FillColor [ ${r / 255.0} ${g / 255.0} ${b / 255.0} ] >> >> >> ] >>"
     }
 }
