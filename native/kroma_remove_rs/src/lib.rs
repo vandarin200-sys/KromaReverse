@@ -9,6 +9,7 @@
 //! 5. Local boundary-collar color harmonization + iterative Jacobi Poisson seamless blending.
 
 pub mod local_ai;
+mod exemplar;
 pub mod model_pack;
 
 /// Pixel buffer storing normalized linear-ish RGB + alpha in `[0.0, 1.0]`.
@@ -1128,6 +1129,7 @@ pub fn inpaint_roi(
         return "Noop";
     }
 
+    const TINY_SPOT_MAX_PIXELS: usize = 160;
     let resolved_mode = match config.mode {
         RemoveMode::Auto => classify_roi(img, hole_mask, excluded_donor),
         other => other,
@@ -1155,6 +1157,26 @@ pub fn inpaint_roi(
         2 => 40usize,
         _ => config.poisson_iterations,
     };
+
+    // Cepat, Manga/Teks and PatchMatch copy whole patches of real artwork. No smoothing or
+    // Poisson pass runs afterwards, because that is what smeared large fills into one colour.
+    let exemplar_params = match resolved_mode {
+        RemoveMode::SpotFast => Some(exemplar::ExemplarParams { half: 3, radius: 48, stride: 3 }),
+        RemoveMode::MangaLine => Some(exemplar::ExemplarParams { half: 4, radius: 80, stride: 2 }),
+        RemoveMode::PatchMatch => Some(exemplar::ExemplarParams { half: 4, radius: 128, stride: 2 }),
+        _ => None,
+    };
+    // Dust-sized marks stay on the smooth harmonic path, which keeps gradients clean.
+    let tiny_spot = resolved_mode == RemoveMode::SpotFast && hole_count <= TINY_SPOT_MAX_PIXELS;
+    if let Some(params) = exemplar_params.filter(|_| !tiny_spot) {
+        if exemplar::exemplar_fill(img, hole_mask, excluded_donor, params) {
+            return match resolved_mode {
+                RemoveMode::SpotFast => "AI Rust · Spot Cepat",
+                RemoveMode::MangaLine => "AI Rust · Manga & Line Art",
+                _ => "AI Rust · PatchMatch Tekstur",
+            };
+        }
+    }
 
     // Tune synthesis + Poisson parameters per mode.
     const SPOT_FAST_MAX_PIXELS: usize = 2500;
@@ -1507,6 +1529,45 @@ mod android_jni {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A large hole across two flat colours and a dark line must stay crisp: every filled
+    /// pixel is one of the real colours, never an average, and the line carries through.
+    #[test]
+    fn large_hole_is_filled_with_real_pixels_not_a_flat_smear() {
+        let (w, h) = (160usize, 120usize);
+        let colour = |x: usize| -> [f32; 3] {
+            if (78..82).contains(&x) {
+                [0.0, 0.0, 0.0]
+            } else if x < 78 {
+                [1.0, 1.0, 1.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            }
+        };
+        for mode in [RemoveMode::MangaLine, RemoveMode::PatchMatch, RemoveMode::SpotFast] {
+            let mut img = ImageRgba::new(w, h, 1.0);
+            let mut hole = vec![false; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * w + x;
+                    hole[i] = (30..130).contains(&x) && (40..80).contains(&y);
+                    let c = if hole[i] { [1.0, 0.0, 0.0] } else { colour(x) };
+                    img.data[i * 4..i * 4 + 3].copy_from_slice(&c);
+                }
+            }
+            let mut config = InpaintConfig::default();
+            config.mode = mode;
+            inpaint_roi(&mut img, &hole, &vec![false; w * h], config, None);
+            let mut wrong = 0;
+            for i in (0..w * h).filter(|&i| hole[i]) {
+                let want = colour(i % w);
+                if (0..3).any(|c| (img.data[i * 4 + c] - want[c]).abs() > 0.02) {
+                    wrong += 1;
+                }
+            }
+            assert!(wrong < 40, "{:?}: {} wrong pixels", mode, wrong);
+        }
+    }
 
     #[test]
     fn inpaint_reconstructs_solid_background_and_preserves_unmasked_pixels() {
