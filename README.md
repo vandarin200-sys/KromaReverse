@@ -1,10 +1,16 @@
-# KromaReverse
+<p align="center">
+  <img src="https://raw.githubusercontent.com/vandarin200-sys/KromaReverse/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="KromaReverse icon" width="128" />
+</p>
 
-Precision darkroom mobile studio for importing, inspecting, compositing, and validating
+<h1 align="center">KromaReverse</h1>
+
+<p align="center">
+  Precision darkroom mobile studio for importing, inspecting, compositing, and validating
 Photoshop PSD/PSB, ATN, ASL, ABR, GRD, PAT, and CUBE LUT assets.
 
 [Latest release](https://github.com/vandarin200-sys/KromaReverse/releases/latest) ·
 [Report a bug](https://github.com/vandarin200-sys/KromaReverse/issues)
+</p>
 
 ## Caution
 
