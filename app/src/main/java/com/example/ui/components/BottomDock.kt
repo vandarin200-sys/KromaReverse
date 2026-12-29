@@ -94,7 +94,7 @@ fun DrawerGripHandle(
             .fillMaxWidth()
             .height(22.dp)
             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-            .background(StudioSheet)
+            .background(Color.Transparent)
             .clickable { onToggleExpand() }
             .pointerInput(expanded, tall) {
                 detectVerticalDragGestures { _, dragAmount ->
@@ -238,7 +238,7 @@ fun BottomToolBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(StudioBackdrop)
+            .background(Color.Transparent)
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         // At most ONE contextual row above the 54dp BottomToolBar (never stacked!)
@@ -268,7 +268,7 @@ fun BottomToolBar(
                     StudioPillButton("Batal", false, onCancelQuadTransform, "quad_cancel_btn", destructive = true)
                     StudioPillButton("Terapkan", true, onApplyQuadTransform, "quad_apply_btn")
                 }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
             // Pending non-destructive Remove Before/After preview bar (takes priority)
@@ -509,64 +509,7 @@ fun BottomToolBar(
                 )
             }
 
-            // 3. Brush Size / Opacity Ring (only active on tools that actually use brush size or opacity)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .alpha(if (sizeRingInteractive) 1f else 0.32f)
-                    .clickable(enabled = sizeRingInteractive) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        setShowSizeStrip(!showSizeStrip)
-                    }
-                    .testTag("bottom_size_ring"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (showSizeStrip && sizeRingInteractive) StudioCardElevated else StudioSheet)
-                        .border(
-                            width = 1.dp,
-                            color = if (showSizeStrip && sizeRingInteractive) AccentCoral else InkSecondary,
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = when {
-                                usesBrushSize -> "${brushSizePx.roundToInt()}"
-                                usesOpacityOnly -> "${(brushOpacity * 100f).roundToInt()}"
-                                else -> "—"
-                            },
-                            style = NumericReadoutStyle.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 10.sp
-                            ),
-                            color = InkPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = when {
-                                usesBrushSize -> "px"
-                                usesOpacityOnly -> "%"
-                                else -> "px"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 7.sp,
-                                lineHeight = 7.sp
-                            ),
-                            color = InkMuted,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
+            // Brush size is controlled by the contextual slider above; no duplicate px badge here.
 
             // 4. Color Swatch Square (opens full "Warna" panel)
             Box(
