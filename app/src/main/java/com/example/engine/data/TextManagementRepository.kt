@@ -172,16 +172,17 @@ object TextManagementRepository {
     )
 
     fun defaultState(): TextManagementState {
-        val prefixes = builtInPrefixes()
-        val folders = builtInFolders()
-        val styles = builtInStyles()
-        val settings = TextScriptSettings(defaultStyleId = "sty_reg")
+        // Start with a genuinely blank style workspace. Users add/import their own styles.
         return TextManagementState(
             fullScriptText = "",
-            prefixes = prefixes,
-            styleFolders = folders,
-            stylePresets = styles,
-            settings = settings
+            // Prefixes are parsing syntax (e.g. REG:), not visual style presets.
+            prefixes = builtInPrefixes(),
+            styleFolders = emptyList(),
+            stylePresets = emptyList(),
+            settings = TextScriptSettings(
+                defaultStyleId = null,
+                autoStyleSelection = false
+            )
         )
     }
 
@@ -223,10 +224,30 @@ object TextManagementRepository {
     fun deserializeStateJson(raw: String): Result<TextManagementState> = runCatching {
         val root = JSONObject(raw)
         val fullScript = root.optString("fullScriptText", "")
-        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }?.takeIf { it.isNotEmpty() } ?: builtInPrefixes()
-        val folders = root.optJSONArray("folders")?.let { parseFolders(it) } ?: builtInFolders()
-        val styles = root.optJSONArray("styles")?.let { parseStyles(it) }?.takeIf { it.isNotEmpty() } ?: builtInStyles()
-        val settings = root.optJSONObject("settings")?.let { parseSettings(it) } ?: TextScriptSettings(defaultStyleId = styles.firstOrNull()?.id)
+        // Preserve explicit empty arrays; they mean the user intentionally has no presets.
+        val legacyBuiltInStyleIds = setOf(
+            "sty_reg", "sty_thought", "sty_quote", "sty_shout",
+            "sty_sfx", "sty_expr", "sty_narration", "sty_status"
+        )
+        val legacyBuiltInPrefixIds = setOf(
+            "pfx_reg", "pfx_thought", "pfx_sfx", "pfx_shout",
+            "pfx_narration", "pfx_expr", "pfx_st", "pfx_quote", "pfx_comment"
+        )
+        val legacyBuiltInFolderIds = setOf("fld_dialog", "fld_dialog_std", "fld_fx", "fld_narration")
+        val parsedStyles = root.optJSONArray("styles")?.let { parseStyles(it) }.orEmpty()
+        val styles = parsedStyles.filterNot { it.id in legacyBuiltInStyleIds }
+        // Keep script prefixes so legacy scripts still parse and smart insertion keeps working.
+        // They do not apply a visual style when their referenced built-in preset was removed.
+        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) } ?: builtInPrefixes()
+        // Keep folder IDs in imported/user data to preserve custom folder hierarchy references.
+        val folders = root.optJSONArray("folders")?.let { parseFolders(it) }.orEmpty()
+        val parsedSettings = root.optJSONObject("settings")?.let { parseSettings(it) }
+        val settings = (parsedSettings ?: TextScriptSettings()).let { current ->
+            current.copy(
+                defaultStyleId = current.defaultStyleId?.takeUnless { it in legacyBuiltInStyleIds },
+                autoStyleSelection = if (current.defaultStyleId in legacyBuiltInStyleIds) false else current.autoStyleSelection
+            )
+        }
         val prevProcessed = mutableMapOf<Int, Pair<String, Boolean>>()
         root.optJSONArray("processedIndices")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -254,7 +275,7 @@ object TextManagementRepository {
             prefixes = prefixes,
             styleFolders = folders,
             stylePresets = styles,
-            selectedFolderId = root.optString("selectedFolderId", "").ifBlank { null },
+            selectedFolderId = root.optString("selectedFolderId", "").takeUnless { it.isBlank() || it in legacyBuiltInFolderIds },
             settings = settings
         )
     }

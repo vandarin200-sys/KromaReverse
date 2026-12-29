@@ -315,12 +315,12 @@ fun RetouchSettingsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Retouch & AI Lokal",
+                        text = "Retouch",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "100% offline · tanpa cloud atau internet",
+                        text = "Pengaturan alat dan model",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -333,7 +333,7 @@ fun RetouchSettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 
             Column(
                 modifier = Modifier
@@ -367,7 +367,7 @@ fun RetouchSettingsSheet(
                                     .testTag("retouch_mode_${mode.name.lowercase()}"),
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (selected) {
-                                    MaterialTheme.colorScheme.secondaryContainer
+                                    MaterialTheme.colorScheme.surfaceVariant
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant
                                 },
@@ -387,7 +387,7 @@ fun RetouchSettingsSheet(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         color = if (selected) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                            MaterialTheme.colorScheme.onSurface
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
@@ -427,14 +427,14 @@ fun RetouchSettingsSheet(
                             .testTag("retouch_quality_${preset.name.lowercase()}"),
                         shape = RoundedCornerShape(8.dp),
                         color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.surfaceVariant
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                         border = androidx.compose.foundation.BorderStroke(
                             if (selected) 1.5.dp else 0.75.dp,
                             if (selected) {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.outline
                             } else {
                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                             }
@@ -518,11 +518,11 @@ fun RetouchSettingsSheet(
                     Icon(
                         imageVector = Icons.Rounded.Memory,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Model AI Lokal",
+                        text = "Model terpasang",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -573,7 +573,7 @@ fun RetouchSettingsSheet(
                             .testTag("retouch_model_row_${model.id}"),
                         shape = RoundedCornerShape(8.dp),
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.surfaceVariant
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
