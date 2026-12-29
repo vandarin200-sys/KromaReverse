@@ -168,7 +168,8 @@ fun ColorPickerPanel(
     onOpacityChange: (Float) -> Unit,
     onSaveCurrentColor: (Int) -> Unit,
     onDismiss: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOpacity: Boolean = true
 ) {
     val haptic = LocalHapticFeedback.current
     var activeTab by remember { mutableStateOf(ColorPickerTab.HSB) }
@@ -403,24 +404,26 @@ fun ColorPickerPanel(
             }
         }
 
-        HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+        if (showOpacity) {
+            HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Shared Opacity Bar (always visible across all 3 tabs)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioCard)
-                .padding(horizontal = 12.dp, vertical = 2.dp)
-        ) {
-            GradientSliderRow(
-                label = "Op",
-                readout = "${(opacity * 100).roundToInt()}%",
-                fraction = opacity,
-                gradientColors = listOf(Color.Transparent, Color(selectedColor)),
-                checkerboard = true,
-                onFractionChange = { f -> onOpacityChange(f.coerceIn(0.05f, 1f)) },
-                onStep = { d -> onOpacityChange((opacity + d * 0.05f).coerceIn(0.05f, 1f)) }
-            )
+            // Shared Opacity Bar (always visible across all 3 tabs)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioCard)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                GradientSliderRow(
+                    label = "Op",
+                    readout = "${(opacity * 100).roundToInt()}%",
+                    fraction = opacity,
+                    gradientColors = listOf(Color.Transparent, Color(selectedColor)),
+                    checkerboard = true,
+                    onFractionChange = { f -> onOpacityChange(f.coerceIn(0.05f, 1f)) },
+                    onStep = { d -> onOpacityChange((opacity + d * 0.05f).coerceIn(0.05f, 1f)) }
+                )
+            }
         }
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)

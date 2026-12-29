@@ -85,6 +85,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -884,7 +885,10 @@ fun TextEditorPanel(
     onInstallFontFinder: (FinderFamily) -> Unit = {},
     textManagement: TextManagementState = TextManagementRepository.defaultState(),
     tmCallbacks: TextManagementCallbacks = TextManagementCallbacks(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedPaletteColors: List<Int> = emptyList(),
+    recentColors: List<Int> = emptyList(),
+    onSaveColor: (Int) -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -912,6 +916,8 @@ fun TextEditorPanel(
         }
     }
 
+    val colorEnv = TextColorPickerEnv(savedPaletteColors, recentColors, onSaveColor)
+    CompositionLocalProvider(LocalTextColorPicker provides colorEnv) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1214,16 +1220,15 @@ fun TextEditorPanel(
                 }
 
                 TextPanelTab.SIZE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextSliderRow("Ukuran", state.fontSizePx, 16f..220f, "${state.fontSizePx.roundToInt()} px") { v ->
-                            onUpdate { it.copy(fontSizePx = v) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            CharacterField("tT", "Ukuran", state.fontSizePx, 16f..220f, listOf(18f, 24f, 32f, 40f, 48f, 56f, 64f, 72f, 96f, 128f, 180f),
+                                { v -> onUpdate { it.copy(fontSizePx = v) } }, Modifier.weight(1f), suffix = " px")
+                            CharacterField("↔", "Lebar box", state.boxWidthNorm * 100f, 14f..96f, listOf(25f, 35f, 46f, 60f, 75f, 96f),
+                                { v -> onUpdate { it.copy(boxWidthNorm = v / 100f, boxWidthManual = true) } }, Modifier.weight(1f), suffix = "%")
                         }
-                        TextSliderRow("Lebar Box", state.boxWidthNorm, 0.14f..0.96f, "${(state.boxWidthNorm * 100).roundToInt()}%") { v ->
-                            onUpdate { it.copy(boxWidthNorm = v, boxWidthManual = true) }
-                        }
-                        TextSliderRow("Tinggi Min", state.boxHeightNorm, 0f..0.75f, if (state.boxHeightNorm <= 0.01f) "Auto" else "${(state.boxHeightNorm * 100).roundToInt()}%") { v ->
-                            onUpdate { it.copy(boxHeightNorm = v) }
-                        }
+                        CharacterField("↕", "Tinggi minimum", state.boxHeightNorm * 100f, 0f..75f, listOf(0f, 10f, 20f, 30f, 50f, 75f),
+                            { v -> onUpdate { it.copy(boxHeightNorm = v / 100f) } }, suffix = "%", zeroLabel = "Auto")
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1277,65 +1282,51 @@ fun TextEditorPanel(
                                 icon = Icons.Rounded.Waves
                             )
                         }
-                        TextSliderRow("Skala H", state.scaleX, 0.25f..4.0f, "${(state.scaleX * 100).roundToInt()}%") { v ->
-                            onUpdate { it.copy(scaleX = v) }
-                        }
-                        TextSliderRow("Skala Y", state.scaleY, 0.25f..4.0f, "${(state.scaleY * 100).roundToInt()}%") { v ->
-                            onUpdate { cur ->
-                                if (cur.lockAspectRatio) {
-                                    val ratio = if (cur.scaleY > 0.01f) v / cur.scaleY else 1f
-                                    cur.copy(scaleY = v, scaleX = (cur.scaleX * ratio).coerceIn(0.25f, 4.0f))
-                                } else cur.copy(scaleY = v)
-                            }
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            val scales = listOf(50f, 75f, 90f, 100f, 110f, 125f, 150f, 200f)
+                            CharacterField("T↕", "Skala vertikal", state.scaleY * 100f, 25f..400f, scales, { p ->
+                                val v = p / 100f
+                                onUpdate { cur ->
+                                    if (cur.lockAspectRatio) {
+                                        val ratio = if (cur.scaleY > 0.01f) v / cur.scaleY else 1f
+                                        cur.copy(scaleY = v, scaleX = (cur.scaleX * ratio).coerceIn(0.25f, 4.0f))
+                                    } else cur.copy(scaleY = v)
+                                }
+                            }, Modifier.weight(1f), suffix = "%")
+                            CharacterField("T↔", "Skala horizontal", state.scaleX * 100f, 25f..400f, scales,
+                                { v -> onUpdate { it.copy(scaleX = v / 100f) } }, Modifier.weight(1f), suffix = "%")
                         }
                     }
                 }
 
                 TextPanelTab.STYLE -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("FORMAT", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = InkMuted)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextToggleChip("B", state.bold, { onUpdate { it.copy(bold = !it.bold, fontWeight = if (!it.bold) 700 else 400) } }, "text_bold_btn")
-                            TextToggleChip("I", state.italic, { onUpdate { it.copy(italic = !it.italic) } }, "text_italic_btn")
-                            TextToggleChip("U", state.underline, { onUpdate { it.copy(underline = !it.underline) } }, "text_underline_btn")
-                            TextToggleChip("S", state.strikethrough, { onUpdate { it.copy(strikethrough = !it.strikethrough) } }, "text_strike_btn")
-                            TextToggleChip("TT", state.allCaps, { onUpdate { it.copy(allCaps = !it.allCaps) } }, "text_all_caps_btn")
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Bobot", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
-                            listOf(400 to "Reg", 500 to "Med", 600 to "Semi", 700 to "Bold", 900 to "Black").forEach { (weight, label) ->
-                                val selected = state.fontWeight == weight
-                                Surface(
-                                    modifier = Modifier.weight(1f).clickable { onUpdate { it.copy(fontWeight = weight, bold = weight >= 700) } },
-                                    shape = RoundedCornerShape(7.dp),
-                                    color = if (selected) AccentCoral.copy(alpha = 0.18f) else StudioCard,
-                                    border = BorderStroke(1.dp, if (selected) AccentCoral else StudioDivider)
-                                ) {
-                                    Text(label, Modifier.padding(vertical = 9.dp), textAlign = TextAlign.Center,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
-                                        color = if (selected) AccentCoral else InkSecondary, maxLines = 1)
-                                }
-                            }
-                        }
+                        CharacterPanel(
+                            values = state.toCharacter(),
+                            fontName = state.customFontName ?: state.fontOption.label,
+                            onFontClick = { fontDialogOpen = true },
+                            onChange = { change -> onUpdate { it.withCharacter(change(it.toCharacter())) } },
+                            scaleRange = 0.25f..4f,
+                            textOpacity = state.opacity,
+                            onTextOpacityChange = { v -> onUpdate { it.copy(opacity = v) } }
+                        )
                         HorizontalDivider(color = StudioDivider)
-                        Text("WARNA & EFEK", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = InkMuted)
-                        Text("Warna teks", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
-                        SwatchStrip(state.textColor) { c -> onUpdate { it.copy(textColor = c) } }
-                        TextSliderRow("Opasitas", state.opacity, 0.05f..1f, "${(state.opacity * 100).roundToInt()}%") { v -> onUpdate { it.copy(opacity = v) } }
-                        TextSliderRow("Outline", state.strokeWidthPx, 0f..18f, "${state.strokeWidthPx.roundToInt()} px") { v -> onUpdate { it.copy(strokeWidthPx = v) } }
-                        if (state.strokeWidthPx > 0.2f) {
-                            Text("Warna outline", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
-                            SwatchStrip(state.strokeColor) { c -> onUpdate { it.copy(strokeColor = c) } }
-                        }
+                        CharacterField("◐", "Opasitas", state.opacity * 100f, 5f..100f, listOf(10f, 25f, 50f, 75f, 90f, 100f),
+                            { v -> onUpdate { it.copy(opacity = v / 100f) } }, suffix = "%")
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Bayangan", style = MaterialTheme.typography.labelSmall, color = InkSecondary, modifier = Modifier.weight(1f))
                             Switch(checked = state.shadowEnabled, onCheckedChange = { v -> onUpdate { it.copy(shadowEnabled = v) } },
                                 colors = SwitchDefaults.colors(checkedThumbColor = StudioBackdrop, checkedTrackColor = AccentIvory))
                         }
                         if (state.shadowEnabled) {
-                            TextSliderRow("Blur", state.shadowBlurPx, 0f..28f, "${state.shadowBlurPx.roundToInt()} px") { v -> onUpdate { it.copy(shadowBlurPx = v) } }
-                            TextSliderRow("Offset X", state.shadowOffsetX, -20f..20f, "${state.shadowOffsetX.roundToInt()} px") { v -> onUpdate { it.copy(shadowOffsetX = v) } }
-                            TextSliderRow("Offset Y", state.shadowOffsetY, -20f..20f, "${state.shadowOffsetY.roundToInt()} px") { v -> onUpdate { it.copy(shadowOffsetY = v) } }
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                CharacterField("◌", "Blur", state.shadowBlurPx, 0f..28f, listOf(0f, 4f, 8f, 12f, 20f, 28f),
+                                    { v -> onUpdate { it.copy(shadowBlurPx = v) } }, Modifier.weight(1f), suffix = " px")
+                                CharacterField("X", "Offset X", state.shadowOffsetX, -20f..20f, listOf(-10f, -4f, 0f, 4f, 10f),
+                                    { v -> onUpdate { it.copy(shadowOffsetX = v) } }, Modifier.weight(1f), suffix = " px")
+                                CharacterField("Y", "Offset Y", state.shadowOffsetY, -20f..20f, listOf(-10f, -5f, 0f, 5f, 10f),
+                                    { v -> onUpdate { it.copy(shadowOffsetY = v) } }, Modifier.weight(1f), suffix = " px")
+                            }
                             Text("Warna bayangan", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
                             SwatchStrip(state.shadowColor) { c -> onUpdate { it.copy(shadowColor = (0x99 shl 24) or (c and 0x00FFFFFF)) } }
                         }
@@ -1508,16 +1499,15 @@ fun TextEditorPanel(
                 }
 
                 TextPanelTab.SPACING -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextSliderRow("Huruf", state.letterSpacing, -0.05f..0.6f, String.format("%.2f", state.letterSpacing)) { v ->
-                            onUpdate { it.copy(letterSpacing = v) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            CharacterField("VA", "Jarak huruf", state.letterSpacing * 1000f, -50f..600f, listOf(-50f, -25f, 0f, 25f, 50f, 100f, 200f, 400f),
+                                { v -> onUpdate { it.copy(letterSpacing = v / 1000f) } }, Modifier.weight(1f), step = 5f)
+                            CharacterField("A↕", "Jarak baris", state.lineHeightMul * 100f, 80f..220f, listOf(90f, 100f, 115f, 125f, 150f, 175f, 200f),
+                                { v -> onUpdate { it.copy(lineHeightMul = v / 100f) } }, Modifier.weight(1f), suffix = "%")
                         }
-                        TextSliderRow("Baris", state.lineHeightMul, 0.8f..2.2f, String.format("%.2f", state.lineHeightMul)) { v ->
-                            onUpdate { it.copy(lineHeightMul = v) }
-                        }
-                        TextSliderRow("Paragraf", state.paragraphSpacingPx, 0f..80f, "${state.paragraphSpacingPx.roundToInt()} px") { v ->
-                            onUpdate { it.copy(paragraphSpacingPx = v) }
-                        }
+                        CharacterField("¶↕", "Jarak paragraf", state.paragraphSpacingPx, 0f..80f, listOf(0f, 4f, 8f, 16f, 24f, 40f),
+                            { v -> onUpdate { it.copy(paragraphSpacingPx = v) } }, suffix = " px")
                     }
                 }
 
@@ -1617,14 +1607,6 @@ fun TextEditorPanel(
             TextTabItem(Icons.Rounded.BorderColor, "Karakter", state.activeTab == TextPanelTab.STYLE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.STYLE) }
             }
-            TextTabItem(Icons.Rounded.TextFields, "Outline", state.activeTab == TextPanelTab.STYLE && state.strokeWidthPx > 0.2f) {
-                onUpdate { cur ->
-                    cur.copy(
-                        activeTab = TextPanelTab.STYLE,
-                        strokeWidthPx = if (cur.strokeWidthPx <= 0.2f) 4f else cur.strokeWidthPx
-                    )
-                }
-            }
             TextTabItem(Icons.Rounded.Waves, "Warp", state.activeTab == TextPanelTab.WARP || state.warpStyle != TextWarpStyle.NONE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.WARP) }
             }
@@ -1672,6 +1654,7 @@ fun TextEditorPanel(
             onInstallFromDevice = onInstallFont,
             onDismiss = { fontDialogOpen = false }
         )
+    }
     }
 }
 
@@ -1814,7 +1797,6 @@ private fun SwatchStrip(
     onSelect: (Int) -> Unit
 ) {
     var showCustomColor by remember { mutableStateOf(false) }
-    var hexValue by remember(selectedColor) { mutableStateOf(String.format("%06X", selectedColor and 0x00FFFFFF)) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         (TextSwatchPalette + listOf(0xFFEF4444.toInt(), 0xFFFF7A00.toInt(), 0xFFFFD166.toInt(), 0xFF22C55E.toInt(), 0xFF14B8A6.toInt(), 0xFF38BDF8.toInt(), 0xFF6366F1.toInt(), 0xFFA855F7.toInt(), 0xFFEC4899.toInt())).distinct().forEach { argb ->
             val selected = (argb and 0x00FFFFFF) == (selectedColor and 0x00FFFFFF)
@@ -1823,45 +1805,15 @@ private fun SwatchStrip(
                     .border(if (selected) 2.dp else 1.dp, if (selected) AccentCoral else StudioDivider, CircleShape))
             }
         }
-        Surface(Modifier.size(36.dp).clickable {
-            hexValue = String.format("%06X", selectedColor and 0x00FFFFFF)
-            showCustomColor = true
-        }, shape = CircleShape, color = StudioCard, border = BorderStroke(1.dp, AccentCoral)) {
+        Surface(Modifier.size(36.dp).clickable { showCustomColor = true }, shape = CircleShape, color = StudioCard, border = BorderStroke(1.dp, AccentCoral)) {
             Box(contentAlignment = Alignment.Center) { Text("+", color = AccentIvory, style = MaterialTheme.typography.titleMedium) }
         }
     }
     if (showCustomColor) {
-        AlertDialog(
-            onDismissRequest = { showCustomColor = false },
-            containerColor = StudioSheet,
-            title = { Text("Warna kustom", color = InkPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val preview = runCatching { Color(android.graphics.Color.parseColor("#" + hexValue.removePrefix("#"))) }.getOrDefault(Color(selectedColor))
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(preview))
-                        Text("#", color = InkSecondary)
-                        BasicTextField(
-                            value = hexValue,
-                            onValueChange = { v -> hexValue = v.filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.take(6).uppercase() },
-                            singleLine = true,
-                            textStyle = TextStyle(color = InkPrimary, fontSize = 16.sp),
-                            cursorBrush = SolidColor(AccentCoral),
-                            modifier = Modifier.fillMaxWidth().background(StudioCard, RoundedCornerShape(8.dp)).padding(12.dp)
-                        )
-                    }
-                    Text("Masukkan kode HEX 6 digit, contoh FF6B4A.", color = InkMuted, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (hexValue.length == 6) {
-                        runCatching { android.graphics.Color.parseColor("#$hexValue") }.getOrNull()?.let(onSelect)
-                        showCustomColor = false
-                    }
-                }) { Text("Pilih warna", color = AccentIvory) }
-            },
-            dismissButton = { TextButton(onClick = { showCustomColor = false }) { Text("Batal", color = InkSecondary) } }
+        TextColorPickerDialog(
+            color = selectedColor,
+            onColorChange = onSelect,
+            onDismiss = { showCustomColor = false }
         )
     }
 }

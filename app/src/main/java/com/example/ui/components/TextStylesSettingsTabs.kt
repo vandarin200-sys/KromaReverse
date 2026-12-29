@@ -81,16 +81,6 @@ import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import kotlin.math.roundToInt
 
-private val StyleColorSwatches = listOf(
-    0xFF111214.toInt(),
-    0xFFFFFFFF.toInt(),
-    0xFFD45C48.toInt(),
-    0xFFD99B26.toInt(),
-    0xFF5888AC.toInt(),
-    0xFF5C9276.toInt(),
-    0xFF9C7EC9.toInt()
-)
-
 /** Tab 5: Text Styles Manager — folders/subfolders, drag-and-drop reorder, CRUD, full typography editor, JSON I/O. */
 @Composable
 fun TextStylesManagerTab(
@@ -479,16 +469,24 @@ private fun StylePresetEditorCard(
         )
 
         HorizontalDivider(color = StudioDivider)
-        Text("Font & format", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
-
-        // Font Family
-        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextFontOption.entries.forEach { opt ->
-                TmActionChip(label = opt.label, selected = preset.fontOption == opt, testTag = "style_font_${opt.name}") {
-                    onSave(preset.copy(fontOption = opt, customFontId = null, customFontName = null))
+        var fontMenuOpen by remember { mutableStateOf(false) }
+        CharacterPanel(
+            values = preset.toCharacter(),
+            fontName = preset.customFontName ?: preset.fontOption.label,
+            onFontClick = { fontMenuOpen = true },
+            onChange = { change -> onSave(preset.withCharacter(change(preset.toCharacter()))) },
+            scaleRange = 0.5f..2f,
+            fontMenu = {
+                DropdownMenu(expanded = fontMenuOpen, onDismissRequest = { fontMenuOpen = false }) {
+                    TextFontOption.entries.forEach { opt ->
+                        DropdownMenuItem(text = { Text(opt.label) }, onClick = {
+                            fontMenuOpen = false
+                            onSave(preset.copy(fontOption = opt, customFontId = null, customFontName = null))
+                        })
+                    }
                 }
             }
-        }
+        )
 
         if (!preset.customFontName.isNullOrBlank()) {
             val missing = preset.customFontId == null
@@ -504,66 +502,9 @@ private fun StylePresetEditorCard(
             )
         }
 
-        // B / I / U / S / TT (All Caps) / AA / Ligatures / Direction
         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TmActionChip(label = "B", selected = preset.bold, testTag = "style_bold") { onSave(preset.copy(bold = !preset.bold, fontWeight = if (!preset.bold) 700 else 400)) }
-            TmActionChip(label = "I", selected = preset.italic, testTag = "style_italic") { onSave(preset.copy(italic = !preset.italic)) }
-            TmActionChip(label = "U", selected = preset.underline, testTag = "style_underline") { onSave(preset.copy(underline = !preset.underline)) }
-            TmActionChip(label = "S", selected = preset.strikethrough, testTag = "style_strike") { onSave(preset.copy(strikethrough = !preset.strikethrough)) }
-            TmActionChip(label = "TT", selected = preset.allCaps, testTag = "style_all_caps", tooltip = "Huruf Besar (All Caps)") { onSave(preset.copy(allCaps = !preset.allCaps)) }
-            TmActionChip(label = "AA", selected = preset.antiAlias, testTag = "style_aa") { onSave(preset.copy(antiAlias = !preset.antiAlias)) }
-            TmActionChip(label = "Lig", selected = preset.ligatures, testTag = "style_lig") { onSave(preset.copy(ligatures = !preset.ligatures)) }
             TmActionChip(label = "Bayangan", selected = preset.shadowEnabled, testTag = "style_shadow") { onSave(preset.copy(shadowEnabled = !preset.shadowEnabled)) }
             TmActionChip(label = "Latar", selected = preset.bgEnabled, testTag = "style_bg") { onSave(preset.copy(bgEnabled = !preset.bgEnabled)) }
-            TmActionChip(label = preset.orientation.label, testTag = "style_dir") { onSave(preset.copy(orientation = preset.orientation.toggle())) }
-            TmActionChip(label = preset.align.label, testTag = "style_align") { onSave(preset.copy(align = preset.align.next())) }
-        }
-
-        HorizontalDivider(color = StudioDivider)
-        Text("Warna", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
-        // Text Color swatches
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TmSectionLabel("Warna")
-            StyleColorSwatches.forEach { argb ->
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(Color(argb))
-                        .border(if (preset.textColor == argb) 2.dp else 1.dp, if (preset.textColor == argb) AccentCoral else StudioDivider, CircleShape)
-                        .clickable { onSave(preset.copy(textColor = argb)) }
-                )
-            }
-        }
-
-        HorizontalDivider(color = StudioDivider)
-        Text("Tipografi", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = InkSecondary)
-        // Numeric Typography sliders
-        StyleSlider("Ukuran", preset.fontSizePx, 18f..180f, "${preset.fontSizePx.roundToInt()}px") { onSave(preset.copy(fontSizePx = it)) }
-        StyleSlider("Bobot", preset.fontWeight.toFloat(), 100f..900f, "${preset.fontWeight}") { onSave(preset.copy(fontWeight = (it / 100f).roundToInt().coerceIn(1, 9) * 100)) }
-        StyleSlider("Leading", preset.lineHeightMul, 0.8f..2.2f, String.format("%.2f", preset.lineHeightMul)) { onSave(preset.copy(lineHeightMul = it)) }
-        StyleSlider("Kerning", preset.kerning, -0.1f..0.4f, String.format("%.2f", preset.kerning)) { onSave(preset.copy(kerning = it)) }
-        StyleSlider("Tracking", preset.tracking, -0.05f..0.6f, String.format("%.2f", preset.tracking)) { onSave(preset.copy(tracking = it)) }
-        StyleSlider("Skala H", preset.horizontalScale, 0.5f..2.0f, String.format("%.2f", preset.horizontalScale)) { onSave(preset.copy(horizontalScale = it)) }
-        StyleSlider("Skala V", preset.verticalScale, 0.5f..2.0f, String.format("%.2f", preset.verticalScale)) { onSave(preset.copy(verticalScale = it)) }
-        StyleSlider("Baseline", preset.baselineShiftPx, -40f..40f, "${preset.baselineShiftPx.roundToInt()}px") { onSave(preset.copy(baselineShiftPx = it)) }
-        StyleSlider("Stroke", preset.strokeWidthPx, 0f..16f, "${preset.strokeWidthPx.roundToInt()}px") { onSave(preset.copy(strokeWidthPx = it)) }
-        if (preset.strokeWidthPx > 0.2f) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TmSectionLabel("Outline")
-                StyleColorSwatches.forEach { argb ->
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(if (preset.strokeColor == argb) 2.dp else 1.dp, if (preset.strokeColor == argb) AccentCoral else StudioDivider, CircleShape)
-                            .clickable { onSave(preset.copy(strokeColor = argb)) }
-                    )
-                }
-            }
         }
     }
 }
