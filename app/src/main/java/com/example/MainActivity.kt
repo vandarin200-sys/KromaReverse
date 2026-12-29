@@ -2031,6 +2031,7 @@ private fun KromaStudioScreen(
                     onReorderStyle = vm::reorderTextStyle,
                     onCopyStyleFromCanvas = vm::copyStyleFromActiveText,
                     onApplyStyle = vm::applyTextStylePreset,
+                    onApplyPrefix = vm::applyTextPrefix,
                     onImportStylesJson = onImportTextStylesJson,
                     onImportStylesFromUrl = vm::importTextStylesFromUrl,
                     onExportStylesJson = onExportTextStylesJson,

@@ -119,6 +119,7 @@ data class TextManagementCallbacks(
     val onDeletePrefix: (String) -> Unit = {},
     val onTogglePrefixEnabled: (String) -> Unit = {},
     val onTogglePrefixIgnored: (String) -> Unit = {},
+    val onApplyPrefix: (String) -> Unit = {},
     val onSelectFolder: (String?) -> Unit = {},
     val onAddFolder: (String, String?) -> Unit = { _, _ -> },
     val onDeleteFolder: (String) -> Unit = {},
@@ -909,6 +910,12 @@ fun PrefixManagementTab(
                     modifier = Modifier.testTag("prefix_switch_${p.prefix}")
                 )
                 IconButton(
+                    onClick = { callbacks.onApplyPrefix(p.id) },
+                    modifier = Modifier.testTag("prefix_play_${p.prefix}")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Terapkan prefix ${p.prefix} ke teks saat ini", tint = AccentCoral, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
                     onClick = {
                         editingId = p.id
                         prefixInput = p.prefix
@@ -940,16 +947,16 @@ fun PrefixManagementTab(
     }
 }
 
-/** Tab 3: Script Overview — structured page-grouped breakdown with filter pills and inline conditional preview. */
+/** Tab "Antrean Naskah": daftar baris naskah (dengan filter) sekaligus panel kerja antrean. */
 @Composable
-fun ScriptOverviewTab(
+fun ScriptQueueTab(
     tm: TextManagementState,
     callbacks: TextManagementCallbacks
 ) {
-    val filtered = remember(tm.lines, tm.queueFilter) {
+    val pageLines = remember(tm.lines, tm.activePageNumber, tm.queueFilter) {
         tm.lines.filter { l ->
-            when (tm.queueFilter) {
-                ScriptQueueFilter.ALL -> !l.isBlank
+            l.pageNumber == tm.activePageNumber && when (tm.queueFilter) {
+                ScriptQueueFilter.ALL -> !l.isPageHeader && !l.isBlank
                 ScriptQueueFilter.PENDING -> !l.isPageHeader && !l.isBlank && !l.isIgnored && !l.processed
                 ScriptQueueFilter.DONE -> !l.isPageHeader && !l.isBlank && l.processed
                 ScriptQueueFilter.IGNORED -> !l.isPageHeader && !l.isBlank && l.isIgnored
@@ -958,6 +965,7 @@ fun ScriptOverviewTab(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Status filter pills (Semua / Antre / Selesai / Diabaikan)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -973,114 +981,6 @@ fun ScriptOverviewTab(
             }
         }
 
-        if (filtered.isEmpty()) {
-            Text(
-                text = "Belum ada baris naskah. Isi tab 'Teks Lengkap' atau impor file .txt.",
-                style = MaterialTheme.typography.bodySmall,
-                color = InkMuted,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-            return@Column
-        }
-
-        filtered.forEach { line ->
-            if (line.isPageHeader) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { callbacks.onSelectPage(line.pageNumber) }
-                        .padding(top = 4.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = line.cleanText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFD99B26)
-                    )
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = StudioDivider)
-                }
-            } else {
-                val pfx = tm.prefixes.firstOrNull { it.id == line.matchedPrefixId }
-                val matchedStyle = line.matchedStyleId?.let { sid -> tm.stylePresets.firstOrNull { it.id == sid } }
-                val previewText = line.cleanText.ifBlank { line.rawText }.let {
-                    if (matchedStyle?.allCaps == true) it.uppercase(java.util.Locale.getDefault()) else it
-                }
-                val isActive = line.index == tm.activeLineIndex
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isActive) AccentCoralSoft else StudioCard)
-                        .border(1.dp, if (isActive) AccentCoral else StudioDivider, RoundedCornerShape(8.dp))
-                        .clickable { callbacks.onSelectLine(line.index, true) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("script_line_${line.index}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "${line.index + 1}",
-                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                        color = InkMuted,
-                        modifier = Modifier.width(20.dp)
-                    )
-                    if (pfx != null) {
-                        Text(
-                            text = pfx.prefix,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                            color = Color(pfx.colorArgb),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(pfx.colorArgb).copy(alpha = 0.16f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                    }
-                    Text(
-                        text = previewText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            textDecoration = if (line.processed) TextDecoration.LineThrough else TextDecoration.None
-                        ),
-                        color = when {
-                            line.isIgnored -> InkMuted
-                            line.processed -> InkSecondary
-                            else -> InkPrimary
-                        },
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (matchedStyle?.allCaps == true) {
-                        Text(
-                            text = "TT",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                            color = InkSecondary
-                        )
-                    }
-                    if (line.spans.isNotEmpty()) {
-                        Text(
-                            text = "FX",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                            color = AccentCoral
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Tab 4: Text Queue — TypeR-inspired queue progress, page switcher, Next/Prev/Smart Insert, undo-synced flags. */
-@Composable
-fun TextQueueTab(
-    tm: TextManagementState,
-    callbacks: TextManagementCallbacks
-) {
-    val pageLines = remember(tm.lines, tm.activePageNumber) {
-        tm.lines.filter { it.pageNumber == tm.activePageNumber && !it.isPageHeader && !it.isBlank }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Progress header
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1141,7 +1041,7 @@ fun TextQueueTab(
 
         if (pageLines.isEmpty()) {
             Text(
-                text = "Antrean kosong. Tambahkan naskah di tab 'Teks Lengkap' untuk memulai.",
+                text = if (tm.queueFilter == ScriptQueueFilter.ALL) "Antrean kosong. Tambahkan naskah di tab 'Teks Lengkap' untuk memulai." else "Tidak ada baris untuk filter ini.",
                 style = MaterialTheme.typography.bodySmall,
                 color = InkMuted,
                 modifier = Modifier.padding(vertical = 8.dp)

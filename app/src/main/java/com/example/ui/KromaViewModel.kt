@@ -3810,6 +3810,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Style diterapkan: ${preset.name}")
     }
 
+    fun applyTextPrefix(prefixId: String) {
+        val tm = _uiState.value.textManagement
+        val prefix = tm.prefixes.firstOrNull { it.id == prefixId } ?: return
+        val preset = prefix.styleId?.let { id -> tm.stylePresets.firstOrNull { it.id == id } }
+        if (preset != null) {
+            updateTextEditor { cur -> TextScriptEngine.applyPresetToTextState(cur, preset) }
+            showHud("Prefix '${prefix.prefix}' diterapkan · ${preset.name}")
+        } else {
+            updateTextEditor { it.copy(textColor = prefix.colorArgb) }
+            showHud("Prefix '${prefix.prefix}' diterapkan")
+        }
+    }
+
     fun updateTextScriptSettings(transform: (TextScriptSettings) -> TextScriptSettings) {
         updateTextManagement { tm ->
             val nextSettings = transform(tm.settings)

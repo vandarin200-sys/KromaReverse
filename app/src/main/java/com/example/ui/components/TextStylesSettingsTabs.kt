@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +81,40 @@ import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import kotlin.math.roundToInt
+
+/** Combined "Gaya Teks" tab: Prefix rules and Text Style presets in one place. */
+@Composable
+fun TextStyleHubTab(
+    tm: TextManagementState,
+    activeText: TextBoxState,
+    callbacks: TextManagementCallbacks
+) {
+    var view by remember { mutableStateOf(0) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TmActionChip(
+                label = "Prefix",
+                selected = view == 0,
+                testTag = "stylehub_prefix"
+            ) { view = 0 }
+            TmActionChip(
+                label = "Text Styles",
+                selected = view == 1,
+                testTag = "stylehub_styles"
+            ) { view = 1 }
+        }
+        if (view == 0) {
+            PrefixManagementTab(tm = tm, callbacks = callbacks)
+        } else {
+            TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
+        }
+    }
+}
 
 /** Tab 5: Text Styles Manager — folders/subfolders, drag-and-drop reorder, CRUD, full typography editor, JSON I/O. */
 @Composable
@@ -328,6 +363,12 @@ fun TextStylesManagerTab(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    IconButton(
+                        onClick = { callbacks.onApplyStyle(st.id) },
+                        modifier = Modifier.testTag("style_play_${st.id}")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Terapkan style ${st.name} ke teks saat ini", tint = AccentCoral, modifier = Modifier.size(18.dp))
+                    }
                     IconButton(onClick = { editingStyleId = if (editingStyleId == st.id) null else st.id }) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Edit style ${st.name}", tint = if (editingStyleId == st.id) AccentCoral else InkSecondary, modifier = Modifier.size(16.dp))
                     }
@@ -571,9 +612,6 @@ fun TextScriptSettingsTab(
         TmSwitchRow("Lewati Baris Kosong", null, s.skipBlankLines, "set_skip_blank") { v ->
             callbacks.onUpdateSettings { it.copy(skipBlankLines = v) }
         }
-        TmSwitchRow("Abaikan Catatan Penerjemah", "Lewati //, TL:, TN:, Note:, Catatan:", s.ignoreTranslatorNotes, "set_ignore_notes") { v ->
-            callbacks.onUpdateSettings { it.copy(ignoreTranslatorNotes = v) }
-        }
         TmSwitchRow("Auto Save Progress", "Simpan naskah, style, dan progres secara lokal", s.autoSaveProgress, "set_auto_save") { v ->
             callbacks.onUpdateSettings { it.copy(autoSaveProgress = v) }
         }
@@ -612,25 +650,6 @@ fun TextScriptSettingsTab(
             }
         }
 
-        HorizontalDivider(color = StudioDivider, modifier = Modifier.padding(vertical = 4.dp))
-        TmSectionLabel("Pintasan Keyboard (Kustomisasi)")
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ShortcutEditRow("Baris Berikutnya", s.shortcuts.nextLine, "sc_next") { v ->
-                callbacks.onUpdateSettings { it.copy(shortcuts = it.shortcuts.copy(nextLine = v)) }
-            }
-            ShortcutEditRow("Baris Sebelumnya", s.shortcuts.prevLine, "sc_prev") { v ->
-                callbacks.onUpdateSettings { it.copy(shortcuts = it.shortcuts.copy(prevLine = v)) }
-            }
-            ShortcutEditRow("Masukkan Baris Aktif", s.shortcuts.insertActiveLine, "sc_insert") { v ->
-                callbacks.onUpdateSettings { it.copy(shortcuts = it.shortcuts.copy(insertActiveLine = v)) }
-            }
-            ShortcutEditRow("Buka Tab Antrean", s.shortcuts.toggleQueueTab, "sc_queue") { v ->
-                callbacks.onUpdateSettings { it.copy(shortcuts = it.shortcuts.copy(toggleQueueTab = v)) }
-            }
-            ShortcutEditRow("Buka Teks Lengkap", s.shortcuts.openFullTextTab, "sc_full") { v ->
-                callbacks.onUpdateSettings { it.copy(shortcuts = it.shortcuts.copy(openFullTextTab = v)) }
-            }
-        }
 
         Spacer(Modifier.height(4.dp))
         Text(
@@ -642,32 +661,3 @@ fun TextScriptSettingsTab(
     }
 }
 
-@Composable
-private fun ShortcutEditRow(
-    label: String,
-    binding: String,
-    testTag: String,
-    onChange: (String) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = InkSecondary,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        TmInputBox(
-            value = binding,
-            onValueChange = onChange,
-            placeholder = "Ctrl+Down",
-            modifier = Modifier.width(116.dp),
-            testTag = testTag
-        )
-    }
-}

@@ -899,8 +899,6 @@ fun TextEditorPanel(
     val isManagementTab = state.activeTab in setOf(
         TextPanelTab.FULL_TEXT,
         TextPanelTab.QUEUE,
-        TextPanelTab.SCRIPT,
-        TextPanelTab.PREFIX,
         TextPanelTab.TEXT_STYLES,
         TextPanelTab.SETTINGS
     )
@@ -1544,20 +1542,12 @@ fun TextEditorPanel(
                     FullTextScriptTab(tm = textManagement, callbacks = tmCallbacks)
                 }
 
-                TextPanelTab.QUEUE -> {
-                    TextQueueTab(tm = textManagement, callbacks = tmCallbacks)
+                TextPanelTab.QUEUE, TextPanelTab.SCRIPT -> {
+                    ScriptQueueTab(tm = textManagement, callbacks = tmCallbacks)
                 }
 
-                TextPanelTab.SCRIPT -> {
-                    ScriptOverviewTab(tm = textManagement, callbacks = tmCallbacks)
-                }
-
-                TextPanelTab.PREFIX -> {
-                    PrefixManagementTab(tm = textManagement, callbacks = tmCallbacks)
-                }
-
-                TextPanelTab.TEXT_STYLES -> {
-                    TextStylesManagerTab(tm = textManagement, activeText = state, callbacks = tmCallbacks)
+                TextPanelTab.TEXT_STYLES, TextPanelTab.PREFIX -> {
+                    TextStyleHubTab(tm = textManagement, activeText = state, callbacks = tmCallbacks)
                 }
 
                 TextPanelTab.SETTINGS -> {
@@ -1589,16 +1579,10 @@ fun TextEditorPanel(
             TextTabItem(Icons.Rounded.BorderColor, "Karakter", state.activeTab == TextPanelTab.STYLE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.STYLE) }
             }
-            TextTabItem(Icons.Rounded.FormatListBulleted, "Text Queue", state.activeTab == TextPanelTab.QUEUE) {
+            TextTabItem(Icons.Rounded.FormatListBulleted, "Antrean Naskah", state.activeTab == TextPanelTab.QUEUE || state.activeTab == TextPanelTab.SCRIPT) {
                 onUpdate { it.copy(activeTab = TextPanelTab.QUEUE) }
             }
-            TextTabItem(Icons.Rounded.ListAlt, "Script", state.activeTab == TextPanelTab.SCRIPT) {
-                onUpdate { it.copy(activeTab = TextPanelTab.SCRIPT) }
-            }
-            TextTabItem(Icons.Rounded.Label, "Prefix", state.activeTab == TextPanelTab.PREFIX) {
-                onUpdate { it.copy(activeTab = TextPanelTab.PREFIX) }
-            }
-            TextTabItem(Icons.Rounded.Style, "Text Styles", state.activeTab == TextPanelTab.TEXT_STYLES) {
+            TextTabItem(Icons.Rounded.Style, "Gaya Teks", state.activeTab == TextPanelTab.TEXT_STYLES || state.activeTab == TextPanelTab.PREFIX) {
                 onUpdate { it.copy(activeTab = TextPanelTab.TEXT_STYLES) }
             }
             TextTabItem(Icons.Rounded.Settings, "Pengaturan", state.activeTab == TextPanelTab.SETTINGS) {

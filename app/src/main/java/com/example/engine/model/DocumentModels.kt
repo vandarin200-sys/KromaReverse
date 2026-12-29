@@ -418,10 +418,10 @@ enum class TextWarpStyle(val label: String) {
 enum class TextPanelTab(val label: String) {
     TEXT("Teks"),
     FULL_TEXT("Teks Lengkap"),
-    QUEUE("Text Queue"),
-    SCRIPT("Script"),
+    QUEUE("Antrean Naskah"),
+    SCRIPT("Naskah"),
     PREFIX("Prefix"),
-    TEXT_STYLES("Text Styles"),
+    TEXT_STYLES("Gaya Teks"),
     SIZE("Ukuran"),
     STYLE("Gaya"),
     WARP("Warp"),
