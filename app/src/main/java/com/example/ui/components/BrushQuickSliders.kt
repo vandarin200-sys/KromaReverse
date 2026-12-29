@@ -36,11 +36,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.NumericReadoutStyle
 import com.example.ui.theme.StudioSheet
 import kotlin.math.pow
@@ -59,7 +60,8 @@ private fun QuickSliderRow(
     onStep: (Int) -> Unit,
     name: String,
     tag: String,
-    checkerboard: Boolean = false
+    checkerboard: Boolean = false,
+    caption: String = name
 ) {
     val latestOnFraction by rememberUpdatedState(onFraction)
     Row(
@@ -67,15 +69,21 @@ private fun QuickSliderRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = readout,
-            style = NumericReadoutStyle.copy(fontSize = 12.sp),
-            color = InkPrimary,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.width(34.dp)
-        )
+        Column(modifier = Modifier.width(48.dp), horizontalAlignment = Alignment.End) {
+            Text(
+                text = readout,
+                style = NumericReadoutStyle.copy(fontSize = 12.sp),
+                color = InkPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = caption.replaceFirstChar { it.uppercase() },
+                style = TextStyle(color = InkSecondary, fontSize = 8.sp),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
         StepButton(false, "Kurangi $name") { onStep(-1) }
         Canvas(
             modifier = Modifier
@@ -147,9 +155,6 @@ private fun StepButton(plus: Boolean, description: String, onClick: () -> Unit) 
     }
 }
 
-private const val MinBrush = 1f
-private const val MaxBrush = 80f
-
 /** Slider cepat yang selalu tampil di atas toolbar: ukuran, opasitas, atau toleransi sesuai alat. */
 @Composable
 fun BrushQuickSliders(
@@ -161,27 +166,34 @@ fun BrushQuickSliders(
     tolerance: Int,
     onSizeChange: (Float) -> Unit,
     onOpacityChange: (Float) -> Unit,
-    onAdjustTolerance: (Int) -> Unit
+    onAdjustTolerance: (Int) -> Unit,
+    sizeRange: ClosedFloatingPointRange<Float> = 1f..80f,
+    minOpacity: Float = 0.05f,
+    opacityLabel: String = "opasitas"
 ) {
+    val min = sizeRange.start
+    val max = sizeRange.endInclusive
+    val shownSize = sizePx.coerceIn(min, max)
     Column(Modifier.fillMaxWidth().background(StudioSheet).padding(vertical = 2.dp).testTag("brush_quick_sliders")) {
         if (showSize) {
             // Skala kuadrat: ukuran kecil lebih mudah diatur dengan teliti.
             QuickSliderRow(
-                readout = if (sizePx < 100f) String.format("%.1f", sizePx) else "${sizePx.roundToInt()}",
-                fraction = sqrt(((sizePx - MinBrush) / (MaxBrush - MinBrush)).coerceIn(0f, 1f)),
-                onFraction = { f -> onSizeChange(MinBrush + (MaxBrush - MinBrush) * f.pow(2)) },
-                onStep = { d -> onSizeChange((sizePx + d * if (sizePx + d * 0.1f < 10f) 0.5f else 1f).coerceIn(MinBrush, MaxBrush)) },
+                readout = if (shownSize < 100f) String.format("%.1f", shownSize) else "${shownSize.roundToInt()}",
+                fraction = sqrt(((shownSize - min) / (max - min)).coerceIn(0f, 1f)),
+                onFraction = { f -> onSizeChange(min + (max - min) * f.pow(2)) },
+                onStep = { d -> onSizeChange((shownSize + d * if (shownSize + d * 0.1f < 10f) 0.5f else 1f).coerceIn(min, max)) },
                 name = "ukuran",
                 tag = "quick_size_slider"
             )
         }
         if (showOpacity) {
+            val shownOpacity = opacity.coerceAtLeast(minOpacity)
             QuickSliderRow(
-                readout = "${(opacity * 100f).roundToInt()}",
-                fraction = opacity,
-                onFraction = { f -> onOpacityChange(f.coerceIn(0.05f, 1f)) },
-                onStep = { d -> onOpacityChange((opacity + d * 0.01f).coerceIn(0.05f, 1f)) },
-                name = "opasitas",
+                readout = "${(shownOpacity * 100f).roundToInt()}",
+                fraction = shownOpacity,
+                onFraction = { f -> onOpacityChange(f.coerceIn(minOpacity, 1f)) },
+                onStep = { d -> onOpacityChange((shownOpacity + d * 0.01f).coerceIn(minOpacity, 1f)) },
+                name = opacityLabel,
                 tag = "quick_opacity_slider",
                 checkerboard = true
             )

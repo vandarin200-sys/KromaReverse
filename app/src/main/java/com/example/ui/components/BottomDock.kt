@@ -421,7 +421,16 @@ fun BottomToolBar(
                 tolerance = selectionTolerance,
                 onSizeChange = onBrushSizeChange,
                 onOpacityChange = onBrushOpacityChange,
-                onAdjustTolerance = onAdjustTolerance
+                onAdjustTolerance = onAdjustTolerance,
+                // Alat retouch punya radius minimum: di bawah 10 px ukurannya tidak berpengaruh.
+                // Spot Heal juga dibatasi sampai 57 px oleh mesinnya.
+                sizeRange = when {
+                    activeTool == CanvasTool.SPOT_HEAL -> 10f..57f
+                    isRetouchGroupTool(activeTool) -> 10f..80f
+                    else -> 1f..80f
+                },
+                minOpacity = if (activeTool == CanvasTool.CLONE || activeTool == CanvasTool.HEALING_BRUSH) 0.1f else 0.05f,
+                opacityLabel = if (activeTool == CanvasTool.DODGE || activeTool == CanvasTool.BURN || activeTool == CanvasTool.SPONGE) "kekuatan" else "opasitas"
             )
         }
 
