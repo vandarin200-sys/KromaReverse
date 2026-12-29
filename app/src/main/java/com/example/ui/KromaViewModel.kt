@@ -1589,12 +1589,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud(if (_uiState.value.brushPaintMaskMode) "Mode: Kuas Mask" else "Mode: Kuas Warna")
     }
 
+    // Choosing a colour does not count as using it: dragging the wheel would flood the recents.
     fun updateBrushColor(color: Int) {
+        _uiState.update { it.copy(activeBrushColor = color) }
+    }
+
+    /** Puts a colour that was just painted or typed with at the top of the palette. */
+    private fun rememberUsedColor(color: Int) {
         _uiState.update { s ->
-            s.copy(
-                activeBrushColor = color,
-                recentBrushColors = (listOf(color) + s.recentBrushColors.filterNot { it == color }).take(8)
-            )
+            s.copy(recentBrushColors = (listOf(color) + s.recentBrushColors.filterNot { it == color }).take(8))
         }
     }
 
@@ -2482,6 +2485,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val doc = state.document ?: return
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
+        if (state.activeTool == CanvasTool.BRUSH && !state.brushPaintMaskMode && !state.selectionLayerSelected) {
+            rememberUsedColor(state.activeBrushColor)
+        }
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
@@ -3057,6 +3063,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         isCommittingText = true
+        // Text colour goes first, so it ends up above the outline colour in the palette.
+        if (editor.strokeWidthPx > 0f) rememberUsedColor(editor.strokeColor)
+        rememberUsedColor(editor.textColor)
         val prevSnapshot = textEditInitialDoc ?: doc
         textEditInitialDoc = null
 
@@ -4900,6 +4909,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (polygonNorm.size < 3) return
         val targetIdx = resolveRetouchLayerIndex(doc, state.selectedLayerId) ?: return
         val targetLayer = doc.layers[targetIdx]
+        rememberUsedColor(state.activeBrushColor)
         val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
 
         pushHistory(doc, "Lasso Isi")
@@ -6645,6 +6655,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val targetRaster = selected?.takeIf { it.kind == LayerKind.RASTER && it.bitmap != null && !it.bitmap.isRecycled }
         val refBmp = state.renderedPreview?.takeIf { !it.isRecycled }
         val fillColor = state.activeBrushColor
+        rememberUsedColor(fillColor)
         val fillOpacity = state.activeBrushOpacity
         val tolerance = state.selectionTolerance
         val activeSel = state.selectionState
@@ -6706,6 +6717,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val state = _uiState.value
         val doc = state.document ?: return
+        rememberUsedColor(state.activeBrushColor)
         val mode = if (isEllipse) ShapeDrawMode.ELLIPSE else state.shapeDrawMode
         val filled = state.shapeFilled && mode != ShapeDrawMode.LINE
         val sx = startNorm.first * doc.width

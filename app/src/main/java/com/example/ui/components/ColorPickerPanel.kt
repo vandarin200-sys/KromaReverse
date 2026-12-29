@@ -1,6 +1,15 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -20,13 +29,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.GridView
@@ -127,7 +137,7 @@ private fun computeWheelGeometry(width: Float, height: Float, outerPadPx: Float,
     val ringThickness = (outerR * 0.21f).coerceAtLeast(10f)
     val ringMidR = outerR - ringThickness * 0.5f
     val innerR = (outerR - ringThickness).coerceAtLeast(12f)
-    // Guarantee the 4 rotated corners of the SV square stay strictly inside innerR with clear margin
+    // Guarantee the 4 corners of the SV square stay strictly inside innerR with clear margin
     val diamondHalf = ((innerR - gapPx) / sqrt(2f)).coerceAtLeast(8f)
     return WheelGeometry(
         cx = cx,
@@ -143,7 +153,7 @@ private fun computeWheelGeometry(width: Float, height: Float, outerPadPx: Float,
 
 /**
  * Compact darkroom "Warna" picker panel inspired by ibisPaint:
- * - Crisp non-overlapping Hue Ring + 45° rotated SV Diamond (mathematically bounded inside ring)
+ * - Crisp non-overlapping Hue Ring + upright SV square (mathematically bounded inside ring)
  * - Clamped gradient sliders with − / + steppers (thumbs never overlap buttons)
  * - Bounded height with vertical scroll fallback so it never clips or collides on smaller screens
  */
@@ -158,7 +168,8 @@ fun ColorPickerPanel(
     onOpacityChange: (Float) -> Unit,
     onSaveCurrentColor: (Int) -> Unit,
     onDismiss: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOpacity: Boolean = true
 ) {
     val haptic = LocalHapticFeedback.current
     var activeTab by remember { mutableStateOf(ColorPickerTab.HSB) }
@@ -204,10 +215,6 @@ fun ColorPickerPanel(
     val currentR = AndroidColor.red(selectedColor)
     val currentG = AndroidColor.green(selectedColor)
     val currentB = AndroidColor.blue(selectedColor)
-    val hexText = remember(selectedColor) {
-        String.format("#%02X%02X%02X", currentR, currentG, currentB)
-    }
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -230,6 +237,14 @@ fun ColorPickerPanel(
                 color = InkPrimary,
                 modifier = Modifier.weight(1f)
             )
+            HexField(
+                color = selectedColor,
+                onColorTyped = { c ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    emitRgb(AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
+                }
+            )
+            Spacer(Modifier.width(8.dp))
             Row(
                 modifier = Modifier
                     .width(68.dp)
@@ -300,14 +315,15 @@ fun ColorPickerPanel(
                     )
                 }
 
+                // MHB dan HSB: roda warna dengan kotak di dalamnya, lalu tiga slider.
                 ColorPickerTab.RGB, ColorPickerTab.HSB -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // Both MHB and HSB share the ibisPaint-style hue ring + SV diamond.
                         HueRingAndDiamond(
                             hue = hue,
                             sat = sat,
@@ -315,30 +331,42 @@ fun ColorPickerPanel(
                             currentColor = selectedColor,
                             onChange = { nh, ns, nv -> emitHsv(nh, ns, nv) },
                             modifier = Modifier
-                                .fillMaxWidth(0.9f)
+                                .widthIn(max = 230.dp)
+                                .fillMaxWidth(0.68f)
                                 .aspectRatio(1f)
-                                .padding(2.dp)
                         )
-                        Spacer(Modifier.height(2.dp))
-
-                        // Hex readout
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = hexText,
-                                style = NumericReadoutStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = InkPrimary
-                            )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-
-                        if (activeTab == ColorPickerTab.HSB) {
+                        Spacer(Modifier.height(6.dp))
+                        if (activeTab == ColorPickerTab.RGB) {
                             GradientSliderRow(
+                                label = "M",
+                                readout = "$currentR",
+                                fraction = currentR / 255f,
+                                gradientColors = listOf(Color(0, currentG, currentB), Color(255, currentG, currentB)),
+                                checkerboard = false,
+                                onFractionChange = { f -> emitRgb((f * 255f).roundToInt(), currentG, currentB) },
+                                onStep = { d -> emitRgb(currentR + d, currentG, currentB) }
+                            )
+                            GradientSliderRow(
+                                label = "H",
+                                readout = "$currentG",
+                                fraction = currentG / 255f,
+                                gradientColors = listOf(Color(currentR, 0, currentB), Color(currentR, 255, currentB)),
+                                checkerboard = false,
+                                onFractionChange = { f -> emitRgb(currentR, (f * 255f).roundToInt(), currentB) },
+                                onStep = { d -> emitRgb(currentR, currentG + d, currentB) }
+                            )
+                            GradientSliderRow(
+                                label = "B",
+                                readout = "$currentB",
+                                fraction = currentB / 255f,
+                                gradientColors = listOf(Color(currentR, currentG, 0), Color(currentR, currentG, 255)),
+                                checkerboard = false,
+                                onFractionChange = { f -> emitRgb(currentR, currentG, (f * 255f).roundToInt()) },
+                                onStep = { d -> emitRgb(currentR, currentG, currentB + d) }
+                            )
+                        } else {
+                            GradientSliderRow(
+                                label = "H",
                                 readout = "${hue.roundToInt()}°",
                                 fraction = hue / 360f,
                                 gradientColors = listOf(
@@ -352,6 +380,7 @@ fun ColorPickerPanel(
                             val satStart = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 0f, bri)))
                             val satEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, bri)))
                             GradientSliderRow(
+                                label = "S",
                                 readout = "${(sat * 100).roundToInt()}%",
                                 fraction = sat,
                                 gradientColors = listOf(satStart, satEnd),
@@ -361,6 +390,7 @@ fun ColorPickerPanel(
                             )
                             val briEnd = Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat, 1f)))
                             GradientSliderRow(
+                                label = "B",
                                 readout = "${(bri * 100).roundToInt()}%",
                                 fraction = bri,
                                 gradientColors = listOf(Color.Black, briEnd),
@@ -368,54 +398,32 @@ fun ColorPickerPanel(
                                 onFractionChange = { f -> emitHsv(hue, sat, f) },
                                 onStep = { d -> emitHsv(hue, sat, bri + d * 0.02f) }
                             )
-                        } else {
-                            GradientSliderRow(
-                                readout = "$currentR",
-                                fraction = currentR / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFFFF0000)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb((f * 255f).roundToInt(), currentG, currentB) },
-                                onStep = { d -> emitRgb(currentR + d, currentG, currentB) }
-                            )
-                            GradientSliderRow(
-                                readout = "$currentG",
-                                fraction = currentG / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFF00FF00)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb(currentR, (f * 255f).roundToInt(), currentB) },
-                                onStep = { d -> emitRgb(currentR, currentG + d, currentB) }
-                            )
-                            GradientSliderRow(
-                                readout = "$currentB",
-                                fraction = currentB / 255f,
-                                gradientColors = listOf(Color.Black, Color(0xFF0000FF)),
-                                checkerboard = false,
-                                onFractionChange = { f -> emitRgb(currentR, currentG, (f * 255f).roundToInt()) },
-                                onStep = { d -> emitRgb(currentR, currentG, currentB + d) }
-                            )
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+        if (showOpacity) {
+            HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
-        // Shared Opacity Bar (always visible across all 3 tabs)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioCard)
-                .padding(horizontal = 12.dp, vertical = 2.dp)
-        ) {
-            GradientSliderRow(
-                readout = "${(opacity * 100).roundToInt()}%",
-                fraction = opacity,
-                gradientColors = listOf(Color.Transparent, Color(selectedColor)),
-                checkerboard = true,
-                onFractionChange = { f -> onOpacityChange(f.coerceIn(0.05f, 1f)) },
-                onStep = { d -> onOpacityChange((opacity + d * 0.05f).coerceIn(0.05f, 1f)) }
-            )
+            // Shared Opacity Bar (always visible across all 3 tabs)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioCard)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                GradientSliderRow(
+                    label = "Op",
+                    readout = "${(opacity * 100).roundToInt()}%",
+                    fraction = opacity,
+                    gradientColors = listOf(Color.Transparent, Color(selectedColor)),
+                    checkerboard = true,
+                    onFractionChange = { f -> onOpacityChange(f.coerceIn(0.05f, 1f)) },
+                    onStep = { d -> onOpacityChange((opacity + d * 0.05f).coerceIn(0.05f, 1f)) }
+                )
+            }
         }
 
         HorizontalDivider(color = StudioDivider, thickness = 1.dp)
@@ -436,7 +444,7 @@ fun ColorPickerPanel(
                 modifier = Modifier.weight(1f).testTag("color_tab_palet")
             )
             ColorTabButton(
-                icon = Icons.Rounded.BlurCircular,
+                icon = Icons.Rounded.Tune,
                 label = "MHB",
                 selected = activeTab == ColorPickerTab.RGB,
                 onClick = { activeTab = ColorPickerTab.RGB },
@@ -450,6 +458,72 @@ fun ColorPickerPanel(
                 modifier = Modifier.weight(1f).testTag("color_tab_hsb")
             )
         }
+    }
+}
+
+/** Accepts "RRGGBB" or "RGB", with or without "#". Returns null while incomplete. */
+internal fun parseHexColor(input: String): Int? {
+    val digits = input.trim().removePrefix("#")
+    val full = if (digits.length == 3) digits.map { "$it$it" }.joinToString("") else digits
+    if (full.length != 6) return null
+    val rgb = full.toIntOrNull(16) ?: return null
+    return 0xFF000000.toInt() or rgb
+}
+
+@Composable
+private fun HexField(color: Int, onColorTyped: (Int) -> Unit) {
+    val current = String.format("%06X", color and 0xFFFFFF)
+    var text by remember { mutableStateOf(current) }
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+
+    // Follow the picker, but never rewrite what the user is typing for the same colour.
+    LaunchedEffect(color) {
+        if (!focused || parseHexColor(text) != (color or 0xFF000000.toInt())) text = current
+    }
+
+    Row(
+        modifier = Modifier
+            .width(104.dp)
+            .height(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioBackdrop)
+            .border(1.dp, if (focused) AccentCoral else StudioDivider, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("#", style = NumericReadoutStyle.copy(fontSize = 13.sp), color = InkSecondary)
+        BasicTextField(
+            value = text,
+            onValueChange = { raw ->
+                text = raw.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+                if (text.length == 6) parseHexColor(text)?.let(onColorTyped)
+            },
+            singleLine = true,
+            textStyle = NumericReadoutStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary),
+            cursorBrush = SolidColor(AccentCoral),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = {
+                parseHexColor(text)?.let(onColorTyped)
+                focusManager.clearFocus()
+            }),
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 2.dp)
+                .onFocusChanged {
+                    if (focused && !it.isFocused) {
+                        val typed = parseHexColor(text)
+                        if (typed == null) text = current
+                        else if (text.length == 3) onColorTyped(typed)
+                    }
+                    focused = it.isFocused
+                }
+                .testTag("color_hex_input")
+        )
     }
 }
 
@@ -471,6 +545,37 @@ private fun PaletteTabContent(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Recent colors bar
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Terakhir Dipakai",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = InkSecondary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.dp, StudioDivider, RoundedCornerShape(6.dp))
+            ) {
+                for (i in 0 until 8) {
+                    val rc = recentColors.getOrNull(i)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .background(if (i % 2 == 0) Color(0xFF424750) else Color(0xFF343840))
+                            .then(if (rc != null) Modifier.background(Color(rc)) else Modifier)
+                            .border(0.5.dp, StudioBackdrop.copy(alpha = 0.35f))
+                            .clickable(enabled = rc != null) {
+                                if (rc != null) onPickColor(rc)
+                            }
+                    )
+                }
+            }
+        }
+
         // Section header
         Row(
             modifier = Modifier
@@ -535,37 +640,6 @@ private fun PaletteTabContent(
                 }
             }
         }
-
-        // Recent colors bar
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "Terakhir Dipakai",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = InkSecondary
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .border(1.dp, StudioDivider, RoundedCornerShape(6.dp))
-            ) {
-                for (i in 0 until 8) {
-                    val rc = recentColors.getOrNull(i)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .background(if (i % 2 == 0) Color(0xFF424750) else Color(0xFF343840))
-                            .then(if (rc != null) Modifier.background(Color(rc)) else Modifier)
-                            .border(0.5.dp, StudioBackdrop.copy(alpha = 0.35f))
-                            .clickable(enabled = rc != null) {
-                                if (rc != null) onPickColor(rc)
-                            }
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -619,14 +693,11 @@ private fun HueRingAndDiamond(
                     val dx0 = down.position.x - g.cx
                     val dy0 = down.position.y - g.cy
                     val startDistance = sqrt(dx0 * dx0 + dy0 * dy0)
-                    val invSqrt2 = 0.70710677f
-                    val startRx = (dx0 + dy0) * invSqrt2
-                    val startRy = (-dx0 + dy0) * invSqrt2
-                    // Only begin a drag on the visible hue ring or inside the rotated SV square.
+                    // Only begin a drag on the visible hue ring or inside the SV square.
                     // The empty gap/corners must not accidentally change saturation or brightness.
                     val zone = when {
                         startDistance in (g.innerR - 2f)..(g.outerR + 2f) -> WheelDragZone.RING
-                        abs(startRx) <= g.diamondHalf && abs(startRy) <= g.diamondHalf -> WheelDragZone.DIAMOND
+                        abs(dx0) <= g.diamondHalf && abs(dy0) <= g.diamondHalf -> WheelDragZone.DIAMOND
                         else -> WheelDragZone.NONE
                     }
 
@@ -638,10 +709,8 @@ private fun HueRingAndDiamond(
                             val nh = (angle + 360f) % 360f
                             latestOnChange(nh, latestSat, latestBri)
                         } else if (zone == WheelDragZone.DIAMOND) {
-                            val rx = (dx + dy) * invSqrt2
-                            val ry = (-dx + dy) * invSqrt2
-                            val s = ((rx / g.diamondSide) + 0.5f).coerceIn(0f, 1f)
-                            val v = (0.5f - (ry / g.diamondSide)).coerceIn(0f, 1f)
+                            val s = ((dx / g.diamondSide) + 0.5f).coerceIn(0f, 1f)
+                            val v = (0.5f - (dy / g.diamondSide)).coerceIn(0f, 1f)
                             latestOnChange(latestHue, s, v)
                         }
                     }
@@ -681,10 +750,9 @@ private fun HueRingAndDiamond(
             style = Stroke(width = 1.dp.toPx())
         )
 
-        // Rotated 45° SV Diamond strictly inside the ring
+        // Upright SV square, centred inside the ring
         withTransform({
             translate(g.cx, g.cy)
-            rotate(45f)
         }) {
             val sidePx = g.diamondSide.roundToInt().coerceAtLeast(1)
             val offPx = (-g.diamondHalf).roundToInt()
@@ -722,6 +790,7 @@ private fun HueRingAndDiamond(
 
 @Composable
 private fun GradientSliderRow(
+    label: String,
     readout: String,
     fraction: Float,
     gradientColors: List<Color>,
@@ -742,14 +811,11 @@ private fun GradientSliderRow(
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
-            text = readout,
-            style = NumericReadoutStyle.copy(fontSize = 11.sp),
-            color = InkPrimary,
-            textAlign = TextAlign.End,
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = InkSecondary,
             maxLines = 1,
-            modifier = Modifier
-                .width(38.dp)
-                .padding(end = 4.dp)
+            modifier = Modifier.width(22.dp)
         )
         StepperDotButton(icon = Icons.Rounded.Remove, contentDescription = "Kurangi", onClick = { onStep(-1) })
 
@@ -818,6 +884,14 @@ private fun GradientSliderRow(
         }
 
         StepperDotButton(icon = Icons.Rounded.Add, contentDescription = "Tambah", onClick = { onStep(1) })
+        Text(
+            text = readout,
+            style = NumericReadoutStyle.copy(fontSize = 12.sp),
+            color = InkPrimary,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(40.dp)
+        )
     }
 }
 
