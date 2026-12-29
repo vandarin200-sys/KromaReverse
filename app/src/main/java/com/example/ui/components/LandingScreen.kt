@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.produceState
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -653,11 +657,12 @@ fun LandingScreen(
                 // Folder-style group tiles: tap a group to enter it and see all of its projects.
                 items(groups, key = { "group_${it.id}" }) { group ->
                     val groupItems = filteredBySearch.filter { it.groupId == group.id }
-                    val cover = groupItems.firstOrNull { it.thumbnailPath != null } ?: groupItems.firstOrNull()
+                    // Yang punya thumbnail didahulukan.
+                    val covers = groupItems.sortedBy { it.thumbnailPath == null }.take(3)
                     ProjectGroupCard(
                         group = group,
                         count = groupItems.size,
-                        cover = cover,
+                        covers = covers,
                         compact = columnCount >= 3,
                         onOpen = { selectedFilter = group.id },
                         onMenu = { groupMenuTarget = group }
@@ -992,148 +997,153 @@ private fun GroupFilterChip(
 private fun ProjectGroupCard(
     group: ProjectGroup,
     count: Int,
-    cover: ProjectRecord?,
+    covers: List<ProjectRecord>,
     compact: Boolean,
     onOpen: () -> Unit,
     onMenu: () -> Unit
 ) {
     val accent = Color(group.colorArgb)
-    val coverBitmap = remember(cover?.thumbnailPath, cover?.updatedAtMs) {
-        cover?.thumbnailPath?.let { path ->
-            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
-        }
-    }
-    val folderBack = lerp(StudioCard, accent, 0.38f)
-    val flapTop = lerp(StudioCard, accent, 0.72f)
-    val flapBottom = lerp(StudioSheet, accent, 0.52f)
+    val body = lerp(StudioCard, accent, 0.14f)
+    val corner = if (compact) 14.dp else 18.dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onOpen, onLongClick = onMenu)
             .testTag("group_card_${group.id}")
     ) {
-        BoxWithConstraints(
+        // Kuping folder dengan warna grup
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.42f)
+                .height(if (compact) 10.dp else 13.dp)
+                .clip(RoundedCornerShape(topStart = corner, topEnd = 10.dp))
+                .background(accent)
+        )
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(if (compact) 0.95f else 1.12f)
+                .clip(RoundedCornerShape(topEnd = corner, bottomStart = corner, bottomEnd = corner))
+                .background(body)
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(topEnd = corner, bottomStart = corner, bottomEnd = corner))
+                .padding(if (compact) 6.dp else 8.dp)
         ) {
-            val w = maxWidth
-            val h = maxHeight
-            val tabTop = h * 0.05f
-            val tabWidth = w * 0.44f
-            val bodyTop = h * 0.17f
-            val flapTopY = h * 0.62f
-            val corner = h * 0.085f
-
-            // Back panel + folder tab
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val radius = CornerRadius(corner.toPx(), corner.toPx())
-                drawRoundRect(
-                    color = folderBack,
-                    topLeft = Offset(0f, tabTop.toPx()),
-                    size = Size(tabWidth.toPx(), bodyTop.toPx() - tabTop.toPx() + corner.toPx()),
-                    cornerRadius = radius
-                )
-                drawRoundRect(
-                    color = folderBack,
-                    topLeft = Offset(0f, bodyTop.toPx()),
-                    size = Size(size.width, size.height - bodyTop.toPx()),
-                    cornerRadius = radius
-                )
-            }
-
-            // Cover preview tucked inside the folder
-            Box(
+            // Kolase isi folder: satu gambar besar dan sampai dua gambar kecil
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = h * 0.24f)
-                    .fillMaxWidth(0.82f)
-                    .height(h * 0.44f)
-                    .clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
-                    .background(StudioBackdrop.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .aspectRatio(if (compact) 1.05f else 1.25f)
+                    .clip(RoundedCornerShape(if (compact) 9.dp else 12.dp)),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (coverBitmap != null && !coverBitmap.isRecycled) {
-                    Image(
-                        bitmap = coverBitmap.asImageBitmap(),
-                        contentDescription = group.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                if (covers.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(StudioBackdrop.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = accent, modifier = Modifier.size(if (compact) 26.dp else 34.dp))
+                            Text("Kosong", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkMuted)
+                        }
+                    }
                 } else {
+                    FolderThumb(covers[0], accent, Modifier.weight(if (covers.size == 1) 1f else 1.6f).fillMaxHeight())
+                    if (covers.size > 1) {
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            FolderThumb(covers[1], accent, Modifier.weight(1f).fillMaxWidth())
+                            if (covers.size > 2) {
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    FolderThumb(covers[2], accent, Modifier.fillMaxSize())
+                                    if (count > 3) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "+${count - 3}",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = if (compact) 12.sp else 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$count project",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = InkSecondary,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 32.dp else 40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onMenu)
+                        .testTag("group_menu_${group.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = accent.copy(alpha = 0.85f),
-                        modifier = Modifier.size(if (compact) 24.dp else 30.dp)
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Menu grup ${group.name}",
+                        tint = InkSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
+        }
+    }
+}
 
-            // Front flap of the folder
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val radius = CornerRadius(corner.toPx(), corner.toPx())
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(flapTop, flapBottom),
-                        startY = flapTopY.toPx(),
-                        endY = size.height
-                    ),
-                    topLeft = Offset(0f, flapTopY.toPx()),
-                    size = Size(size.width, size.height - flapTopY.toPx()),
-                    cornerRadius = radius
-                )
-                drawLine(
-                    color = Color.White.copy(alpha = 0.12f),
-                    start = Offset(corner.toPx(), flapTopY.toPx() + 1.5f),
-                    end = Offset(size.width - corner.toPx(), flapTopY.toPx() + 1.5f),
-                    strokeWidth = 1.5f
-                )
+/** Satu gambar kecil di dalam folder; didekode di latar belakang dan diperkecil. */
+@Composable
+private fun FolderThumb(project: ProjectRecord, accent: Color, modifier: Modifier = Modifier) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, project.thumbnailPath, project.updatedAtMs) {
+        value = withContext(Dispatchers.IO) {
+            project.thumbnailPath?.let { path ->
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
+                    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                }.getOrNull()
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = if (compact) 9.dp else 11.dp, end = 0.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = if (compact) 7.dp else 9.dp)
-            ) {
-                Text(
-                    text = group.name,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = if (compact) 12.sp else 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (count == 1) "1 project" else "$count project",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = InkMuted,
-                    maxLines = 1
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onMenu)
-                    .testTag("group_menu_${group.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Menu grup ${group.name}",
-                    tint = InkSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+    }
+    Box(modifier.background(StudioBackdrop.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+        val shown = bitmap
+        if (shown != null) {
+            Image(
+                bitmap = shown.asImageBitmap(),
+                contentDescription = project.name,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(Icons.Rounded.Folder, contentDescription = null, tint = accent.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
         }
     }
 }
