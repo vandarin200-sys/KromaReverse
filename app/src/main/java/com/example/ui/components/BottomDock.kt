@@ -249,7 +249,7 @@ fun BottomToolBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(StudioSheet)
+                        .background(Color.Transparent)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -263,7 +263,7 @@ fun BottomToolBar(
                             tag = "quad_mode_${mode.name.lowercase()}"
                         )
                     }
-                    Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                    Box(Modifier.width(1.dp).height(20.dp).background(Color.Transparent))
                     StudioPillButton("Reset", false, onResetQuadTransform, "quad_reset_btn")
                     StudioPillButton("Batal", false, onCancelQuadTransform, "quad_cancel_btn", destructive = true)
                     StudioPillButton("Terapkan", true, onApplyQuadTransform, "quad_apply_btn")
@@ -280,7 +280,7 @@ fun BottomToolBar(
                     onDiscard = onDiscardRemovePreview,
                     onCommit = onCommitRemovePreview
                 )
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
             // Enhanced Remove-object contextual bar (Mask / Erase Mask / Mode / Settings / Apply)
@@ -290,7 +290,7 @@ fun BottomToolBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(StudioSheet)
+                        .background(Color.Transparent)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -311,7 +311,7 @@ fun BottomToolBar(
                         )
                         StudioPillButton("AI", false, onOpenRetouchSettings, "remove_settings_btn")
                         if (removePointCount > 0 && !removeProcessingActive) {
-                            Box(Modifier.width(1.dp).height(20.dp).background(StudioDivider))
+                            Box(Modifier.width(1.dp).height(20.dp).background(Color.Transparent))
                             StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
                             StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
                             StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
@@ -332,7 +332,7 @@ fun BottomToolBar(
                         StudioPillButton("Opsi", false, onOpenRetouchSettings, "retouch_settings_btn")
                     }
                 }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
             // Active Vector Bezier path commit actions (shown only after nodes are placed)
@@ -342,7 +342,7 @@ fun BottomToolBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(StudioSheet)
+                        .background(Color.Transparent)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -370,7 +370,7 @@ fun BottomToolBar(
                         StudioPillButton("Terapkan", true, onApplyVectorPath, "vector_apply_btn")
                     }
                 }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
             // Independent 4-Edge Crop confirm bar
@@ -379,7 +379,7 @@ fun BottomToolBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(StudioSheet)
+                        .background(Color.Transparent)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -401,7 +401,7 @@ fun BottomToolBar(
                     StudioPillButton("Batal", false, onCancelCrop, "crop_cancel_btn", destructive = true)
                     StudioPillButton("Terapkan", true, onApplyCrop, "crop_apply_btn")
                 }
-                HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
         }
 
@@ -434,7 +434,7 @@ fun BottomToolBar(
             )
         }
 
-        HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+        HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
 
         // Single 54dp Bottom Tool Bar (dynamic order & top/bottom transferable!)
         if (toolbarState != null && toolbarCallbacks != null) {
@@ -625,7 +625,7 @@ fun BottomToolBar(
                         onClick = { backMenuOpen = false; onOpenSettings() },
                         modifier = Modifier.testTag("menu_settings")
                     )
-                    HorizontalDivider(color = StudioDivider, thickness = 1.dp)
+                    HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Home, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(18.dp)) },
                         text = { Text("Kembali ke Beranda", style = MaterialTheme.typography.bodyMedium, color = AccentCoral) },
