@@ -158,6 +158,7 @@ import com.example.ui.components.ReferenceWindowOverlay
 import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.AddTextPromptPill
+import com.example.ui.components.CanvasGestureController
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
@@ -834,6 +835,7 @@ private fun KromaStudioScreen(
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
+    val canvasGestures = remember { CanvasGestureController() }
     val highResTileSource = remember(state.document) { resolveHighResTileSource(state.document) }
     val (coachStep, dismissCoachStep) = rememberCoachMarkState(context, state.coachResetToken)
 
@@ -1019,6 +1021,7 @@ private fun KromaStudioScreen(
                                         canvasPanOffset = p
                                     },
                                     onViewportTransform = { viewportTransform = it },
+                                    gestureController = canvasGestures,
                                     onStrokeStart = vm::beginBrushStroke,
                                     onStrokeMove = vm::continueBrushStroke,
                                     onStrokeEnd = vm::endBrushStroke,
@@ -1052,6 +1055,7 @@ private fun KromaStudioScreen(
                                     if (docForText != null) {
                                         if (textEd != null) {
                                             TextCanvasOverlay(
+                                                canvasGestures = canvasGestures,
                                                 state = textEd,
                                                 docWidth = docForText.width,
                                                 docHeight = docForText.height,
@@ -1084,6 +1088,7 @@ private fun KromaStudioScreen(
                                             val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
                                             if (selTextLayer != null && overlayText != null) {
                                                 TextCanvasOverlay(
+                                                    canvasGestures = canvasGestures,
                                                     state = overlayText,
                                                     docWidth = docForText.width,
                                                     docHeight = docForText.height,
@@ -1337,6 +1342,7 @@ private fun KromaStudioScreen(
                                     canvasPanOffset = p
                                 },
                                 onViewportTransform = { viewportTransform = it },
+                                gestureController = canvasGestures,
                                 onStrokeStart = vm::beginBrushStroke,
                                 onStrokeMove = vm::continueBrushStroke,
                                 onStrokeEnd = vm::endBrushStroke,
@@ -1370,6 +1376,7 @@ private fun KromaStudioScreen(
                                 if (docForText != null) {
                                     if (textEd != null) {
                                         TextCanvasOverlay(
+                                            canvasGestures = canvasGestures,
                                             state = textEd,
                                             docWidth = docForText.width,
                                             docHeight = docForText.height,
@@ -1402,6 +1409,7 @@ private fun KromaStudioScreen(
                                         val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
                                         if (selTextLayer != null && overlayText != null) {
                                             TextCanvasOverlay(
+                                                canvasGestures = canvasGestures,
                                                 state = overlayText,
                                                 docWidth = docForText.width,
                                                 docHeight = docForText.height,
