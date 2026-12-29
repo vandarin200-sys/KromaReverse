@@ -3,7 +3,7 @@
   "versionCode": 20000,
   "releaseType": "stable",
   "mandatory": false,
-  "packageName": "com.aistudio.kromareverse.vkqmtr",
+  "packageName": "com.kromaverse.vanda",
   "downloadUrl": "https://github.com/vandarin200-sys/KromaReverse/releases/download/v2.0.0/app-release.apk",
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "apkSize": 0,

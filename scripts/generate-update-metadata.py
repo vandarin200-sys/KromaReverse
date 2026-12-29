@@ -166,7 +166,7 @@ def main() -> int:
     parser.add_argument("--mandatory", default="false", help="true or false")
     parser.add_argument("--notes-file", help="File with release notes (markdown)")
     parser.add_argument("--notes", default="", help="Release notes text when --notes-file is not used")
-    parser.add_argument("--package-name", default="com.aistudio.kromareverse.vkqmtr")
+    parser.add_argument("--package-name", default="com.kromaverse.vanda")
     parser.add_argument("--repo", required=True, help="GitHub repository as OWNER/REPO")
     parser.add_argument("--tag", help="Release tag (default: v<version>)")
     parser.add_argument("--asset-name", default="app-release.apk")

@@ -61,7 +61,7 @@ class UpdateSystemTest {
     private lateinit var context: Context
 
     companion object {
-        private const val PACKAGE = "com.aistudio.kromareverse.vkqmtr"
+        private const val PACKAGE = "com.kromaverse.vanda"
         private const val VALID_SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         private const val DOWNLOAD_URL =
             "https://github.com/vandarin200-sys/KromaReverse/releases/download/v2.0.0/app-release.apk"

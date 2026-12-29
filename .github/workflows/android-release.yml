@@ -27,7 +27,7 @@ env:
   ANDROID_COMPILE_SDK: "37.0"
   ANDROID_BUILD_TOOLS: "37.0.0"
   ANDROID_NDK_VERSION: "27.2.12479018"
-  APP_PACKAGE: "com.aistudio.kromareverse.vkqmtr"
+  APP_PACKAGE: "com.kromaverse.vanda"
 
 jobs:
   release:
