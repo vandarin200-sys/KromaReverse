@@ -172,16 +172,16 @@ object TextManagementRepository {
     )
 
     fun defaultState(): TextManagementState {
-        val prefixes = builtInPrefixes()
-        val folders = builtInFolders()
-        val styles = builtInStyles()
-        val settings = TextScriptSettings(defaultStyleId = "sty_reg")
+        // Start with a genuinely blank style workspace. Users add/import their own styles.
         return TextManagementState(
             fullScriptText = "",
-            prefixes = prefixes,
-            styleFolders = folders,
-            stylePresets = styles,
-            settings = settings
+            prefixes = emptyList(),
+            styleFolders = emptyList(),
+            stylePresets = emptyList(),
+            settings = TextScriptSettings(
+                defaultStyleId = null,
+                autoStyleSelection = false
+            )
         )
     }
 
@@ -223,10 +223,32 @@ object TextManagementRepository {
     fun deserializeStateJson(raw: String): Result<TextManagementState> = runCatching {
         val root = JSONObject(raw)
         val fullScript = root.optString("fullScriptText", "")
-        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }?.takeIf { it.isNotEmpty() } ?: builtInPrefixes()
-        val folders = root.optJSONArray("folders")?.let { parseFolders(it) } ?: builtInFolders()
-        val styles = root.optJSONArray("styles")?.let { parseStyles(it) }?.takeIf { it.isNotEmpty() } ?: builtInStyles()
-        val settings = root.optJSONObject("settings")?.let { parseSettings(it) } ?: TextScriptSettings(defaultStyleId = styles.firstOrNull()?.id)
+        // Preserve explicit empty arrays; they mean the user intentionally has no presets.
+        val legacyBuiltInStyleIds = setOf(
+            "sty_reg", "sty_thought", "sty_quote", "sty_shout",
+            "sty_sfx", "sty_expr", "sty_narration", "sty_status"
+        )
+        val legacyBuiltInPrefixIds = setOf(
+            "pfx_reg", "pfx_thought", "pfx_sfx", "pfx_shout",
+            "pfx_narration", "pfx_expr", "pfx_st", "pfx_quote", "pfx_comment"
+        )
+        val legacyBuiltInFolderIds = setOf("fld_dialog", "fld_dialog_std", "fld_fx", "fld_narration")
+        val parsedStyles = root.optJSONArray("styles")?.let { parseStyles(it) }.orEmpty()
+        val styles = parsedStyles.filterNot { it.id in legacyBuiltInStyleIds }
+            .map { style ->
+                if (style.folderId in legacyBuiltInFolderIds) style.copy(folderId = null) else style
+            }
+        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }
+            .orEmpty().filterNot { it.id in legacyBuiltInPrefixIds || it.styleId in legacyBuiltInStyleIds }
+        val folders = root.optJSONArray("folders")?.let { parseFolders(it) }.orEmpty()
+            .filterNot { it.id in legacyBuiltInFolderIds }
+        val parsedSettings = root.optJSONObject("settings")?.let { parseSettings(it) }
+        val settings = (parsedSettings ?: TextScriptSettings()).let { current ->
+            current.copy(
+                defaultStyleId = current.defaultStyleId?.takeUnless { it in legacyBuiltInStyleIds },
+                autoStyleSelection = if (current.defaultStyleId in legacyBuiltInStyleIds) false else current.autoStyleSelection
+            )
+        }
         val prevProcessed = mutableMapOf<Int, Pair<String, Boolean>>()
         root.optJSONArray("processedIndices")?.let { arr ->
             for (i in 0 until arr.length()) {
