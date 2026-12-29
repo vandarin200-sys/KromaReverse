@@ -155,7 +155,12 @@ jobs:
               TAG="v1.0.1"
             else
               IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
-              TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              if [ "$PATCH" -ge 10 ]; then
+                # Patch dibatasi sampai 10; berikutnya naik minor dan mulai lagi dari 1.
+                TAG="v${MAJOR}.$((MINOR + 1)).1"
+              else
+                TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              fi
             fi
             echo "::notice::Rilis otomatis dari main: $TAG (commit ${RELEASE_SHA:0:7})"
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
@@ -338,6 +343,17 @@ jobs:
               --title "KromaReverse $TAG" --notes-file changelog.md \
               --target "$RELEASE_SHA"
           fi
+
+      - name: Delete older GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | while read -r OLD_TAG; do
+            if [ -n "$OLD_TAG" ] && [ "$OLD_TAG" != "$TAG" ]; then
+              echo "Menghapus rilis lama: $OLD_TAG"
+              gh release delete "$OLD_TAG" --yes || echo "::warning::Gagal menghapus rilis lama $OLD_TAG"
+            fi
+          done
 
       - name: Upload release artifacts for debugging
         if: failure()

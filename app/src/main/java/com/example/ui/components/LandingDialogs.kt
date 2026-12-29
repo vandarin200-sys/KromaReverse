@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.data.ProjectGroup
 import com.example.engine.data.ProjectRecord
+import com.example.engine.export.ExportFormat
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
@@ -450,6 +451,154 @@ fun ProjectOptionsSheet(
             ) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(20.dp))
                 Text("Hapus project", style = MaterialTheme.typography.bodyMedium, color = AccentCoral)
+            }
+
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GroupOptionsSheet(
+    group: ProjectGroup,
+    projectCount: Int,
+    onDismiss: () -> Unit,
+    onExport: (ExportFormat) -> Unit,
+    onRename: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accent = Color(group.colorArgb)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = StudioSheet,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(StudioDivider)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Preview header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = group.name,
+                        tint = accent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (projectCount == 1) "1 project" else "$projectCount project",
+                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                        color = InkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Export all as ZIP
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Export semua sebagai ZIP", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        ExportFormat.JPG to "JPG",
+                        ExportFormat.PNG to "PNG",
+                        ExportFormat.WEBP to "WebP"
+                    ).forEach { (format, label) ->
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(StudioCard)
+                                .clickable { onExport(format) }
+                                .testTag("group_export_${format.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = InkPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Rename row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioCard)
+                    .clickable(onClick = onRename)
+                    .padding(horizontal = 14.dp)
+                    .testTag("group_menu_rename"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(20.dp))
+                Text("Ganti Nama Grup", style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
+            }
+
+            HorizontalDivider(color = StudioDivider)
+
+            // Delete row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AccentCoralSoft)
+                    .clickable(onClick = onRequestDelete)
+                    .padding(horizontal = 14.dp)
+                    .testTag("group_menu_delete"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(20.dp))
+                Text("Hapus Grup", style = MaterialTheme.typography.bodyMedium, color = AccentCoral)
             }
 
             Spacer(Modifier.height(6.dp))

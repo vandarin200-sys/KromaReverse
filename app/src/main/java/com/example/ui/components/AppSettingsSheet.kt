@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -99,6 +98,7 @@ import com.example.engine.retouch.RetouchQualityPreset
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.AccentSage
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
@@ -108,7 +108,6 @@ import com.example.ui.theme.StudioCard
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSheet
-import com.example.update.UpdateChannel
 import kotlin.math.roundToInt
 
 private enum class AppSettingsTab(
@@ -144,10 +143,7 @@ fun AppSettingsSheet(
     removeSettings: RemoveToolSettings = RemoveToolSettings(),
     localAiModels: List<LocalAiModelInfo> = emptyList(),
     modelDownloadState: ModelDownloadState = ModelDownloadState(),
-    currentVersionName: String = "",
-    updateChannel: UpdateChannel = UpdateChannel.STABLE,
     onCheckUpdate: () -> Unit = {},
-    onChangeUpdateChannel: (UpdateChannel) -> Unit = {},
     onUpdateAppearance: ((CanvasAppearanceSettings) -> CanvasAppearanceSettings) -> Unit,
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
     onSetToolVisible: (CanvasTool, Boolean) -> Unit = { _, _ -> },
@@ -210,9 +206,14 @@ fun AppSettingsSheet(
                         color = InkPrimary
                     )
                     Text(
-                        text = "Preferensi aplikasi",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkMuted
+                        text = "• Periksa pembaruan",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = AccentSage,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCheckUpdate)
+                            .padding(vertical = 2.dp)
+                            .testTag("settings_check_update")
                     )
                 }
                 IconButton(
@@ -294,10 +295,6 @@ fun AppSettingsSheet(
                             AppSettingsTab.GENERAL -> GeneralSettingsTab(
                                 appearance = appearance,
                                 backdropMode = backdropMode,
-                                currentVersionName = currentVersionName,
-                                updateChannel = updateChannel,
-                                onCheckUpdate = onCheckUpdate,
-                                onChangeUpdateChannel = onChangeUpdateChannel,
                                 onUpdateAppearance = onUpdateAppearance,
                                 onChangeBackdropMode = onChangeBackdropMode,
                                 onResetLayout = {
@@ -393,10 +390,6 @@ fun AppSettingsSheet(
 private fun GeneralSettingsTab(
     appearance: CanvasAppearanceSettings,
     backdropMode: CanvasBackdropMode,
-    currentVersionName: String,
-    updateChannel: UpdateChannel,
-    onCheckUpdate: () -> Unit,
-    onChangeUpdateChannel: (UpdateChannel) -> Unit,
     onUpdateAppearance: ((CanvasAppearanceSettings) -> CanvasAppearanceSettings) -> Unit,
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
     onResetLayout: () -> Unit,
@@ -532,44 +525,6 @@ private fun GeneralSettingsTab(
             subtitle = "Kembalikan urutan toolbar & visibilitas alat ke awal",
             tag = "settings_reset_layout_general",
             onClick = onResetLayout
-        )
-    }
-
-    // Card 4: App update
-    SettingsCard(
-        icon = Icons.Rounded.SystemUpdate,
-        title = "Pembaruan Aplikasi",
-        subtitle = "Versi terpasang v$currentVersionName"
-    ) {
-        Text(
-            text = "Kanal Pembaruan",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = InkSecondary
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            UpdateChannel.entries.forEach { channel ->
-                StudioPillButton(
-                    text = channel.label,
-                    selected = updateChannel == channel,
-                    onClick = { onChangeUpdateChannel(channel) },
-                    tag = "settings_update_channel_${channel.name.lowercase()}"
-                )
-            }
-        }
-        HorizontalDivider(color = StudioDivider.copy(alpha = 0.4f))
-        SettingsActionRow(
-            icon = Icons.Rounded.SystemUpdate,
-            title = "Periksa Pembaruan",
-            subtitle = if (updateChannel == UpdateChannel.BETA) {
-                "Periksa rilis stable dan beta terbaru"
-            } else {
-                "Periksa rilis stable terbaru"
-            },
-            tag = "settings_check_update",
-            onClick = onCheckUpdate
         )
     }
 }

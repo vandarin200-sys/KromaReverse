@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,8 +47,6 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -58,7 +57,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewComfy
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +81,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
@@ -666,32 +665,6 @@ fun LandingScreen(
                 }
 
                 if (ungroupedProjects.isNotEmpty()) {
-                    item(key = "hdr_ungrouped", span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOff,
-                                contentDescription = null,
-                                tint = InkMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Tanpa Grup",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-                                color = InkPrimary
-                            )
-                            Text(
-                                text = "${ungroupedProjects.size}",
-                                style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                                color = InkMuted
-                            )
-                        }
-                    }
                     items(ungroupedProjects, key = { "un_${it.id}" }) { project ->
                         ProjectGalleryCard(
                             project = project,
@@ -826,86 +799,21 @@ fun LandingScreen(
     }
 
     groupMenuTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { groupMenuTarget = null },
-            containerColor = StudioCardElevated,
-            title = {
-                Text(
-                    text = target.name,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        GroupOptionsSheet(
+            group = target,
+            projectCount = projects.count { it.groupId == target.id },
+            onDismiss = { groupMenuTarget = null },
+            onExport = { format ->
+                groupMenuTarget = null
+                onExportGroup(target, format)
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Export semua sebagai ZIP",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = InkSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            ExportFormat.JPG to "JPG",
-                            ExportFormat.PNG to "PNG",
-                            ExportFormat.WEBP to "WebP"
-                        ).forEach { (format, label) ->
-                            TextButton(
-                                onClick = {
-                                    groupMenuTarget = null
-                                    onExportGroup(target, format)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("group_export_${format.name.lowercase()}")
-                            ) {
-                                Text(label, color = AccentCoral, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = StudioDivider)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                groupMenuTarget = null
-                                openEditGroupDialog(target)
-                            }
-                            .padding(vertical = 10.dp, horizontal = 4.dp)
-                            .testTag("group_menu_rename"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp))
-                        Text("Ganti Nama Grup", style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                groupMenuTarget = null
-                                groupPendingDelete = target
-                            }
-                            .padding(vertical = 10.dp, horizontal = 4.dp)
-                            .testTag("group_menu_delete"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(18.dp))
-                        Text("Hapus Grup", style = MaterialTheme.typography.bodyMedium, color = AccentCoral)
-                    }
-                }
+            onRename = {
+                groupMenuTarget = null
+                openEditGroupDialog(target)
             },
-            confirmButton = {
-                TextButton(onClick = { groupMenuTarget = null }) {
-                    Text("Tutup", color = InkSecondary)
-                }
+            onRequestDelete = {
+                groupMenuTarget = null
+                groupPendingDelete = target
             }
         )
     }
@@ -1095,48 +1003,91 @@ private fun ProjectGroupCard(
             runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
         }
     }
+    val folderBack = lerp(StudioCard, accent, 0.38f)
+    val flapTop = lerp(StudioCard, accent, 0.72f)
+    val flapBottom = lerp(StudioSheet, accent, 0.52f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onOpen, onLongClick = onMenu)
             .testTag("group_card_${group.id}")
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(if (compact) 0.9f else 1.04f)
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
+                .aspectRatio(if (compact) 0.95f else 1.12f)
         ) {
-            if (coverBitmap != null && !coverBitmap.isRecycled) {
-                Image(
-                    bitmap = coverBitmap.asImageBitmap(),
-                    contentDescription = group.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            val w = maxWidth
+            val h = maxHeight
+            val tabTop = h * 0.05f
+            val tabWidth = w * 0.44f
+            val bodyTop = h * 0.17f
+            val flapTopY = h * 0.62f
+            val corner = h * 0.085f
+
+            // Back panel + folder tab
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val radius = CornerRadius(corner.toPx(), corner.toPx())
+                drawRoundRect(
+                    color = folderBack,
+                    topLeft = Offset(0f, tabTop.toPx()),
+                    size = Size(tabWidth.toPx(), bodyTop.toPx() - tabTop.toPx() + corner.toPx()),
+                    cornerRadius = radius
                 )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Folder,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(if (compact) 30.dp else 36.dp)
+                drawRoundRect(
+                    color = folderBack,
+                    topLeft = Offset(0f, bodyTop.toPx()),
+                    size = Size(size.width, size.height - bodyTop.toPx()),
+                    cornerRadius = radius
                 )
             }
+
+            // Cover preview tucked inside the folder
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(StudioBackdrop.copy(alpha = 0.72f)),
+                    .align(Alignment.TopCenter)
+                    .padding(top = h * 0.24f)
+                    .fillMaxWidth(0.82f)
+                    .height(h * 0.44f)
+                    .clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
+                    .background(StudioBackdrop.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Folder,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(16.dp)
+                if (coverBitmap != null && !coverBitmap.isRecycled) {
+                    Image(
+                        bitmap = coverBitmap.asImageBitmap(),
+                        contentDescription = group.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = accent.copy(alpha = 0.85f),
+                        modifier = Modifier.size(if (compact) 24.dp else 30.dp)
+                    )
+                }
+            }
+
+            // Front flap of the folder
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val radius = CornerRadius(corner.toPx(), corner.toPx())
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(flapTop, flapBottom),
+                        startY = flapTopY.toPx(),
+                        endY = size.height
+                    ),
+                    topLeft = Offset(0f, flapTopY.toPx()),
+                    size = Size(size.width, size.height - flapTopY.toPx()),
+                    cornerRadius = radius
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.12f),
+                    start = Offset(corner.toPx(), flapTopY.toPx() + 1.5f),
+                    end = Offset(size.width - corner.toPx(), flapTopY.toPx() + 1.5f),
+                    strokeWidth = 1.5f
                 )
             }
         }

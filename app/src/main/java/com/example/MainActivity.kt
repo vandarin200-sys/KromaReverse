@@ -226,7 +226,6 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     // Auto-update: check on app open, collect dialog state, resume pending install after permission screen.
     val updateVm: UpdateViewModel = viewModel()
     val updateState by updateVm.state.collectAsStateWithLifecycle()
-    val updateChannel by updateVm.channel.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { updateVm.onAppOpened() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -753,10 +752,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 vm.resetCoachMarks()
                 vm.toggleAppSettingsSheet(false)
             },
-            currentVersionName = updateVm.currentVersionName,
-            updateChannel = updateChannel,
             onCheckUpdate = { updateVm.checkManually() },
-            onChangeUpdateChannel = updateVm::setChannel,
             onDismiss = { vm.toggleAppSettingsSheet(false) }
         )
     }
