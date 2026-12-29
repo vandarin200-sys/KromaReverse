@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -886,6 +887,13 @@ private fun KromaStudioScreen(
     var overflowSheetOpen by remember { mutableStateOf(false) }
     var showSizeStrip by remember { mutableStateOf(true) }
     var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var showBrushSizePreview by remember { mutableStateOf(false) }
+    LaunchedEffect(showBrushSizePreview) {
+        if (showBrushSizePreview) {
+            delay(850)
+            showBrushSizePreview = false
+        }
+    }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
     val canvasGestures = remember { CanvasGestureController() }
@@ -1046,6 +1054,8 @@ private fun KromaStudioScreen(
                                     canRedo = state.canRedo,
                                     brushColor = state.activeBrushColor,
                                     brushSizePx = state.activeBrushSizePx,
+                                showBrushSizePreview = showBrushSizePreview,
+                                    showBrushSizePreview = showBrushSizePreview,
                                     brushOpacity = state.activeBrushOpacity,
                                     brushMaskMode = state.brushPaintMaskMode,
                                     removeMaskPoints = state.removeMaskPoints,
@@ -1987,7 +1997,10 @@ private fun KromaStudioScreen(
                 onToggleToolPopover = vm::toggleToolPopover,
                 onToggleColorPicker = vm::toggleColorPicker,
                 onToggleBrushPicker = vm::toggleBrushPicker,
-                onBrushSizeChange = vm::updateBrushSize,
+                onBrushSizeChange = { value ->
+                    vm.updateBrushSize(value)
+                    showBrushSizePreview = true
+                },
                 onBrushOpacityChange = vm::updateBrushOpacity,
                 onBrushColorChange = vm::updateBrushColor,
                 onToggleBrushMaskMode = vm::toggleBrushMaskMode,
