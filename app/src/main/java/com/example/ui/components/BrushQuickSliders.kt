@@ -44,9 +44,7 @@ import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.NumericReadoutStyle
 import com.example.ui.theme.StudioSheet
-import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * Satu baris slider ala ibisPaint: nilai, tombol −, jalur tebal dengan pegangan bulat, tombol +.
@@ -65,21 +63,15 @@ private fun QuickSliderRow(
 ) {
     val latestOnFraction by rememberUpdatedState(onFraction)
     Row(
-        modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp),
+        modifier = Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.width(48.dp), horizontalAlignment = Alignment.End) {
+        Column(modifier = Modifier.width(38.dp), horizontalAlignment = Alignment.End) {
             Text(
                 text = readout,
                 style = NumericReadoutStyle.copy(fontSize = 12.sp),
                 color = InkPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            Text(
-                text = caption.replaceFirstChar { it.uppercase() },
-                style = TextStyle(color = InkSecondary, fontSize = 8.sp),
                 maxLines = 1,
                 softWrap = false
             )
@@ -88,12 +80,12 @@ private fun QuickSliderRow(
         Canvas(
             modifier = Modifier
                 .weight(1f)
-                .height(36.dp)
+                .height(30.dp)
                 .testTag(tag)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         fun report(x: Float) {
-                            val radius = 13.dp.toPx()
+                            val radius = 10.dp.toPx()
                             latestOnFraction(((x - radius) / (size.width - radius * 2f).coerceAtLeast(1f)).coerceIn(0f, 1f))
                         }
                         val down = awaitFirstDown()
@@ -109,7 +101,7 @@ private fun QuickSliderRow(
                 }
         ) {
             val radius = 13.dp.toPx()
-            val trackHeight = 12.dp.toPx()
+            val trackHeight = 6.dp.toPx()
             val top = (size.height - trackHeight) / 2f
             val thumbX = radius + (size.width - radius * 2f) * fraction.coerceIn(0f, 1f)
             val corner = CornerRadius(trackHeight / 2f)
@@ -136,10 +128,11 @@ private fun QuickSliderRow(
                 }
             } else {
                 drawRoundRect(Color(0xFF8B8D93), Offset(0f, top), Size(size.width, trackHeight), corner)
-                drawRoundRect(AccentCoral, Offset(0f, top), Size(thumbX, trackHeight), corner)
+                drawRoundRect(Color(0xFF4F83D1), Offset(0f, top), Size(thumbX, trackHeight), corner)
             }
             drawCircle(Color.Black.copy(alpha = 0.35f), radius + 1.dp.toPx(), Offset(thumbX, size.height / 2f))
-            drawCircle(Color.White, radius, Offset(thumbX, size.height / 2f))
+            drawCircle(Color(0xFF4F83D1), radius + 1.dp.toPx(), Offset(thumbX, size.height / 2f))
+            drawCircle(Color.White, radius - 1.dp.toPx(), Offset(thumbX, size.height / 2f))
         }
         StepButton(true, "Tambah $name") { onStep(1) }
     }
@@ -148,10 +141,10 @@ private fun QuickSliderRow(
 @Composable
 private fun StepButton(plus: Boolean, description: String, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black).clickable(onClick = onClick),
+        modifier = Modifier.size(25.dp).clip(CircleShape).background(Color.Black).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(if (plus) Icons.Rounded.Add else Icons.Rounded.Remove, contentDescription = description, tint = Color.White, modifier = Modifier.size(22.dp))
+        Icon(if (plus) Icons.Rounded.Add else Icons.Rounded.Remove, contentDescription = description, tint = Color.White, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -179,8 +172,8 @@ fun BrushQuickSliders(
             // Skala kuadrat: ukuran kecil lebih mudah diatur dengan teliti.
             QuickSliderRow(
                 readout = if (shownSize < 100f) String.format("%.1f", shownSize) else "${shownSize.roundToInt()}",
-                fraction = sqrt(((shownSize - min) / (max - min)).coerceIn(0f, 1f)),
-                onFraction = { f -> onSizeChange(min + (max - min) * f.pow(2)) },
+                fraction = ((shownSize - min) / (max - min)).coerceIn(0f, 1f),
+                onFraction = { f -> onSizeChange(min + (max - min) * f) },
                 onStep = { d -> onSizeChange((shownSize + d * if (shownSize + d * 0.1f < 10f) 0.5f else 1f).coerceIn(min, max)) },
                 name = "ukuran",
                 tag = "quick_size_slider"
