@@ -500,6 +500,38 @@ object NativeRustCore {
         }
     }
 
+    /** First-run character style of a Photoshop EngineData blob, as a JSON object. */
+    fun psdTextStyle(engineData: ByteArray): String? {
+        if (!isLoaded || engineData.isEmpty()) return null
+        return try {
+            nativePsdTextStyle(engineData)?.toString(Charsets.UTF_8)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    /** Builds a single-style EngineData blob. See `jni_bridge/psd_text.rs` for [flags] bits. */
+    fun psdBuildEngineData(
+        text: String,
+        fontName: String,
+        sizePx: Float,
+        color: Int,
+        justification: Int,
+        flags: Int,
+        tracking: Float,
+        leadingPx: Float
+    ): ByteArray? {
+        if (!isLoaded) return null
+        return try {
+            nativePsdBuildEngineData(
+                text.toByteArray(Charsets.UTF_8), fontName.toByteArray(Charsets.UTF_8),
+                sizePx, color, justification, flags, tracking, leadingPx
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
     fun psdParseHeader(bytes: ByteArray): LongArray? {
         if (!isLoaded || bytes.isEmpty()) return null
         return try {
@@ -738,4 +770,9 @@ object NativeRustCore {
     ): IntArray
 
     private external fun nativePsdParseHeader(bytes: ByteArray): LongArray?
+    private external fun nativePsdTextStyle(engineData: ByteArray): ByteArray?
+    private external fun nativePsdBuildEngineData(
+        text: ByteArray, fontName: ByteArray, sizePx: Float, color: Int,
+        justification: Int, flags: Int, tracking: Float, leadingPx: Float
+    ): ByteArray?
 }

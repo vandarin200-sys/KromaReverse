@@ -252,4 +252,5 @@ mod gif_psd;
 mod inpaint;
 mod pixel;
 mod psd_parse;
+mod psd_text;
 mod shader_ops;

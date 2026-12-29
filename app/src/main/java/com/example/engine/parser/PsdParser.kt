@@ -13,7 +13,6 @@ import com.example.engine.model.LayerMask
 import com.example.engine.model.LayerNode
 import com.example.engine.model.LayerStyleSpec
 import com.example.engine.model.TextBoxState
-import com.example.engine.model.TextAlignMode
 import org.json.JSONObject
 import kotlin.math.min
 
@@ -224,6 +223,7 @@ object PsdParser {
                     var gradientAngleDeg = 135f
                     var textState: TextBoxState? = null
                     var sawTySh = false
+                    var tyText: PsdTextMapper.Result? = null
 
                     // Additional Layer Information blocks
                     while (r.position + 12 <= extraEnd) {
@@ -288,8 +288,6 @@ object PsdParser {
                                 sawTySh = true
                                 runCatching {
                                     if (safeBlockLen >= 60) {
-                                        val tyStart = r.position
-                                        val tyEnd = (tyStart + safeBlockLen).coerceAtMost(extraEnd)
                                         r.readUShort() // version 1
                                         val xx = r.readDouble()
                                         val xy = r.readDouble()
@@ -297,55 +295,20 @@ object PsdParser {
                                         val yy = r.readDouble()
                                         r.readDouble() // tx
                                         r.readDouble() // ty
-                                        val rotationDeg = Math.toDegrees(kotlin.math.atan2(yx, xx))
-                                        val scaleX = kotlin.math.hypot(xx, xy).toFloat().coerceIn(0.01f, 100f)
-                                        val scaleY = kotlin.math.hypot(yx, yy).toFloat().coerceIn(0.01f, 100f)
                                         r.readUShort() // text version 50
                                         r.readUInt() // descriptor version 16
                                         val desc = AdobeDescriptorParser.readDescriptor(r)
-                                        val txtVal = desc?.entries?.get("Txt ") as? DescriptorValue.TextVal
-                                            ?: desc?.entries?.get("Txt") as? DescriptorValue.TextVal
-                                        val rawText = txtVal?.value
+                                        val rawText = (desc?.entries?.get("Txt ") as? DescriptorValue.TextVal)?.value
                                         if (!rawText.isNullOrBlank()) {
-                                            val text = rawText.replace("\r", "\n").trimEnd('\n')
-                                            var state = TextBoxState(text = text, rotationDeg = rotationDeg.toFloat(), scaleX = scaleX, scaleY = scaleY)
-                                            // Best-effort EngineData extraction for font/size/color/align
-                                            val engineData = (desc?.entries?.get("EngineData") as? DescriptorValue.TextVal)?.value
-                                            if (!engineData.isNullOrBlank()) {
-                                                val sizeMatch = Regex("/FontSize\\s+([0-9]+(?:\\.[0-9]+)?)").find(engineData)
-                                                val parsedSize = sizeMatch?.groupValues?.get(1)?.toFloatOrNull()
-                                                if (parsedSize != null && parsedSize in 1f..4096f) {
-                                                    state = state.copy(fontSizePx = parsedSize)
-                                                }
-                                                val fontMatch = Regex("/FontName\\s*\\(([^)]+)\\)").find(engineData)
-                                                    ?: Regex("/Font\\s*\\[\\s*\\(([^)]+)\\)").find(engineData)
-                                                val fontName = fontMatch?.groupValues?.get(1)?.trim()
-                                                if (!fontName.isNullOrBlank()) {
-                                                    state = state.copy(customFontName = fontName)
-                                                }
-                                                val colorMatch = Regex("/Color\\s*\\[([^]]*)\\]").find(engineData)
-                                                val colorNums = colorMatch?.groupValues?.get(1)?.trim()?.split(Regex("\\s+"))
-                                                    ?.mapNotNull { it.toFloatOrNull() } ?: emptyList()
-                                                if (colorNums.size >= 3) {
-                                                    val rgb = if (colorNums.size >= 4) colorNums.subList(1, 4) else colorNums.subList(0, 3)
-                                                    val rC = (rgb[0].coerceIn(0f, 1f) * 255f).toInt()
-                                                    val gC = (rgb[1].coerceIn(0f, 1f) * 255f).toInt()
-                                                    val bC = (rgb[2].coerceIn(0f, 1f) * 255f).toInt()
-                                                    state = state.copy(textColor = (0xFF shl 24) or (rC shl 16) or (gC shl 8) or bC)
-                                                }
-                                                val justMatch = Regex("/Justification\\s+(\\d+)").find(engineData)
-                                                val just = justMatch?.groupValues?.get(1)?.toIntOrNull()
-                                                val alignMode = when (just) {
-                                                    1 -> TextAlignMode.RIGHT
-                                                    2 -> TextAlignMode.CENTER
-                                                    3 -> TextAlignMode.LEFT
-                                                    else -> TextAlignMode.LEFT
-                                                }
-                                                state = state.copy(align = alignMode)
-                                            }
-                                            textState = state
+                                            tyText = PsdTextMapper.map(
+                                                text = rawText,
+                                                engineData = (desc.entries["EngineData"] as? DescriptorValue.RawVal)?.data,
+                                                xx = xx, xy = xy, yx = yx, yy = yy,
+                                                left = left, top = top, right = right, bottom = bottom,
+                                                docWidth = docWidth, docHeight = docHeight,
+                                                vertical = (desc.entries["Ornt"] as? DescriptorValue.EnumVal)?.valueId == "Vrtc"
+                                            )
                                         }
-                                        r.position = tyEnd
                                     }
                                 }
                             }
@@ -446,6 +409,37 @@ object PsdParser {
                         // Align to even byte boundary
                         val paddedLen = if (safeBlockLen % 2 != 0) safeBlockLen + 1 else safeBlockLen
                         r.position = (blockStart + paddedLen).coerceAtMost(extraEnd)
+                    }
+
+                    // KrTx is KromaReverse's own copy of the text. If the Photoshop text no longer
+                    // matches it, the layer was edited outside the app and TySh wins.
+                    val photoshop = tyText
+                    if (photoshop != null && PsdTextMapper.normalize(textState?.text) != photoshop.state.text) {
+                        textState = photoshop.state
+                        if (photoshop.mixedFormatting) {
+                            notices.add(
+                                FallbackNotice(
+                                    id = "tymix_$i",
+                                    sourceFormat = "PSD/TySh",
+                                    featureTag = "TySh",
+                                    title = "Format campuran: $layerName",
+                                    detail = "Hanya format karakter pertama yang diimpor. Format lain pada layer teks ini akan hilang saat diekspor.",
+                                    tier = CompatibilityTier.EMULATED
+                                )
+                            )
+                        }
+                        photoshop.state.customFontName?.let { font ->
+                            notices.add(
+                                FallbackNotice(
+                                    id = "tyfont_$i",
+                                    sourceFormat = "PSD/TySh",
+                                    featureTag = "Font",
+                                    title = "Font belum dicocokkan: $font",
+                                    detail = "Teks ditampilkan dengan font pengganti. Nama font asli tetap disimpan untuk ekspor.",
+                                    tier = CompatibilityTier.EMULATED
+                                )
+                            )
+                        }
                     }
 
                     if (sawTySh && textState == null) {

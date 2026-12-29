@@ -11,6 +11,7 @@ pub mod gif_encode;
 pub mod inpaint_core;
 pub mod psd_bin;
 pub mod psd_parse;
+pub mod psd_text;
 pub mod retouch;
 pub mod shader_ops;
 pub mod text_script;

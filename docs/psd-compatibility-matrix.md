@@ -22,11 +22,11 @@ Status per fitur setelah implementasi bertahap. Label: Fully supported, Partiall
 | Gradient fill (GdFl) | Ya | Ya | Fully supported |
 | Adjustment layers | Kind saja | Kind saja | Preserved but not editable |
 | Smart Objects | Preview cache | Preview cache | Rasterized fallback |
-| Editable text layer (KromaReverse KrTx) | Ya | Ya | Fully supported |
-| Editable text layer (Photoshop TySh) | Ya (teks, ukuran, font, warna, alignment, transform) | Ya (TySh + EngineData) | Partially supported |
-| Mixed character formatting | Belum (satu format per layer) | Belum | Partially supported |
+| Editable text layer (KromaReverse KrTx) | Ya | Ya | Partially supported (styled span belum disimpan) |
+| Editable text layer (Photoshop TySh) | Teks, font, ukuran, warna, alignment, tracking, leading, posisi, rotasi, skala | TySh + EngineData minimal | Partially supported, belum diuji di Photoshop |
+| Mixed character formatting | Format pertama saja, dengan peringatan | Belum | Unsupported |
 | Text box / point text distinction | Belum | Belum | Partially supported |
-| Font mapping / missing font notice | Belum | Belum | Unsupported |
+| Font mapping / missing font notice | Peringatan dan nama asli disimpan | Nama asli ditulis ulang | Partially supported (belum ada pencocokan font) |
 | Unicode / multibahasa | Ya (luni, Txt) | Ya (luni, Txt) | Partially supported |
 | Transparency (alpha) | Ya | Ya (white-matte composite) | Fully supported |
 | Masks offset / density / inversion | Ya | Ya | Partially supported |

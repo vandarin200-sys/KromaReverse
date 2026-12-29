@@ -14,6 +14,7 @@ import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
 import com.example.engine.model.TextPanelTab
 import com.example.engine.parser.AtnAslWriter
+import com.example.engine.parser.PsdTextMapper
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.TextRenderer
 import org.json.JSONObject
@@ -78,7 +79,8 @@ object PsdExporter {
         val appliedStyleId: String? = null,
         val appliedStyleName: String? = null,
         val stylesExpanded: Boolean = true,
-        val textState: TextBoxState? = null
+        val textState: TextBoxState? = null,
+        val docWidth: Int = 0
     )
 
     private fun isValidBitmap(bitmap: Bitmap): Boolean =
@@ -437,7 +439,8 @@ object PsdExporter {
                     appliedStyleId = layer.appliedStyleId,
                     appliedStyleName = layer.appliedStyleName,
                     stylesExpanded = layer.stylesExpanded,
-                    textState = if (layer.kind == LayerKind.TYPE_LAYER) layer.textState else null
+                    textState = if (layer.kind == LayerKind.TYPE_LAYER) layer.textState else null,
+                    docWidth = docW
                 )
             )
         }
@@ -721,7 +724,7 @@ object PsdExporter {
             val bTop = r?.top ?: 0
             val bRight = r?.right ?: (bLeft + 100)
             val bBottom = r?.bottom ?: (bTop + 100)
-            runCatching { writeAliBlock(out, "TySh", encodeTyShBlock(ts, bLeft, bTop, bRight, bBottom)) }
+            runCatching { writeAliBlock(out, "TySh", encodeTyShBlock(ts, bLeft, bTop, bRight, bBottom, entry.docWidth)) }
         }
 
         // KromaReverse lossless editable text metadata (safe unknown 8BIM tag ignored by Photoshop)
@@ -903,6 +906,7 @@ object PsdExporter {
         put("italic", ts.italic)
         put("underline", ts.underline)
         put("strikethrough", ts.strikethrough)
+        put("allCaps", ts.allCaps)
         put("align", ts.align.name)
         put("orientation", ts.orientation.name)
         put("fontSizePx", ts.fontSizePx.toDouble())
@@ -950,6 +954,7 @@ object PsdExporter {
         italic = obj.optBoolean("italic", false),
         underline = obj.optBoolean("underline", false),
         strikethrough = obj.optBoolean("strikethrough", false),
+        allCaps = obj.optBoolean("allCaps", false),
         align = runCatching { TextAlignMode.valueOf(obj.optString("align", "CENTER")) }
             .getOrDefault(TextAlignMode.CENTER),
         orientation = runCatching { TextOrientation.valueOf(obj.optString("orientation", "HORIZONTAL")) }
@@ -979,7 +984,7 @@ object PsdExporter {
 
     // ---------- Photoshop Type Layer (TySh) encoding ----------
 
-    private fun encodeTyShBlock(ts: TextBoxState, bLeft: Int, bTop: Int, bRight: Int, bBottom: Int): ByteArray {
+    private fun encodeTyShBlock(ts: TextBoxState, bLeft: Int, bTop: Int, bRight: Int, bBottom: Int, docW: Int): ByteArray {
         val bos = ByteArrayOutputStream()
         val out = DataOutputStream(bos)
         out.writeShort(1) // version
@@ -989,48 +994,57 @@ object PsdExporter {
         out.writeDouble(ts.scaleX.toDouble() * sin)
         out.writeDouble(-ts.scaleY.toDouble() * sin)
         out.writeDouble(ts.scaleY.toDouble() * cos)
-        out.writeDouble(0.0) // tx
-        out.writeDouble(0.0) // ty
+        // Text anchor: the baseline point the paragraph is aligned to.
+        val sizePx = ts.fontSizePx * docW / PsdTextMapper.REFERENCE_WIDTH
+        val anchorX = when (ts.align) {
+            TextAlignMode.LEFT -> bLeft.toDouble()
+            TextAlignMode.CENTER -> (bLeft + bRight) / 2.0
+            TextAlignMode.RIGHT -> bRight.toDouble()
+        }
+        out.writeDouble(anchorX) // tx
+        out.writeDouble(bTop + sizePx * ts.scaleY * 0.8) // ty
         out.writeShort(50) // text version
         out.writeInt(16) // descriptor version
-        out.write(encodeTyShTextDescriptor(ts))
+        out.write(encodeTyShTextDescriptor(ts, sizePx))
         out.writeShort(1) // warp version
         out.writeInt(16) // descriptor version
         out.write(encodeEmptyDescriptor())
-        out.writeFloat(bLeft.toFloat())
-        out.writeFloat(bTop.toFloat())
-        out.writeFloat(bRight.toFloat())
-        out.writeFloat(bBottom.toFloat())
+        out.writeInt(bLeft)
+        out.writeInt(bTop)
+        out.writeInt(bRight)
+        out.writeInt(bBottom)
         val rem = (4 - (bos.size() % 4)) % 4
         if (rem > 0) out.write(ByteArray(rem))
         out.flush()
         return bos.toByteArray()
     }
 
-    private fun encodeTyShTextDescriptor(ts: TextBoxState): ByteArray {
+    private fun encodeTyShTextDescriptor(ts: TextBoxState, sizePx: Float): ByteArray {
         val bos = ByteArrayOutputStream()
         val out = DataOutputStream(bos)
+        val engineData = buildEngineData(ts, sizePx)
         // name (empty)
         out.writeInt(0)
         // class id: TxLr
         out.writeInt(0)
         out.writeBytes("TxLr")
         // item count
-        out.writeInt(4)
+        out.writeInt(if (engineData != null) 4 else 3)
         // Txt 
         out.writeInt(0)
         out.writeBytes("Txt ")
         out.writeBytes("TEXT")
-        val text = ts.text.replace("\r", "\n")
+        val text = ts.text.replace("\r\n", "\r").replace('\n', '\r')
         out.writeInt(text.length)
         for (ch in text) out.writeChar(ch.code)
-        // EngineData
-        out.writeInt(0)
-        out.writeBytes("EngineData")
-        out.writeBytes("TEXT")
-        val engineData = buildEngineData(ts)
-        out.writeInt(engineData.length)
-        for (ch in engineData) out.writeChar(ch.code)
+        // EngineData: raw bytes. Keys other than 4 characters are length-prefixed.
+        if (engineData != null) {
+            out.writeInt("EngineData".length)
+            out.writeBytes("EngineData")
+            out.writeBytes("tdta")
+            out.writeInt(engineData.size)
+            out.write(engineData)
+        }
         // Ornt
         out.writeInt(0)
         out.writeBytes("Ornt")
@@ -1062,12 +1076,26 @@ object PsdExporter {
         return bos.toByteArray()
     }
 
-    private fun buildEngineData(ts: TextBoxState): String {
-        val escaped = ts.text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        val r = (ts.textColor ushr 16) and 0xFF
-        val g = (ts.textColor ushr 8) and 0xFF
-        val b = ts.textColor and 0xFF
-        val fontPart = if (!ts.customFontName.isNullOrBlank()) " /FontName (${ts.customFontName})" else ""
-        return "<< /EngineDict << /Editor << /Text ($escaped)$fontPart >> >> /FontSet [ ] /StyleRun [ << /RunLength 1 /StyleSheet << /StyleSheetData << /FontSize ${ts.fontSizePx} /FillColor [ ${r / 255.0} ${g / 255.0} ${b / 255.0} ] >> >> >> ] >>"
+    /** Null when the native core is unavailable (JVM unit tests). */
+    private fun buildEngineData(ts: TextBoxState, sizePx: Float): ByteArray? {
+        val flags = (if (ts.bold) 1 else 0) or
+            (if (ts.italic) 2 else 0) or
+            (if (ts.underline) 4 else 0) or
+            (if (ts.strikethrough) 8 else 0) or
+            (if (ts.allCaps) 16 else 0)
+        return com.example.engine.core.NativeRustCore.psdBuildEngineData(
+            text = ts.text,
+            fontName = ts.customFontName?.ifBlank { null } ?: "ArialMT",
+            sizePx = sizePx,
+            color = ts.textColor,
+            justification = when (ts.align) {
+                TextAlignMode.LEFT -> 0
+                TextAlignMode.RIGHT -> 1
+                TextAlignMode.CENTER -> 2
+            },
+            flags = flags,
+            tracking = ts.letterSpacing * 1000f,
+            leadingPx = sizePx * ts.lineHeightMul * PsdTextMapper.AUTO_LEADING
+        )
     }
 }

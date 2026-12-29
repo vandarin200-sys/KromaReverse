@@ -164,7 +164,7 @@ sealed interface DescriptorValue {
     data class ObjVal(val name: String, val classId: String, val entries: Map<String, DescriptorValue>) : DescriptorValue
     data class ListVal(val items: List<DescriptorValue>) : DescriptorValue
     data class RefVal(val items: List<DescriptorRefItem>) : DescriptorValue
-    data class RawVal(val tag: String, val size: Int) : DescriptorValue
+    data class RawVal(val tag: String, val size: Int, val data: ByteArray? = null) : DescriptorValue
 }
 
 object AdobeDescriptorParser {
@@ -212,8 +212,7 @@ object AdobeDescriptorParser {
             }
             "tdta" -> {
                 val len = reader.readInt().coerceIn(0, reader.remaining())
-                reader.skip(len)
-                DescriptorValue.RawVal("tdta", len)
+                DescriptorValue.RawVal("tdta", len, reader.readBytes(len))
             }
             "obj " -> {
                 val count = reader.readInt().coerceIn(0, 32)
