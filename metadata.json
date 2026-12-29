@@ -2,5 +2,5 @@
   "name": "KromaReverse",
   "description": "Precision darkroom mobile studio for importing, inspecting, compositing, and validating Photoshop PSD/PSB, ATN, ASL, ABR, GRD, PAT, and CUBE LUT assets.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

@@ -326,32 +326,30 @@ fun TextCanvasOverlay(
                     )
                     if (mode == TextTransformHandle.NONE) {
                         val outsideHandler = latestOnTapOutside
-                        run {
-                            val downTime = System.currentTimeMillis()
-                            var totalMoved = 0f
-                            var lastPos = down.position
-                            var maxPointers = 1
-                            do {
-                                val ev = awaitPointerEvent(PointerEventPass.Main)
-                                val activeCount = ev.changes.count { it.pressed }
-                                if (activeCount > maxPointers) {
-                                    maxPointers = activeCount
-                                    if (activeCount == 2) latestCanvasGestures?.onStart?.invoke()
-                                }
-                                if (activeCount >= 2) forwardToCanvas(ev, latestCanvasGestures)
-                                val ch = ev.changes.firstOrNull { it.id == down.id }
-                                if (ch != null) {
-                                    totalMoved += (ch.position - lastPos).getDistance()
-                                    lastPos = ch.position
-                                }
-                            } while (ev.changes.any { it.pressed })
-                            val elapsed = System.currentTimeMillis() - downTime
-                            if (outsideHandler != null && maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
-                                val nx = (downDoc.x - rect.left) / rect.width
-                                val ny = (downDoc.y - rect.top) / rect.height
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                outsideHandler(nx, ny)
+                        val downTime = System.currentTimeMillis()
+                        var totalMoved = 0f
+                        var lastPos = down.position
+                        var maxPointers = 1
+                        do {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            val activeCount = ev.changes.count { it.pressed }
+                            if (activeCount > maxPointers) {
+                                maxPointers = activeCount
+                                if (activeCount == 2) latestCanvasGestures?.onStart?.invoke()
                             }
+                            if (activeCount >= 2) forwardToCanvas(ev, latestCanvasGestures)
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch != null) {
+                                totalMoved += (ch.position - lastPos).getDistance()
+                                lastPos = ch.position
+                            }
+                        } while (ev.changes.any { it.pressed })
+                        val elapsed = System.currentTimeMillis() - downTime
+                        if (outsideHandler != null && maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
+                            val nx = (downDoc.x - rect.left) / rect.width
+                            val ny = (downDoc.y - rect.top) / rect.height
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            outsideHandler(nx, ny)
                         }
                         return@awaitEachGesture
                     }
