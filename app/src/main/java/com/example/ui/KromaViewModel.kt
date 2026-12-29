@@ -69,6 +69,9 @@ import com.example.engine.retouch.PerspectiveTransformEngine
 import com.example.engine.retouch.QuadCornersNorm
 import com.example.engine.retouch.QuadTransformMode
 import com.example.engine.retouch.QuadTransformState
+import com.example.engine.retouch.FreeTransformGeometry
+import com.example.engine.retouch.FreeTransformRenderer
+import com.example.engine.retouch.FreeTransformSession
 import com.example.engine.retouch.RemoveAlgorithmMode
 import com.example.engine.retouch.RemovePreviewState
 import com.example.engine.retouch.RemoveProcessingState
@@ -346,6 +349,7 @@ data class KromaUiState(
     // Interactive 4-corner Free Distort / Perspective / Skew transform state
     val quadTransform: QuadTransformState = QuadTransformState(),
     val quadTransformPreviewBitmap: Bitmap? = null,
+    val freeTransform: FreeTransformSession? = null,
     // Phase 5: Comic panel divider, speech bubbles & interactive Bezier vector path
     val showComicSheet: Boolean = false,
     val comicSheetTab: ComicSheetTab = ComicSheetTab.PANELS,
@@ -1201,6 +1205,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun undo(): Boolean {
+        if (_uiState.value.freeTransform != null) {
+            cancelFreeTransform()
+            return true
+        }
         val current = _uiState.value.document ?: return false
         val uStack = undoStackFor(current.id)
         val rStack = redoStackFor(current.id)
@@ -1235,6 +1243,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun redo(): Boolean {
+        if (_uiState.value.freeTransform != null) return false
         val current = _uiState.value.document ?: return false
         val uStack = undoStackFor(current.id)
         val rStack = redoStackFor(current.id)
@@ -1318,7 +1327,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val curState = _uiState.value
                 val excludedIds = excludedOverride ?: setOfNotNull(
                     curState.activeTextEditor?.editingLayerId,
-                    curState.transformingTextLayerId
+                    curState.transformingTextLayerId,
+                    curState.freeTransform?.takeIf { it.docId == doc.id }?.layerId
                 )
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
                 val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
@@ -1490,6 +1500,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTool(tool: CanvasTool) {
+        if (tool != CanvasTool.PAN) commitFreeTransform()
         cancelStudioFilterIfActive(showFeedback = false)
         val resolvedTool = when (tool) {
             CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
@@ -6246,6 +6257,116 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             scheduleRender(nextDoc, immediate = true)
             showHud("Transform ${qt.mode.label} diterapkan · ${targetLayer.name}")
+        }
+    }
+
+    // --- Transformasi bebas: Pindah/Skala, Perspektif, Jaring ---
+    /** Dipakai saat pengguna sendiri memilih alat dari toolbar/menu. */
+    fun pickTool(tool: CanvasTool) {
+        selectTool(tool)
+        if (tool == CanvasTool.PAN) startFreeTransform()
+    }
+
+    fun startFreeTransform() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        if (state.freeTransform != null || state.quadTransform.active) return
+        val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: return
+        if (layer.kind == LayerKind.TYPE_LAYER) return // teks punya pegangan transformasinya sendiri
+        val src = layer.bitmap?.takeIf { !it.isRecycled }
+        if (layer.kind != LayerKind.RASTER || src == null) {
+            showHud("Pilih layer gambar untuk Transformasi")
+            return
+        }
+        if (layer.locked || !layer.visible) {
+            showHud(if (layer.locked) "Layer terkunci" else "Layer disembunyikan")
+            return
+        }
+        viewModelScope.launch {
+            val prepared = try {
+                withContext(Dispatchers.Default) {
+                    val full = FreeTransformRenderer.materialize(layer, src, doc.width, doc.height)
+                    FreeTransformRenderer.contentBounds(full)?.let { b ->
+                        Bitmap.createBitmap(full, b.left, b.top, b.width(), b.height()) to b
+                    }
+                }
+            } catch (e: OutOfMemoryError) {
+                showHud("Memori tidak cukup untuk Transformasi")
+                return@launch
+            }
+            if (prepared == null) {
+                showHud("Layer ini masih kosong")
+                return@launch
+            }
+            val current = _uiState.value
+            if (current.document?.id != doc.id || current.activeTool != CanvasTool.PAN || current.freeTransform != null) return@launch
+            val (content, b) = prepared
+            _uiState.update {
+                it.copy(
+                    drawerExpanded = false,
+                    activeInspector = ActiveInspector.NONE,
+                    toolPopoverOpen = false,
+                    freeTransform = FreeTransformSession(
+                        docId = doc.id,
+                        layerId = layer.id,
+                        sourceBitmap = src,
+                        content = content,
+                        geometry = FreeTransformGeometry(b.left.toFloat(), b.top.toFloat(), b.width().toFloat(), b.height().toFloat()),
+                        opacity = layer.opacity
+                    )
+                )
+            }
+            // Layer yang ditransformasi tidak ikut dirender; overlay yang menggambarnya.
+            current.document?.let { scheduleRender(it, immediate = true) }
+        }
+    }
+
+    fun updateFreeTransform(geometry: FreeTransformGeometry) {
+        _uiState.update { s ->
+            val session = s.freeTransform?.takeIf { !it.busy } ?: return@update s
+            s.copy(freeTransform = session.copy(geometry = geometry))
+        }
+    }
+
+    fun setFreeTransformInterpolate(value: Boolean) {
+        _uiState.update { s -> s.copy(freeTransform = s.freeTransform?.copy(interpolate = value)) }
+    }
+
+    fun cancelFreeTransform() {
+        if (_uiState.value.freeTransform == null) return
+        _uiState.update { it.copy(freeTransform = null) }
+        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    fun commitFreeTransform() {
+        val session = _uiState.value.freeTransform ?: return
+        if (session.busy) return
+        val doc = _uiState.value.document
+        if (doc == null || doc.id != session.docId || session.geometry.isIdentity()) {
+            cancelFreeTransform()
+            return
+        }
+        _uiState.update { it.copy(freeTransform = session.copy(busy = true)) }
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.Default) { FreeTransformRenderer.render(session, doc.width, doc.height) }
+            } catch (e: OutOfMemoryError) {
+                showHud("Memori tidak cukup untuk menerapkan Transformasi")
+                null
+            }
+            val current = _uiState.value.document
+            val layer = current?.layers?.firstOrNull { it.id == session.layerId }
+            if (result == null || current == null || current.id != session.docId || layer?.bitmap !== session.sourceBitmap) {
+                cancelFreeTransform()
+                return@launch
+            }
+            pushHistory(current, "Transformasi")
+            val next = current.copy(layers = current.layers.map { l ->
+                if (l.id != session.layerId) l
+                else l.copy(bitmap = result, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f)
+            })
+            syncDocInState(next, markDirty = true) { it.copy(freeTransform = null) }
+            scheduleRender(next, immediate = true)
         }
     }
 

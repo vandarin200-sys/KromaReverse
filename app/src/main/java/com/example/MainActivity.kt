@@ -159,6 +159,7 @@ import com.example.ui.components.SheetActionRow
 import com.example.ui.components.StudioMicroHeader
 import com.example.ui.components.AddTextPromptPill
 import com.example.ui.components.CanvasGestureController
+import com.example.ui.components.FreeTransformOverlay
 import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
@@ -578,6 +579,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             AppScreen.EDITOR -> {
                 BackHandler {
                     when {
+                        state.freeTransform != null -> vm.cancelFreeTransform()
                         state.activeTextEditor != null -> vm.cancelTextEditor()
                         state.groupGalleryOpen -> vm.toggleGroupGallery(false)
                         state.rulerPopoverOpen -> vm.toggleRulerPopover(false)
@@ -977,7 +979,7 @@ private fun KromaStudioScreen(
         onBackToHome = onBackToHome,
         onSelectTool = { tool ->
             showSizeStrip = false
-            vm.selectTool(tool)
+            vm.pickTool(tool)
         }
     )
 
@@ -1003,7 +1005,7 @@ private fun KromaStudioScreen(
                     event.isCtrlPressed && event.key == Key.T -> { vm.toggleTransformDialog(true); true }
                     !event.isCtrlPressed && event.key == Key.B -> { vm.selectTool(CanvasTool.BRUSH); true }
                     !event.isCtrlPressed && event.key == Key.E -> { vm.selectTool(CanvasTool.ERASER); true }
-                    !event.isCtrlPressed && event.key == Key.V -> { vm.selectTool(CanvasTool.PAN); true }
+                    !event.isCtrlPressed && event.key == Key.V -> { vm.pickTool(CanvasTool.PAN); true }
                     !event.isCtrlPressed && event.key == Key.H -> { vm.selectTool(CanvasTool.HAND); true }
                     !event.isCtrlPressed && event.key == Key.Z -> { vm.selectTool(CanvasTool.ZOOM); true }
                     else -> false
@@ -1203,6 +1205,22 @@ private fun KromaStudioScreen(
                                             viewportTransform = viewportTransform,
                                             onDragEdgeDelta = vm::updateCropEdge
                                         )
+                                    }
+                                    state.freeTransform?.let { session ->
+                                        val doc = state.document
+                                        if (doc != null && doc.id == session.docId) {
+                                            FreeTransformOverlay(
+                                                session = session,
+                                                docWidth = doc.width,
+                                                docHeight = doc.height,
+                                                viewportTransform = viewportTransform,
+                                                onChange = vm::updateFreeTransform,
+                                                onInterpolateChange = vm::setFreeTransformInterpolate,
+                                                onCancel = vm::cancelFreeTransform,
+                                                onApply = vm::commitFreeTransform,
+                                                canvasGestures = canvasGestures
+                                            )
+                                        }
                                     }
                                     if (state.quadTransform.active && state.document != null) {
                                         PerspectiveTransformOverlay(
@@ -1526,6 +1544,22 @@ private fun KromaStudioScreen(
                                         onDragEdgeDelta = vm::updateCropEdge
                                     )
                                 }
+                                state.freeTransform?.let { session ->
+                                    val doc = state.document
+                                    if (doc != null && doc.id == session.docId) {
+                                        FreeTransformOverlay(
+                                            session = session,
+                                            docWidth = doc.width,
+                                            docHeight = doc.height,
+                                            viewportTransform = viewportTransform,
+                                            onChange = vm::updateFreeTransform,
+                                            onInterpolateChange = vm::setFreeTransformInterpolate,
+                                            onCancel = vm::cancelFreeTransform,
+                                            onApply = vm::commitFreeTransform,
+                                            canvasGestures = canvasGestures
+                                        )
+                                    }
+                                }
                                 if (state.quadTransform.active && state.document != null) {
                                     PerspectiveTransformOverlay(
                                         state = state.quadTransform,
@@ -1741,7 +1775,7 @@ private fun KromaStudioScreen(
                         ToolGridPopover(
                             activeTool = state.activeTool,
                             activeInspector = state.activeInspector,
-                            onSelectTool = vm::selectTool,
+                            onSelectTool = vm::pickTool,
                             toolVisibility = state.toolVisibility,
                             groupPrimaryTools = state.groupPrimaryTools,
                             onOpenSettings = {
@@ -1931,7 +1965,7 @@ private fun KromaStudioScreen(
                 onShowSizeStripChange = { showSizeStrip = it },
                 toolbarState = toolbarRenderState,
                 toolbarCallbacks = toolbarCallbacks,
-                onSelectTool = vm::selectTool,
+                onSelectTool = vm::pickTool,
                 onSelectToneRange = vm::setToneRange,
                 onSelectSpongeMode = vm::setSpongeMode,
                 onStartQuadTransform = vm::startQuadTransform,
