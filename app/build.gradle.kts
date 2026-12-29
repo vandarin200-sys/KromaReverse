@@ -12,7 +12,7 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.kromareverse.vkqmtr"
+    applicationId = "com.kromaverse.vanda"
     minSdk = 24
     targetSdk = 37
     // Release workflow overrides VERSION_NAME / VERSION_CODE from the git tag (e.g. v2.0.0 -> 2.0.0 / 20000).

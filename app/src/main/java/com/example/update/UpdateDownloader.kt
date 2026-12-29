@@ -1,9 +1,12 @@
 package com.example.update
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -27,8 +30,18 @@ class UpdateDownloader(
     private val hashFile: (File) -> String = { NativeUpdateCore.sha256File(it) },
     private val freeBytes: (String) -> Long = { NativeUpdateHelper.availableBytes(it) },
     private val apkContainerCheck: (File) -> Boolean = { NativeUpdateHelper.looksLikeApk(it) },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    /** Safe to call from the main thread: network and file I/O run on [ioDispatcher]. */
     suspend fun download(
+        metadata: UpdateMetadata,
+        targetFile: File,
+        onProgress: (UpdateDownloadProgress) -> Unit,
+    ): DownloadResult = withContext(ioDispatcher) {
+        downloadWithRetries(metadata, targetFile, onProgress)
+    }
+
+    private suspend fun downloadWithRetries(
         metadata: UpdateMetadata,
         targetFile: File,
         onProgress: (UpdateDownloadProgress) -> Unit,

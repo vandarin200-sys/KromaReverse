@@ -61,7 +61,7 @@ class UpdateSystemTest {
     private lateinit var context: Context
 
     companion object {
-        private const val PACKAGE = "com.aistudio.kromareverse.vkqmtr"
+        private const val PACKAGE = "com.kromaverse.vanda"
         private const val VALID_SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         private const val DOWNLOAD_URL =
             "https://github.com/vandarin200-sys/KromaReverse/releases/download/v2.0.0/app-release.apk"
@@ -415,6 +415,26 @@ class UpdateSystemTest {
         freeBytes = { Long.MAX_VALUE },
         apkContainerCheck = containerCheck,
     )
+
+    @Test
+    fun download_opensConnectionOffTheCallerThread() = runBlocking {
+        val dir = tempDir()
+        try {
+            val caller = Thread.currentThread()
+            var openedOn: Thread? = null
+            val transport = object : UpdateTransport {
+                override fun open(url: String, rangeStart: Long): DownloadConnection {
+                    openedOn = Thread.currentThread()
+                    throw IOException("Server tidak tersedia")
+                }
+            }
+            val meta = metadata(sha256 = VALID_SHA, apkSize = 100L)
+            downloader(transport).download(meta, File(dir, "update.apk")) { }
+            assertTrue("Network must not run on the caller (UI) thread", openedOn != null && openedOn !== caller)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun download_resumesAfterInterruption_andReportsProgress() = runBlocking {
