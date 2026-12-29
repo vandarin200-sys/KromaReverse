@@ -1057,7 +1057,6 @@ private fun KromaStudioScreen(
                                     brushColor = state.activeBrushColor,
                                     brushSizePx = state.activeBrushSizePx,
                                 showBrushSizePreview = showBrushSizePreview,
-                                    showBrushSizePreview = showBrushSizePreview,
                                     brushOpacity = state.activeBrushOpacity,
                                     brushMaskMode = state.brushPaintMaskMode,
                                     removeMaskPoints = state.removeMaskPoints,
