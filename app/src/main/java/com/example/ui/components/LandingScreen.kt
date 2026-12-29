@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -44,10 +43,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewComfy
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +77,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.data.ProjectGroup
 import com.example.engine.data.ProjectRecord
+import com.example.engine.export.ExportFormat
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
 import com.example.ui.theme.AccentIvory
@@ -127,6 +128,7 @@ fun LandingScreen(
     onUpdateGroup: (groupId: String, newName: String, newColorArgb: Int) -> Unit,
     onDeleteGroup: (groupId: String) -> Unit,
     onAssignProjectToGroup: (projectId: String, groupId: String?) -> Unit,
+    onExportGroup: (ProjectGroup, ExportFormat) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -139,13 +141,13 @@ fun LandingScreen(
     var editingGroup by remember { mutableStateOf<ProjectGroup?>(null) }
     var assignAfterCreateProjectId by remember { mutableStateOf<String?>(null) }
     var groupPendingDelete by remember { mutableStateOf<ProjectGroup?>(null) }
+    var groupMenuTarget by remember { mutableStateOf<ProjectGroup?>(null) }
 
     var selectedFilter by remember { mutableStateOf(FILTER_ALL) }
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var columnCount by remember { mutableIntStateOf(2) }
     var groupViewEnabled by remember { mutableStateOf(true) }
-    var collapsedGroupIds by remember { mutableStateOf(setOf<String>()) }
 
     // Ensure filter stays valid if a group is deleted
     val validFilter = remember(selectedFilter, groups) {
@@ -568,6 +570,17 @@ fun LandingScreen(
                                 else -> {
                                     val activeGroup = groupById[validFilter]
                                     if (activeGroup != null) {
+                                        IconButton(
+                                            onClick = { selectedFilter = FILTER_ALL },
+                                            modifier = Modifier.testTag("group_back_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "Kembali ke semua grup",
+                                                tint = InkSecondary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(10.dp)
@@ -582,14 +595,14 @@ fun LandingScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         IconButton(
-                                            onClick = { openEditGroupDialog(activeGroup) },
-                                            modifier = Modifier.testTag("edit_active_group_button")
+                                            onClick = { groupMenuTarget = activeGroup },
+                                            modifier = Modifier.testTag("group_active_menu_button")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Edit,
-                                                contentDescription = "Edit nama grup",
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "Menu grup",
                                                 tint = InkSecondary,
-                                                modifier = Modifier.size(17.dp)
+                                                modifier = Modifier.size(19.dp)
                                             )
                                         }
                                     }
@@ -638,74 +651,55 @@ fun LandingScreen(
                     )
                 }
             } else if (showGroupedSections) {
-                groups.forEach { group ->
+                // Folder-style group tiles: tap a group to enter it and see all of its projects.
+                items(groups, key = { "group_${it.id}" }) { group ->
                     val groupItems = filteredBySearch.filter { it.groupId == group.id }
-                    val isCollapsed = group.id in collapsedGroupIds
-
-                    item(key = "hdr_${group.id}", span = { GridItemSpan(maxLineSpan) }) {
-                        GroupSectionHeader(
-                            name = group.name,
-                            count = groupItems.size,
-                            color = Color(group.colorArgb),
-                            collapsed = isCollapsed,
-                            canEdit = true,
-                            testTag = "group_header_${group.id}",
-                            onToggleCollapse = {
-                                collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.id else collapsedGroupIds + group.id
-                            },
-                            onEdit = { openEditGroupDialog(group) }
-                        )
-                    }
-
-                    if (!isCollapsed) {
-                        if (groupItems.isEmpty()) {
-                            item(key = "empty_${group.id}", span = { GridItemSpan(maxLineSpan) }) {
-                                EmptyGroupBanner(
-                                    groupName = group.name,
-                                    accentColor = Color(group.colorArgb),
-                                    onAddCanvas = { openNewCanvasFor(group.id) }
-                                )
-                            }
-                        } else {
-                            items(groupItems, key = { "grp_${group.id}_${it.id}" }) { project ->
-                                ProjectGalleryCard(
-                                    project = project,
-                                    compact = columnCount >= 3,
-                                    groupBadgeColor = null,
-                                    onOpen = { onOpenProject(project, group.id) },
-                                    onOpenOptions = { projectPendingOptions = project }
-                                )
-                            }
-                        }
-                    }
+                    val cover = groupItems.firstOrNull { it.thumbnailPath != null } ?: groupItems.firstOrNull()
+                    ProjectGroupCard(
+                        group = group,
+                        count = groupItems.size,
+                        cover = cover,
+                        compact = columnCount >= 3,
+                        onOpen = { selectedFilter = group.id },
+                        onMenu = { groupMenuTarget = group }
+                    )
                 }
 
                 if (ungroupedProjects.isNotEmpty()) {
-                    val isCollapsed = FILTER_UNGROUPED in collapsedGroupIds
                     item(key = "hdr_ungrouped", span = { GridItemSpan(maxLineSpan) }) {
-                        GroupSectionHeader(
-                            name = "Tanpa Grup",
-                            count = ungroupedProjects.size,
-                            color = InkMuted,
-                            collapsed = isCollapsed,
-                            canEdit = false,
-                            testTag = "group_header_ungrouped",
-                            onToggleCollapse = {
-                                collapsedGroupIds = if (isCollapsed) collapsedGroupIds - FILTER_UNGROUPED else collapsedGroupIds + FILTER_UNGROUPED
-                            },
-                            onEdit = {}
-                        )
-                    }
-                    if (!isCollapsed) {
-                        items(ungroupedProjects, key = { "un_${it.id}" }) { project ->
-                            ProjectGalleryCard(
-                                project = project,
-                                compact = columnCount >= 3,
-                                groupBadgeColor = null,
-                                onOpen = { onOpenProject(project, null) },
-                                onOpenOptions = { projectPendingOptions = project }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOff,
+                                contentDescription = null,
+                                tint = InkMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Tanpa Grup",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+                                color = InkPrimary
+                            )
+                            Text(
+                                text = "${ungroupedProjects.size}",
+                                style = NumericReadoutStyle.copy(fontSize = 11.sp),
+                                color = InkMuted
                             )
                         }
+                    }
+                    items(ungroupedProjects, key = { "un_${it.id}" }) { project ->
+                        ProjectGalleryCard(
+                            project = project,
+                            compact = columnCount >= 3,
+                            groupBadgeColor = null,
+                            onOpen = { onOpenProject(project, null) },
+                            onOpenOptions = { projectPendingOptions = project }
+                        )
                     }
                 }
             } else {
@@ -826,6 +820,91 @@ fun LandingScreen(
             dismissButton = {
                 TextButton(onClick = { projectPendingDelete = null }) {
                     Text("Batal", color = InkSecondary)
+                }
+            }
+        )
+    }
+
+    groupMenuTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { groupMenuTarget = null },
+            containerColor = StudioCardElevated,
+            title = {
+                Text(
+                    text = target.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Export semua sebagai ZIP",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            ExportFormat.JPG to "JPG",
+                            ExportFormat.PNG to "PNG",
+                            ExportFormat.WEBP to "WebP"
+                        ).forEach { (format, label) ->
+                            TextButton(
+                                onClick = {
+                                    groupMenuTarget = null
+                                    onExportGroup(target, format)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("group_export_${format.name.lowercase()}")
+                            ) {
+                                Text(label, color = AccentCoral, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = StudioDivider)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                groupMenuTarget = null
+                                openEditGroupDialog(target)
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp)
+                            .testTag("group_menu_rename"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp))
+                        Text("Ganti Nama Grup", style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                groupMenuTarget = null
+                                groupPendingDelete = target
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp)
+                            .testTag("group_menu_delete"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = AccentCoral, modifier = Modifier.size(18.dp))
+                        Text("Hapus Grup", style = MaterialTheme.typography.bodyMedium, color = AccentCoral)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { groupMenuTarget = null }) {
+                    Text("Tutup", color = InkSecondary)
                 }
             }
         )
@@ -1000,95 +1079,110 @@ private fun GroupFilterChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupSectionHeader(
-    name: String,
+private fun ProjectGroupCard(
+    group: ProjectGroup,
     count: Int,
-    color: Color,
-    collapsed: Boolean,
-    canEdit: Boolean,
-    testTag: String,
-    onToggleCollapse: () -> Unit,
-    onEdit: () -> Unit
+    cover: ProjectRecord?,
+    compact: Boolean,
+    onOpen: () -> Unit,
+    onMenu: () -> Unit
 ) {
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (collapsed) -90f else 0f,
-        animationSpec = spring(),
-        label = "groupChevron"
-    )
-    Row(
+    val accent = Color(group.colorArgb)
+    val coverBitmap = remember(cover?.thumbnailPath, cover?.updatedAtMs) {
+        cover?.thumbnailPath?.let { path ->
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(StudioSheet)
-            .border(1.dp, StudioDivider, RoundedCornerShape(12.dp))
-            .clickable(onClick = onToggleCollapse)
-            .padding(start = 10.dp, end = 2.dp)
-            .height(48.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically
+            .combinedClickable(onClick = onOpen, onLongClick = onMenu)
+            .testTag("group_card_${group.id}")
     ) {
         Box(
             modifier = Modifier
-                .width(4.dp)
-                .height(22.dp)
-                .clip(RoundedCornerShape(50))
-                .background(color)
-        )
-        Spacer(Modifier.width(10.dp))
-        Icon(
-            imageVector = if (canEdit) Icons.Rounded.Folder else Icons.Rounded.FolderOff,
-            contentDescription = null,
-            tint = color,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = name,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-            color = InkPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(StudioCard)
-                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .fillMaxWidth()
+                .aspectRatio(if (compact) 0.9f else 1.04f)
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "$count",
-                style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                color = InkSecondary
-            )
-        }
-        if (canEdit) {
-            IconButton(
-                onClick = onEdit,
-                modifier = Modifier.testTag("edit_${testTag}")
+            if (coverBitmap != null && !coverBitmap.isRecycled) {
+                Image(
+                    bitmap = coverBitmap.asImageBitmap(),
+                    contentDescription = group.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(if (compact) 30.dp else 36.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(StudioBackdrop.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = "Ubah nama grup $name",
-                    tint = InkSecondary,
-                    modifier = Modifier.size(17.dp)
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
-        Box(
-            modifier = Modifier.size(40.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (compact) 9.dp else 11.dp, end = 0.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = if (collapsed) "Buka grup" else "Tutup grup",
-                tint = InkMuted,
+            Column(
                 modifier = Modifier
-                    .size(20.dp)
-                    .rotate(chevronRotation)
-            )
+                    .weight(1f)
+                    .padding(vertical = if (compact) 7.dp else 9.dp)
+            ) {
+                Text(
+                    text = group.name,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (compact) 12.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (count == 1) "1 project" else "$count project",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = InkMuted,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onMenu)
+                    .testTag("group_menu_${group.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Menu grup ${group.name}",
+                    tint = InkSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -1199,16 +1293,10 @@ private fun ProjectGalleryCard(
             runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
         }
     }
-    val ratioLabel = remember(project.width, project.height) {
-        formatAspectRatioBadge(project.width, project.height)
-    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StudioCard)
-            .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onOpen,
                 onLongClick = onOpenOptions
@@ -1218,8 +1306,7 @@ private fun ProjectGalleryCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(if (compact) 0.86f else 1.02f)
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                .aspectRatio(if (compact) 0.86f else 1.0f)
                 .background(StudioBackdrop),
             contentAlignment = Alignment.Center
         ) {
@@ -1233,88 +1320,43 @@ private fun ProjectGalleryCard(
             } else {
                 Icon(Icons.Rounded.Image, contentDescription = null, tint = InkMuted, modifier = Modifier.size(26.dp))
             }
-
-            // Ratio pill (top-left)
-            if (!compact && ratioLabel.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xB30E0F12))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = ratioLabel,
-                        style = NumericReadoutStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
-                        color = InkPrimary
-                    )
-                }
-            }
-
-            // Layer count badge (bottom-right)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(if (compact) 5.dp else 7.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xB30E0F12))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "${project.layerCount}L",
-                    style = NumericReadoutStyle.copy(fontSize = if (compact) 8.sp else 9.sp, fontWeight = FontWeight.SemiBold),
-                    color = AccentIvory
-                )
-            }
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (compact) 7.dp else 10.dp, end = 0.dp),
+                .padding(top = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = if (compact) 6.dp else 8.dp)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (groupBadgeColor != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(groupBadgeColor)
-                        )
-                    }
-                    Text(
-                        text = project.name,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = if (compact) 11.sp else 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = InkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                if (groupBadgeColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(groupBadgeColor)
                     )
                 }
-                if (!compact) {
-                    Text(
-                        text = formatRelativeTime(project.updatedAtMs),
-                        style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                        color = InkMuted,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = project.name,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(32.dp)
                     .clickable(onClick = onOpenOptions)
                     .testTag("project_more_${project.id}"),
                 contentAlignment = Alignment.Center
@@ -1323,7 +1365,7 @@ private fun ProjectGalleryCard(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Opsi project ${project.name}",
                     tint = InkSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }

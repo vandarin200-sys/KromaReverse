@@ -300,8 +300,9 @@ class UpdateManager internal constructor(
                     if (metadata.versionCode > preferences.lastNotifiedVersionCode &&
                         preferences.skippedVersionCode != metadata.versionCode
                     ) {
-                        preferences.lastNotifiedVersionCode = metadata.versionCode
-                        UpdateNotifier.notifyUpdateAvailable(appContext, metadata.version)
+                        if (UpdateNotifier.notifyUpdateAvailable(appContext, metadata.version)) {
+                            preferences.lastNotifiedVersionCode = metadata.versionCode
+                        }
                     }
                     true
                 }

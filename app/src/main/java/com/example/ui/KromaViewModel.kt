@@ -5527,6 +5527,77 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Exports every project in [groupId] as images inside one ZIP file chosen by [uri]. */
+    fun exportGroupZipToUri(context: Context, uri: Uri, groupId: String, format: ExportFormat) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val records = state.recentProjects.filter { it.groupId == groupId }
+            if (records.isEmpty()) {
+                showHud("Grup ini belum punya gambar")
+                return@launch
+            }
+            if (format != ExportFormat.PNG && format != ExportFormat.JPG && format != ExportFormat.WEBP) {
+                showHud("Format ZIP tidak didukung")
+                return@launch
+            }
+            showHud("Mengekspor ${records.size} gambar ke ZIP...")
+            val lutMap = state.luts.associateBy { it.id }
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { rawOut ->
+                        java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(rawOut)).use { zip ->
+                            val usedNames = HashSet<String>()
+                            var okCount = 0
+                            records.forEachIndexed { index, rec ->
+                                val doc = ProjectRepository.loadSavedDocument(context, rec) ?: return@forEachIndexed
+                                val maxDim = maxOf(doc.width, doc.height).coerceIn(1, 8192)
+                                val full = runCatching {
+                                    CompositorEngine.composite(
+                                        doc = doc,
+                                        lutCatalog = lutMap,
+                                        maxDim = maxDim,
+                                        showFallbackWireframe = false,
+                                        maxPixels = Long.MAX_VALUE
+                                    )
+                                }.getOrNull() ?: return@forEachIndexed
+                                try {
+                                    val clean = rec.name.trim()
+                                        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                                        .ifBlank { "gambar${index + 1}" }
+                                    var entryName = "$clean.${format.extension}"
+                                    var suffix = 2
+                                    while (!usedNames.add(entryName.lowercase())) {
+                                        entryName = "${clean}_${suffix++}.${format.extension}"
+                                    }
+                                    val wrote = java.io.ByteArrayOutputStream().use { buf ->
+                                        val ok = when (format) {
+                                            ExportFormat.PNG -> PsdExporter.writePng(full, buf)
+                                            ExportFormat.JPG -> PsdExporter.writeJpg(full, buf)
+                                            ExportFormat.WEBP -> PsdExporter.writeWebp(full, buf)
+                                            else -> false
+                                        }
+                                        if (ok) {
+                                            zip.putNextEntry(java.util.zip.ZipEntry(entryName))
+                                            zip.write(buf.toByteArray())
+                                            zip.closeEntry()
+                                        }
+                                        ok
+                                    }
+                                    if (wrote) okCount++
+                                } finally {
+                                    if (!full.isRecycled) full.recycle()
+                                }
+                            }
+                            zip.finish()
+                            okCount
+                        }
+                    }
+                }.getOrNull() ?: 0
+            }
+            showHud(if (exported > 0) "$exported gambar diekspor ke ZIP" else "Gagal mengekspor grup")
+        }
+    }
+
     fun showHud(message: String) {
         hudJob?.cancel()
         _uiState.update { it.copy(hudMessage = message) }

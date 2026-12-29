@@ -426,6 +426,17 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.exportTimelapseGifToUri(context, uri, pendingTimelapseDelayCs)
     }
 
+    var pendingGroupZip by remember { mutableStateOf<Triple<String, String, ExportFormat>?>(null) }
+    val groupZipExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val pending = pendingGroupZip
+        pendingGroupZip = null
+        if (uri != null && pending != null) {
+            vm.exportGroupZipToUri(context, uri, pending.first, pending.third)
+        }
+    }
+
     val referencePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -555,6 +566,13 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 onUpdateGroup = vm::updateProjectGroup,
                 onDeleteGroup = vm::deleteProjectGroup,
                 onAssignProjectToGroup = vm::assignProjectToGroup,
+                onExportGroup = { group, format ->
+                    val safeName = group.name.trim()
+                        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                        .ifBlank { "grup" }
+                    pendingGroupZip = Triple(group.id, safeName, format)
+                    groupZipExporter.launch("$safeName.zip")
+                },
                 onOpenSettings = { vm.toggleAppSettingsSheet(true) }
             )
 
@@ -749,6 +767,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             appName = context.getString(R.string.app_name),
             currentVersionName = updateVm.currentVersionName,
             onUpdateNow = {
+                // Switch the dialog to the progress state right away, then keep the download
+                // alive in the foreground service (and ask for notification permission if needed).
+                updateVm.startDownload()
                 withNotificationPermission {
                     com.example.update.UpdateDownloadService.start(context)
                 }
@@ -1097,7 +1118,8 @@ private fun KromaStudioScreen(
                                                 panOffset = canvasPanOffset,
                                                 viewportTransform = viewportTransform,
                                                 onUpdate = vm::updateTextEditor,
-                                                drawTextContent = true
+                                                drawTextContent = true,
+                                                onTapOutside = { _, _ -> vm.commitTextEditor() }
                                             )
                                         } else if (
                                             state.placementState == null &&
@@ -1418,7 +1440,8 @@ private fun KromaStudioScreen(
                                             panOffset = canvasPanOffset,
                                             viewportTransform = viewportTransform,
                                             onUpdate = vm::updateTextEditor,
-                                            drawTextContent = true
+                                            drawTextContent = true,
+                                            onTapOutside = { _, _ -> vm.commitTextEditor() }
                                         )
                                     } else if (
                                         state.placementState == null &&

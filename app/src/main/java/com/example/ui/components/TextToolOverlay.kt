@@ -1131,7 +1131,7 @@ fun TextEditorPanel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(56.dp)
+                                .heightIn(min = 56.dp, max = 220.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xFFF6F6F4))
                                 .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
@@ -1153,7 +1153,7 @@ fun TextEditorPanel(
                                 textStyle = editorTextStyle,
                                 cursorBrush = SolidColor(AccentCoral),
                                 modifier = Modifier
-                                    .fillMaxSize()
+                                    .fillMaxWidth()
                                     .focusRequester(focusRequester)
                                     .testTag("text_input_field")
                             )
@@ -1593,6 +1593,12 @@ fun TextEditorPanel(
             TextTabItem(Icons.Rounded.Description, "Teks Lengkap", state.activeTab == TextPanelTab.FULL_TEXT) {
                 onUpdate { it.copy(activeTab = TextPanelTab.FULL_TEXT) }
             }
+            TextTabItem(Icons.Rounded.FormatSize, "Ukuran", state.activeTab == TextPanelTab.SIZE) {
+                onUpdate { it.copy(activeTab = TextPanelTab.SIZE) }
+            }
+            TextTabItem(Icons.Rounded.BorderColor, "Karakter", state.activeTab == TextPanelTab.STYLE) {
+                onUpdate { it.copy(activeTab = TextPanelTab.STYLE) }
+            }
             TextTabItem(Icons.Rounded.FormatListBulleted, "Text Queue", state.activeTab == TextPanelTab.QUEUE) {
                 onUpdate { it.copy(activeTab = TextPanelTab.QUEUE) }
             }
@@ -1607,15 +1613,6 @@ fun TextEditorPanel(
             }
             TextTabItem(Icons.Rounded.Settings, "Pengaturan", state.activeTab == TextPanelTab.SETTINGS) {
                 onUpdate { it.copy(activeTab = TextPanelTab.SETTINGS) }
-            }
-            TextTabItem(Icons.Rounded.FontDownload, "Fon", fontDialogOpen) {
-                fontDialogOpen = true
-            }
-            TextTabItem(Icons.Rounded.FormatSize, "Ukuran", state.activeTab == TextPanelTab.SIZE) {
-                onUpdate { it.copy(activeTab = TextPanelTab.SIZE) }
-            }
-            TextTabItem(Icons.Rounded.BorderColor, "Karakter", state.activeTab == TextPanelTab.STYLE) {
-                onUpdate { it.copy(activeTab = TextPanelTab.STYLE) }
             }
             TextTabItem(Icons.Rounded.TextFields, "Outline", state.activeTab == TextPanelTab.STYLE && state.strokeWidthPx > 0.2f) {
                 onUpdate { cur ->

@@ -44,13 +44,13 @@ object UpdateWorkScheduler {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
-            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(6, TimeUnit.HOURS, 1, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(30, TimeUnit.MINUTES, 5, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         } catch (_: Exception) {
@@ -80,11 +80,12 @@ internal object UpdateNotifier {
         }
     }
 
+    /** Shows the update notification. Returns true when the notification was actually posted. */
     @SuppressLint("MissingPermission")
-    fun notifyUpdateAvailable(context: Context, version: String) {
+    fun notifyUpdateAvailable(context: Context, version: String): Boolean {
         try {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
             ensureChannels(context)
             val intent = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -120,8 +121,10 @@ internal object UpdateNotifier {
                 .addAction(0, "Unduh", downloadPending)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+            return true
         } catch (_: Exception) {
             // Notifications are best-effort; the in-app check still shows the update.
+            return false
         }
     }
 }
