@@ -1340,13 +1340,27 @@ fun CanvasViewport(
                 )
             }
 
-            // Temporary ibisPaint-style brush-size preview at the document center while adjusting the size slider.
-            if (showBrushSizePreview && (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE)) {
-                val previewRadius = ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(2f, 120f)
+            // Live size preview at the canvas center while adjusting size on every size-based tool.
+            val supportsSizePreview = activeTool == CanvasTool.BRUSH ||
+                activeTool == CanvasTool.ERASER || activeTool == CanvasTool.SMUDGE ||
+                activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.SPOT_HEAL ||
+                activeTool == CanvasTool.HEALING_BRUSH || activeTool == CanvasTool.CLONE ||
+                activeTool == CanvasTool.DODGE || activeTool == CanvasTool.BURN ||
+                activeTool == CanvasTool.SPONGE || activeTool == CanvasTool.VECTOR ||
+                activeTool == CanvasTool.SHAPE
+            if (showBrushSizePreview && supportsSizePreview) {
+                val previewRadius = if (activeTool == CanvasTool.REMOVE ||
+                    activeTool == CanvasTool.CLONE || activeTool == CanvasTool.HEALING_BRUSH ||
+                    activeTool == CanvasTool.SPOT_HEAL
+                ) {
+                    (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
+                } else {
+                    ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(2f, 120f)
+                }
                 val previewCenter = docRect.center
                 drawCircle(Color.Black.copy(alpha = 0.48f), previewRadius, previewCenter, style = Stroke(width = 3.dp.toPx()))
-                drawCircle(Color.White.copy(alpha = 0.92f), previewRadius, previewCenter, style = Stroke(width = 1.5.dp.toPx()))
-                drawCircle(Color.White.copy(alpha = 0.12f), previewRadius, previewCenter)
+                drawCircle(Color.White.copy(alpha = 0.94f), previewRadius, previewCenter, style = Stroke(width = 1.5.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.08f), previewRadius, previewCenter)
             }
 
             // Active Brush / Eraser / Smudge / Remove / Spot Heal / Healing / Clone / Dodge / Burn / Sponge ring
