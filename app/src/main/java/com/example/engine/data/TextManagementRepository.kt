@@ -175,7 +175,8 @@ object TextManagementRepository {
         // Start with a genuinely blank style workspace. Users add/import their own styles.
         return TextManagementState(
             fullScriptText = "",
-            prefixes = emptyList(),
+            // Prefixes are parsing syntax (e.g. REG:), not visual style presets.
+            prefixes = builtInPrefixes(),
             styleFolders = emptyList(),
             stylePresets = emptyList(),
             settings = TextScriptSettings(
@@ -235,13 +236,11 @@ object TextManagementRepository {
         val legacyBuiltInFolderIds = setOf("fld_dialog", "fld_dialog_std", "fld_fx", "fld_narration")
         val parsedStyles = root.optJSONArray("styles")?.let { parseStyles(it) }.orEmpty()
         val styles = parsedStyles.filterNot { it.id in legacyBuiltInStyleIds }
-            .map { style ->
-                if (style.folderId in legacyBuiltInFolderIds) style.copy(folderId = null) else style
-            }
-        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }
-            .orEmpty().filterNot { it.id in legacyBuiltInPrefixIds || it.styleId in legacyBuiltInStyleIds }
+        // Keep script prefixes so legacy scripts still parse and smart insertion keeps working.
+        // They do not apply a visual style when their referenced built-in preset was removed.
+        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) } ?: builtInPrefixes()
+        // Keep folder IDs in imported/user data to preserve custom folder hierarchy references.
         val folders = root.optJSONArray("folders")?.let { parseFolders(it) }.orEmpty()
-            .filterNot { it.id in legacyBuiltInFolderIds }
         val parsedSettings = root.optJSONObject("settings")?.let { parseSettings(it) }
         val settings = (parsedSettings ?: TextScriptSettings()).let { current ->
             current.copy(
