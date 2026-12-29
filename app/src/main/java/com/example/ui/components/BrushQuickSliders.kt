@@ -167,7 +167,7 @@ fun BrushQuickSliders(
     val min = sizeRange.start
     val max = sizeRange.endInclusive
     val shownSize = sizePx.coerceIn(min, max)
-    Column(Modifier.fillMaxWidth().background(StudioSheet).padding(vertical = 2.dp).testTag("brush_quick_sliders")) {
+    Column(Modifier.fillMaxWidth().background(Color.Transparent).padding(vertical = 2.dp).testTag("brush_quick_sliders")) {
         if (showSize) {
             // Skala kuadrat: ukuran kecil lebih mudah diatur dengan teliti.
             QuickSliderRow(
