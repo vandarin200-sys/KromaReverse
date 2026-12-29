@@ -567,18 +567,6 @@ object PatchRemoveEngine {
                             qualityCode = quality.code
                         )
                         if (rustApplied) {
-                            if (effectiveMode == RemoveAlgorithmMode.SPOT_FAST) {
-                                // Add real fine detail from matching untouched donors on top of the fast fill.
-                                ContourImagineEngine.applyTextureDetail(
-                                    rw = rw, rh = rh,
-                                    minX = lMinX, minY = lMinY, maxX = lMaxX, maxY = lMaxY,
-                                    hole = artHole,
-                                    origHole = origHole,
-                                    originalUntouched = originalUntouched,
-                                    excludedDonor = excludedDonor,
-                                    colR = colR, colG = colG, colB = colB
-                                )
-                            }
                             engineLabels += if (missingOnnxNote) {
                                 "${NativeRustRemoveEngine.lastEngineTag} (tanpa .onnx)"
                             } else {
