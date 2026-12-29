@@ -1615,47 +1615,6 @@ fun CanvasViewport(
             }
         }
 
-        val isRotated by remember { derivedStateOf { abs(canvasRotationDeg) >= 1f } }
-
-        // Subtle floating rotation angle readout + tap-to-reset when canvas is rotated
-        AnimatedVisibility(
-            visible = isRotated && selectionState == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = topOverlayInset + if (compareSplitEnabled) 40.dp else if (appearance.showRuler) 22.dp else 6.dp)
-        ) {
-            val degText = "${canvasRotationDeg.roundToInt()}°"
-            androidx.compose.material3.Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    applyZoomAndPan(zoom, Offset.Zero, 0f)
-                },
-                shape = RoundedCornerShape(50),
-                color = StudioCardElevated.copy(alpha = 0.90f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, InkPrimary.copy(alpha = 0.22f)),
-                modifier = Modifier.testTag("canvas_rotation_reset_pill")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = degText,
-                        style = NumericReadoutStyle.copy(fontSize = 11.sp),
-                        color = InkPrimary
-                    )
-                    Text(
-                        text = "· Reset",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AccentIvory
-                    )
-                }
-            }
-        }
-
         // Floating toast message
         AnimatedVisibility(
             visible = hudMessage != null,
