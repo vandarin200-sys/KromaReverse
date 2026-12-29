@@ -65,6 +65,7 @@ class UpdateManager internal constructor(
         }
         val completed = preferences.consumeCompletedUpdate(config.currentVersionCode, config.currentVersionName)
         if (completed != null) {
+            cleanupDownloadedApks()
             _state.value = UpdateUiState.Completed(completed.versionName)
         }
         UpdateWorkScheduler.schedule(appContext)
@@ -144,13 +145,16 @@ class UpdateManager internal constructor(
         ) return
         val metadata = preferences.pendingMetadata ?: return
         if (metadata.versionCode <= config.currentVersionCode) {
+            preferences.pendingApkPath?.let { runCatching { File(it).delete() } }
             preferences.clearPendingUpdate()
+            cleanupDownloadedApks()
             return
         }
         if (preferences.skippedVersionCode == metadata.versionCode) return
         val apk = resolvePendingApk(metadata) ?: return
         val reason = withContext(ioDispatcher) { validateApkForInstall(metadata, apk) }
         if (reason != null) {
+            runCatching { apk.delete() }
             preferences.clearPendingUpdate()
             return
         }
@@ -272,6 +276,7 @@ class UpdateManager internal constructor(
             is UpdateUiState.ReadyToInstall -> {
                 if (current.metadata.mandatory) return
                 preferences.skippedVersionCode = current.metadata.versionCode
+                preferences.pendingApkPath?.let { runCatching { File(it).delete() } }
                 preferences.clearPendingUpdate()
                 _state.value = UpdateUiState.Idle
             }
@@ -505,6 +510,13 @@ class UpdateManager internal constructor(
         return null
     }
 
+    /** Deletes APK files left in app-private update storage after a successful update. */
+    private fun cleanupDownloadedApks() {
+        runCatching {
+            File(appContext.filesDir, "updates").listFiles()?.forEach { it.delete() }
+        }
+    }
+
     private fun onInstallEvent(event: UpdateInstallBus.Event) {
         val metadata = activeMetadata
         when (event) {
@@ -512,6 +524,9 @@ class UpdateManager internal constructor(
             is UpdateInstallBus.Event.Succeeded -> {
                 preferences.skippedVersionCode = 0
                 preferences.lastNotifiedVersionCode = 0
+                activeApkPath?.let { runCatching { File(it).delete() } }
+                activeApkPath = null
+                cleanupDownloadedApks()
                 preferences.clearPendingUpdate()
                 _state.value = UpdateUiState.Completed(metadata?.version ?: config.currentVersionName)
             }
