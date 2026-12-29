@@ -276,7 +276,7 @@ object TextManagementRepository {
             prefixes = prefixes,
             styleFolders = folders,
             stylePresets = styles,
-            selectedFolderId = root.optString("selectedFolderId", "").ifBlank { null },
+            selectedFolderId = root.optString("selectedFolderId", "").takeUnless { it.isBlank() || it in legacyBuiltInFolderIds },
             settings = settings
         )
     }
