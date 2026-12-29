@@ -438,6 +438,7 @@ data class TextBoxState(
     val centerNormX: Float = 0.5f,
     val centerNormY: Float = 0.42f,
     val boxWidthNorm: Float = 0.46f,
+    val boxWidthManual: Boolean = false, // true = box width follows boxWidthNorm exactly (set by width drag handle / slider)
     val boxHeightNorm: Float = 0f, // 0 = auto fit wrapped text height
     val rotationDeg: Float = 0f,
     val scaleX: Float = 1f,

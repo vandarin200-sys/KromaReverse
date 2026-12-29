@@ -132,7 +132,7 @@ object TextRenderer {
             // Tight bounding box: hugs actual rendered line width (never bloated fixed box!)
             val tightContentW = maxLineW.coerceAtLeast(fontSize * 0.6f)
             val contentH = totalH.coerceAtLeast(fontSize)
-            val naturalBoxW = tightContentW + padding * 2f
+            val naturalBoxW = max(tightContentW + padding * 2f, if (state.boxWidthManual) maxBoxW else 0f)
             val explicitBoxH = if (state.boxHeightNorm > 0.01f) state.boxHeightNorm * refWidthPx else 0f
             val boxH = max(contentH + padding * 2f, explicitBoxH)
 
@@ -183,7 +183,7 @@ object TextRenderer {
             val maxChars = columns.maxOfOrNull { it.length }?.coerceAtLeast(1) ?: 1
             val contentW = (columns.size * colAdvance).coerceAtLeast(fontSize)
             val contentH = (maxChars * rowAdvance).coerceAtLeast(fontSize)
-            val boxW = contentW + padding * 2f
+            val boxW = max(contentW + padding * 2f, if (state.boxWidthManual) maxBoxW else 0f)
             val boxH = contentH + padding * 2f
             MeasuredBox(boxW, boxH, contentW, contentH, padding, displayText, null)
         }

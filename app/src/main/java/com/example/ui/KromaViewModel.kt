@@ -4064,7 +4064,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             kotlin.math.abs(origTs.rotationDeg - updatedTs.rotationDeg) > 1e-3f ||
             kotlin.math.abs(origTs.scaleX - updatedTs.scaleX) > 1e-4f ||
             kotlin.math.abs(origTs.scaleY - updatedTs.scaleY) > 1e-4f ||
-            kotlin.math.abs(origTs.boxWidthNorm - updatedTs.boxWidthNorm) > 1e-4f
+            kotlin.math.abs(origTs.boxWidthNorm - updatedTs.boxWidthNorm) > 1e-4f ||
+            origTs.boxWidthManual != updatedTs.boxWidthManual
 
         val nextDoc = if (changed) {
             doc.copy(

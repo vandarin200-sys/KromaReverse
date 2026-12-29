@@ -877,6 +877,7 @@ object PsdExporter {
         put("centerNormX", ts.centerNormX.toDouble())
         put("centerNormY", ts.centerNormY.toDouble())
         put("boxWidthNorm", ts.boxWidthNorm.toDouble())
+        put("boxWidthManual", ts.boxWidthManual)
         put("boxHeightNorm", ts.boxHeightNorm.toDouble())
         put("rotationDeg", ts.rotationDeg.toDouble())
         put("scaleX", ts.scaleX.toDouble())
@@ -922,6 +923,7 @@ object PsdExporter {
         centerNormX = obj.optDouble("centerNormX", 0.5).toFloat(),
         centerNormY = obj.optDouble("centerNormY", 0.42).toFloat(),
         boxWidthNorm = obj.optDouble("boxWidthNorm", 0.46).toFloat(),
+        boxWidthManual = obj.optBoolean("boxWidthManual", false),
         boxHeightNorm = obj.optDouble("boxHeightNorm", 0.0).toFloat(),
         rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat(),
         scaleX = obj.optDouble("scaleX", 1.0).toFloat(),

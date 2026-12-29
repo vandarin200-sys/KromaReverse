@@ -367,7 +367,8 @@ fun TextCanvasOverlay(
                     val startRot = s.rotationDeg
                     val startScaleX = s.scaleX
                     val startScaleY = s.scaleY
-                    val startWidthNorm = s.boxWidthNorm
+                    // Start from the box width that is actually visible so the handle follows the finger 1:1
+                    val startWidthNorm = measured.widthPx / rect.width
                     val startCenterX = s.centerNormX
                     val startCenterY = s.centerNormY
                     val startDown = downDoc
@@ -454,7 +455,7 @@ fun TextCanvasOverlay(
                                     val dY = curPos.y - startDown.y
                                     val projected = (dX * startCos + dY * startSin) / startScaleX.coerceAtLeast(0.2f)
                                     val nextW = (startWidthNorm + (projected * 2f) / rect.width).coerceIn(0.12f, 0.96f)
-                                    currentLocal = currentLocal.copy(boxWidthNorm = nextW)
+                                    currentLocal = currentLocal.copy(boxWidthNorm = nextW, boxWidthManual = true)
                                     liveState = currentLocal
                                 }
 
@@ -493,7 +494,8 @@ fun TextCanvasOverlay(
                                     rotationDeg = finalTs.rotationDeg,
                                     scaleX = finalTs.scaleX,
                                     scaleY = finalTs.scaleY,
-                                    boxWidthNorm = finalTs.boxWidthNorm
+                                    boxWidthNorm = finalTs.boxWidthNorm,
+                                    boxWidthManual = finalTs.boxWidthManual
                                 )
                             }
                             latestOnTransformEnd?.invoke()
@@ -1217,7 +1219,7 @@ fun TextEditorPanel(
                             onUpdate { it.copy(fontSizePx = v) }
                         }
                         TextSliderRow("Lebar Box", state.boxWidthNorm, 0.14f..0.96f, "${(state.boxWidthNorm * 100).roundToInt()}%") { v ->
-                            onUpdate { it.copy(boxWidthNorm = v) }
+                            onUpdate { it.copy(boxWidthNorm = v, boxWidthManual = true) }
                         }
                         TextSliderRow("Tinggi Min", state.boxHeightNorm, 0f..0.75f, if (state.boxHeightNorm <= 0.01f) "Auto" else "${(state.boxHeightNorm * 100).roundToInt()}%") { v ->
                             onUpdate { it.copy(boxHeightNorm = v) }

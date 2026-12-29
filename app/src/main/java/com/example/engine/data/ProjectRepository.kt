@@ -234,6 +234,7 @@ object ProjectRepository {
         put("centerNormX", ts.centerNormX.toDouble())
         put("centerNormY", ts.centerNormY.toDouble())
         put("boxWidthNorm", ts.boxWidthNorm.toDouble())
+        put("boxWidthManual", ts.boxWidthManual)
         put("boxHeightNorm", ts.boxHeightNorm.toDouble())
         put("rotationDeg", ts.rotationDeg.toDouble())
         put("scaleX", ts.scaleX.toDouble())
@@ -288,6 +289,7 @@ object ProjectRepository {
         centerNormX = o.optDouble("centerNormX", 0.5).toFloat(),
         centerNormY = o.optDouble("centerNormY", 0.42).toFloat(),
         boxWidthNorm = o.optDouble("boxWidthNorm", 0.46).toFloat(),
+        boxWidthManual = o.optBoolean("boxWidthManual", false),
         boxHeightNorm = o.optDouble("boxHeightNorm", 0.0).toFloat(),
         rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
         scaleX = o.optDouble("scaleX", 1.0).toFloat(),
