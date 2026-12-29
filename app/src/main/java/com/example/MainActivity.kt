@@ -888,8 +888,10 @@ private fun KromaStudioScreen(
     var showSizeStrip by remember { mutableStateOf(true) }
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var showBrushSizePreview by remember { mutableStateOf(false) }
-    LaunchedEffect(showBrushSizePreview) {
-        if (showBrushSizePreview) {
+    var brushSizePreviewPulse by remember { mutableIntStateOf(0) }
+    LaunchedEffect(brushSizePreviewPulse) {
+        if (brushSizePreviewPulse > 0) {
+            showBrushSizePreview = true
             delay(850)
             showBrushSizePreview = false
         }
@@ -2000,7 +2002,7 @@ private fun KromaStudioScreen(
                 onToggleBrushPicker = vm::toggleBrushPicker,
                 onBrushSizeChange = { value ->
                     vm.updateBrushSize(value)
-                    showBrushSizePreview = true
+                    brushSizePreviewPulse++
                 },
                 onBrushOpacityChange = vm::updateBrushOpacity,
                 onBrushColorChange = vm::updateBrushColor,
