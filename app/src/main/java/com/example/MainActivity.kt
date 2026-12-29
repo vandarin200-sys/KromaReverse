@@ -884,7 +884,7 @@ private fun KromaStudioScreen(
 ) {
     val context = LocalContext.current
     var overflowSheetOpen by remember { mutableStateOf(false) }
-    var showSizeStrip by remember { mutableStateOf(false) }
+    var showSizeStrip by remember { mutableStateOf(true) }
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
@@ -958,27 +958,22 @@ private fun KromaStudioScreen(
         onOpenGroupGallery = { vm.toggleGroupGallery(true) },
         onOpenOverflow = { overflowSheetOpen = true },
         onToggleToolPopover = {
-            showSizeStrip = false
             vm.toggleToolPopover()
         },
         onTapActiveTool = {
-            showSizeStrip = false
             if (isPaintGroupTool(state.activeTool)) vm.toggleBrushPicker() else vm.toggleToolPopover()
         },
         onToggleSizeStrip = { showSizeStrip = !showSizeStrip },
         onToggleColorPicker = {
-            showSizeStrip = false
             vm.toggleColorPicker()
         },
         onOpenLayers = {
-            showSizeStrip = false
             vm.selectTab(DrawerTab.LAYERS)
         },
         onExport = onExport,
         onOpenSettings = { vm.toggleAppSettingsSheet(true) },
         onBackToHome = onBackToHome,
         onSelectTool = { tool ->
-            showSizeStrip = false
             vm.pickTool(tool)
         }
     )
