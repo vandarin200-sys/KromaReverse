@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
@@ -67,11 +68,20 @@ private fun QuickSliderRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.width(38.dp), horizontalAlignment = Alignment.End) {
+        // Keep the numeric value readable regardless of whether the transparent dock
+        // overlaps a light or dark part of the artwork.
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0xD91A1B20))
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
             Text(
                 text = readout,
                 style = NumericReadoutStyle.copy(fontSize = 12.sp),
-                color = InkPrimary,
+                color = Color.White,
                 maxLines = 1,
                 softWrap = false
             )
