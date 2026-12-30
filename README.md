@@ -5,15 +5,9 @@
 <h1 align="center">KromaReverse</h1>
 
 <p align="center">
-  Studio pengolahan gambar untuk mengimpor, memeriksa, mengedit, menggabungkan, dan memvalidasi aset Photoshop seperti PSD/PSB, ATN, ASL, ABR, GRD, PAT, serta LUT CUBE.
+  Studio pengolahan gambar untuk mengimpor, memeriksa, mengedit, menggabungkan, dan memvalidasi aset Photoshop seperti PSD/PSB, ATN, juga ASL.
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/github/v/release/vandarin200-sys/KromaReverse?label=rilis&color=2196F3" alt="Rilis terbaru" />
-  <img src="https://img.shields.io/badge/platform-Android-3F51B5" alt="Platform Android" />
-  <img src="https://img.shields.io/badge/engine-Rust-orange" alt="Mesin Rust" />
-  <img src="https://img.shields.io/badge/license-belum%20ditentukan-lightgrey" alt="Lisensi belum ditentukan" />
-</p>
 
 <p align="center">
   <a href="https://github.com/vandarin200-sys/KromaReverse/releases/latest">Unduh</a> ·
