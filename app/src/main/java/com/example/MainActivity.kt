@@ -982,6 +982,7 @@ private fun KromaStudioScreen(
             vm.selectTool(next)
         },
         onOpenRuler = { vm.toggleRulerPopover() },
+        onOpenStyles = { vm.selectTab(DrawerTab.STYLES) },
         onOpenGroupGallery = { vm.toggleGroupGallery(true) },
         onOpenOverflow = { overflowSheetOpen = true },
         onToggleToolPopover = {
@@ -2471,7 +2472,7 @@ private fun DrawerContent(
                     onCancelFilter = vm::cancelStudioFilter,
                     onApplyFilter = vm::applyStudioFilter
                 )
-                DrawerTab.STYLES -> LayerStylesStudioPanel(
+                DrawerTab.STYLES -> if (state.drawerExpanded) LayerStylesStudioPanel(
                     state = state,
                     onStyleChange = vm::updateSelectedStyle,
                     onApplyImportedStyle = vm::applyImportedStyle,
@@ -2487,8 +2488,9 @@ private fun DrawerContent(
                     onSortChange = vm::updateStyleSortMode,
                     onImportAsl = onImportAsset,
                     onExportAsl = onExportAsl,
-                    onImportPattern = onImportPattern
-                )
+                    onImportPattern = onImportPattern,
+                    onClose = vm::toggleDrawerExpanded
+                ) else Unit
                 DrawerTab.ACTIONS -> ActionsStudioPanel(
                     state = state,
                     onSelectSet = vm::selectActionSet,
