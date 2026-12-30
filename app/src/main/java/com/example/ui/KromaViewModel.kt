@@ -3815,7 +3815,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             updateTextEditor { cur -> TextScriptEngine.applyPresetToTextState(cur, preset) }
             showHud("Prefix '${prefix.prefix}' diterapkan · ${preset.name}")
         } else {
-            updateTextEditor { it.copy(textColor = prefix.colorArgb) }
+            updateTextEditor { com.example.engine.model.TextSpanOps.applyPrefixColor(it, prefix.colorArgb) }
             showHud("Prefix '${prefix.prefix}' diterapkan")
         }
     }

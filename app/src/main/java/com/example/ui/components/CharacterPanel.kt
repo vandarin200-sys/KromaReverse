@@ -357,7 +357,10 @@ fun CharacterPanel(
     modifier: Modifier = Modifier,
     fontMenu: @Composable () -> Unit = {},
     textOpacity: Float? = null,
-    onTextOpacityChange: (Float) -> Unit = {}
+    onTextOpacityChange: (Float) -> Unit = {},
+    // Return true when the color went to a text selection (span) instead of the whole layer.
+    onTextColorSelected: ((Int) -> Boolean)? = null,
+    onStrokeColorSelected: ((Int) -> Boolean)? = null
 ) {
     var paragraph by remember { mutableStateOf(false) }
     var weightMenu by remember { mutableStateOf(false) }
@@ -457,7 +460,7 @@ fun CharacterPanel(
     if (picking == 1) {
         TextColorPickerDialog(
             color = values.textColor,
-            onColorChange = { c -> onChange { it.copy(textColor = c) } },
+            onColorChange = { c -> if (onTextColorSelected?.invoke(c) != true) onChange { it.copy(textColor = c) } },
             onDismiss = { picking = 0 },
             opacity = textOpacity,
             onOpacityChange = onTextOpacityChange
@@ -466,8 +469,10 @@ fun CharacterPanel(
         TextColorPickerDialog(
             color = values.strokeColor,
             onColorChange = { c ->
-                // Outline langsung terlihat saat warnanya dipilih.
-                onChange { it.copy(strokeColor = c, strokeWidthPx = if (it.strokeWidthPx <= 0.2f) 4f else it.strokeWidthPx) }
+                if (onStrokeColorSelected?.invoke(c) != true) {
+                    // Outline langsung terlihat saat warnanya dipilih.
+                    onChange { it.copy(strokeColor = c, strokeWidthPx = if (it.strokeWidthPx <= 0.2f) 4f else it.strokeWidthPx) }
+                }
             },
             onDismiss = { picking = 0 }
         )

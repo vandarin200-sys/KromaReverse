@@ -372,8 +372,11 @@ object TextRenderer {
                 canvas.save()
                 canvas.translate(0f, yCursor)
                 if (shadowPaint != null) {
+                    val plainShadow = buildStyledCharSequence(
+                        rawPara, state.copy(styledSpans = emptyList()), offsetCursor, strokePass = true
+                    )
                     val sLayout = StaticLayout.Builder
-                        .obtain(styledStroke, 0, styledStroke.length, shadowPaint, paraLayout.width)
+                        .obtain(plainShadow, 0, plainShadow.length, shadowPaint, paraLayout.width)
                         .setAlignment(layoutAlignFor(state.align))
                         .setLineSpacing(0f, state.lineHeightMul.coerceIn(0.7f, 2.6f))
                         .setIncludePad(false)
@@ -422,7 +425,11 @@ object TextRenderer {
             val fm = fillPaint.fontMetrics
             val baselineAdjust = -(fm.ascent + fm.descent) * 0.5f
 
+            val glyphLayoutW = (fontSize * 4f).toInt().coerceAtLeast(1)
+            var globalCursor = 0
             columns.forEachIndexed { colIdx, colStr ->
+                val colBase = globalCursor
+                globalCursor += colStr.length + 1
                 val x = startX - colIdx * colAdvance
                 val colH = colStr.length * rowAdvance
                 val yOffset = when (state.align) {
@@ -433,8 +440,26 @@ object TextRenderer {
                 colStr.forEachIndexed { rowIdx, ch ->
                     val y = baseStartY + yOffset + rowIdx * rowAdvance + rowAdvance * 0.5f + baselineAdjust
                     val glyph = ch.toString()
-                    if (strokePaint != null) canvas.drawText(glyph, x, y, strokePaint)
-                    canvas.drawText(glyph, x, y, fillPaint)
+                    val charIndex = colBase + rowIdx
+                    fun drawGlyphLayout(styled: CharSequence, paint: TextPaint) {
+                        val layout = StaticLayout.Builder
+                            .obtain(styled, 0, styled.length, paint, glyphLayoutW)
+                            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                            .setIncludePad(false)
+                            .build()
+                        canvas.save()
+                        canvas.translate(x - glyphLayoutW * 0.5f, y + fm.ascent)
+                        layout.draw(canvas)
+                        canvas.restore()
+                    }
+                    if (strokePaint != null) {
+                        drawGlyphLayout(
+                            buildStyledCharSequence(glyph, state, charIndex, strokePass = true), strokePaint
+                        )
+                    }
+                    drawGlyphLayout(
+                        buildStyledCharSequence(glyph, state, charIndex, strokePass = false), fillPaint
+                    )
                 }
             }
         }
@@ -494,6 +519,9 @@ object TextRenderer {
             }
             if (!strokePass && sp.textColor != null) {
                 ss.setSpan(ForegroundColorSpan(sp.textColor), localStart, localEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (strokePass && sp.strokeColor != null) {
+                ss.setSpan(ForegroundColorSpan(sp.strokeColor), localStart, localEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         return ss

@@ -181,8 +181,11 @@ object CompositorEngine {
 
         fun textContent(layer: LayerNode, ts: com.example.engine.model.TextBoxState, includeBg: Boolean, includeGlyphs: Boolean): IntArray? {
             if (!ts.visible || ts.text.isEmpty()) return null
+            // Text opacity is applied once as layer opacity during blending (see compositeSiblings),
+            // so background and glyphs cannot double-blend when they overlap.
+            val renderState = if (ts.opacity < 0.996f) ts.copy(opacity = 1f) else ts
             val bmp = TextRenderer.renderLayerBitmap(
-                w, h, ts,
+                w, h, renderState,
                 includeBackground = includeBg,
                 includeGlyphs = includeGlyphs
             )
@@ -215,6 +218,30 @@ object CompositorEngine {
         }
 
         fun applyStyleToBuffer(content: IntArray, style: LayerStyleSpec): IntArray {
+            val styled = IntArray(w * h)
+            val bmp = Bitmap.createBitmap(content, w, h, Bitmap.Config.ARGB_8888)
+            try {
+                LayerStyleRenderer.renderUnderEffects(bmp, style, scale)?.let { under ->
+                    val underPx = IntArray(w * h)
+                    under.getPixels(underPx, 0, w, 0, 0, w, h)
+                    val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
+                    blendBuffer(styled, underPx, 1f, underMode, null)
+                    under.recycle()
+                }
+                val overlay = LayerStyleRenderer.renderOverlayEffects(bmp, style, scale)
+                val mainPx = IntArray(w * h)
+                (overlay ?: bmp).getPixels(mainPx, 0, w, 0, 0, w, h)
+                val mainMode = if (style.generalBlendMode != BlendMode.NORMAL) style.generalBlendMode else BlendMode.NORMAL
+                blendBuffer(styled, mainPx, 1f, mainMode, null)
+                overlay?.recycle()
+            } finally {
+                bmp.recycle()
+            }
+            return styled
+        }
+
+        /** Renders a layer's style onto its content over transparency, as a standalone pixel buffer. */
+        fun applyLocalStyle(content: IntArray, style: LayerStyleSpec): IntArray {
             val styled = IntArray(w * h)
             val bmp = Bitmap.createBitmap(content, w, h, Bitmap.Config.ARGB_8888)
             try {
@@ -437,25 +464,43 @@ object CompositorEngine {
                         baseAlpha = renderGroup(base, target, null, chain.isNotEmpty())
                     }
                     else -> {
-                        if (base.opacity > 0.001f) {
-                            val ts = base.textState
+                        val ts = base.textState
+                        val textOpacity = if (base.kind == LayerKind.TYPE_LAYER && ts != null) {
+                            ts.opacity.coerceIn(0f, 1f)
+                        } else 1f
+                        val effectiveBase = if (textOpacity != 1f) {
+                            base.copy(opacity = (base.opacity * textOpacity).coerceIn(0f, 1f))
+                        } else base
+                        if (effectiveBase.opacity > 0.001f) {
                             val styledTextWithBg = base.kind == LayerKind.TYPE_LAYER && ts != null &&
                                 ts.visible && ts.text.isNotEmpty() && ts.bgEnabled &&
                                 base.effectsVisible && base.style.hasAnyActive()
                             if (styledTextWithBg && ts != null) {
-                                textContent(base, ts, includeBg = true, includeGlyphs = false)?.let { bg ->
-                                    blendStyledLayer(target, base.copy(style = LayerStyleSpec()), bg, null)
-                                }
+                                // Background and glyphs form one layer content so layer opacity,
+                                // fill, blend mode, mask and Blend If apply once (no double opacity).
+                                val bg = textContent(base, ts, includeBg = true, includeGlyphs = false)
                                 val glyph = textContent(base, ts, includeBg = false, includeGlyphs = true)
                                 if (glyph != null) {
-                                    if (chain.isNotEmpty()) baseAlpha = alphaOf(glyph, maskFor(base))
-                                    blendStyledLayer(target, base, glyph, null)
+                                    val styledGlyph = applyLocalStyle(glyph, base.style)
+                                    val combined = (bg ?: IntArray(w * h)).copyOf()
+                                    blendBuffer(combined, styledGlyph, 1f, BlendMode.NORMAL, null)
+                                    if (chain.isNotEmpty()) baseAlpha = alphaOf(combined, maskFor(base))
+                                    val style = base.style
+                                    val effMode = if (effectiveBase.blendMode == BlendMode.NORMAL && style.generalBlendMode != BlendMode.NORMAL) {
+                                        style.generalBlendMode
+                                    } else effectiveBase.blendMode
+                                    val effAlpha = (effectiveBase.opacity * effectiveBase.fill *
+                                        (if (base.effectsVisible) style.advancedBlendOpacity else 1f)).coerceIn(0f, 1f)
+                                    blendBuffer(
+                                        target, combined, effAlpha, effMode, maskFor(base),
+                                        blendIfStyle = if (base.effectsVisible && style.hasBlendIfActive()) style else null
+                                    )
                                 }
                             } else {
                                 val content = buildContent(base)
                                 if (content != null) {
                                     if (chain.isNotEmpty()) baseAlpha = alphaOf(content, maskFor(base))
-                                    blendStyledLayer(target, base, content, null)
+                                    blendStyledLayer(target, effectiveBase, content, null)
                                 }
                             }
                         }

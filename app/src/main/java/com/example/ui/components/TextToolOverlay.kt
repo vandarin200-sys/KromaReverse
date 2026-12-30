@@ -13,6 +13,8 @@ import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateCentroid
 import com.example.engine.data.FinderFamily
+import com.example.engine.model.TextSpanOps
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -895,6 +897,11 @@ fun TextEditorPanel(
     val focusRequester = remember { FocusRequester() }
     var fontDialogOpen by remember { mutableStateOf(false) }
     var customBodyHeightDp by remember { mutableFloatStateOf(168f) }
+    // Keeps the text selection so Character panel color changes can target a span.
+    var editorValue by remember { mutableStateOf(TextFieldValue(state.text)) }
+    LaunchedEffect(state.id, state.text) {
+        if (editorValue.text != state.text) editorValue = TextFieldValue(state.text)
+    }
 
     val isManagementTab = state.activeTab in setOf(
         TextPanelTab.FULL_TEXT,
@@ -1152,8 +1159,11 @@ fun TextEditorPanel(
                                 )
                             }
                             BasicTextField(
-                                value = state.text,
-                                onValueChange = { next -> onUpdate { it.copy(text = next) } },
+                                value = editorValue,
+                                onValueChange = { next ->
+                                    editorValue = next
+                                    if (next.text != state.text) onUpdate { it.copy(text = next.text) }
+                                },
                                 textStyle = editorTextStyle,
                                 cursorBrush = SolidColor(AccentCoral),
                                 modifier = Modifier
@@ -1306,7 +1316,29 @@ fun TextEditorPanel(
                             onChange = { change -> onUpdate { it.withCharacter(change(it.toCharacter())) } },
                             scaleRange = 0.25f..4f,
                             textOpacity = state.opacity,
-                            onTextOpacityChange = { v -> onUpdate { it.copy(opacity = v) } }
+                            onTextOpacityChange = { v -> onUpdate { it.copy(opacity = v) } },
+                            onTextColorSelected = { c ->
+                                val sel = editorValue.selection
+                                if (sel.start != sel.end && sel.start >= 0 && sel.end >= 0) {
+                                    val s = minOf(sel.start, sel.end)
+                                    val e = maxOf(sel.start, sel.end)
+                                    onUpdate { TextSpanOps.applyRangeColor(it, s, e, color = c) }
+                                    true
+                                } else false
+                            },
+                            onStrokeColorSelected = { c ->
+                                val sel = editorValue.selection
+                                if (sel.start != sel.end && sel.start >= 0 && sel.end >= 0) {
+                                    val s = minOf(sel.start, sel.end)
+                                    val e = maxOf(sel.start, sel.end)
+                                    onUpdate {
+                                        TextSpanOps.applyRangeColor(it, s, e, strokeColor = c).let { next ->
+                                            if (next.strokeWidthPx <= 0.2f) next.copy(strokeWidthPx = 4f) else next
+                                        }
+                                    }
+                                    true
+                                } else false
+                            }
                         )
                         HorizontalDivider(color = StudioDivider)
                         CharacterField("◐", "Opasitas", state.opacity * 100f, 5f..100f, listOf(10f, 25f, 50f, 75f, 90f, 100f),
