@@ -396,6 +396,14 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.exportToUri(context, uri, ExportFormat.PSD, docId)
     }
 
+    val psbExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ExportFormat.PSB.mimeType)
+    ) { uri ->
+        val docId = pendingExportDocId
+        pendingExportDocId = null
+        if (uri != null) vm.exportToUri(context, uri, ExportFormat.PSB, docId)
+    }
+
     val webpExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(ExportFormat.WEBP.mimeType)
     ) { uri ->
@@ -541,6 +549,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 ExportFormat.PNG -> pngExporter.launch("${base}.png")
                 ExportFormat.JPG -> jpgExporter.launch("${base}.jpg")
                 ExportFormat.PSD -> psdExporter.launch("${base}.psd")
+                ExportFormat.PSB -> psbExporter.launch("${base}.psb")
                 ExportFormat.WEBP -> webpExporter.launch("${base}.webp")
                 ExportFormat.PDF -> pdfExporter.launch("${base}.pdf")
                 ExportFormat.GIF -> gifExporter.launch("${base}.gif")

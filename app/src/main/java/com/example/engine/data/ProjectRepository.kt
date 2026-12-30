@@ -1,5 +1,7 @@
 package com.example.engine.data
 
+import com.example.engine.parser.PsdAdjustmentMapper
+import com.example.engine.parser.PsdTextMapper
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -227,6 +229,8 @@ object ProjectRepository {
         return cleaned
     }
 
+    private fun sourcePsdFile(dir: File, docId: String) = File(dir, "${docId}_source.psd")
+
     fun textStateToJson(ts: TextBoxState): JSONObject = JSONObject().apply {
         put("id", ts.id)
         if (ts.editingLayerId != null) put("editingLayerId", ts.editingLayerId)
@@ -280,6 +284,7 @@ object ProjectRepository {
         put("baselineShiftPx", ts.baselineShiftPx.toDouble())
         put("antiAlias", ts.antiAlias)
         put("ligatures", ts.ligatures)
+        put("styledSpans", PsdTextMapper.spansToJson(ts.styledSpans))
     }
 
     fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
@@ -334,7 +339,8 @@ object ProjectRepository {
         kerning = o.optDouble("kerning", 0.0).toFloat(),
         baselineShiftPx = o.optDouble("baselineShiftPx", 0.0).toFloat(),
         antiAlias = o.optBoolean("antiAlias", true),
-        ligatures = o.optBoolean("ligatures", true)
+        ligatures = o.optBoolean("ligatures", true),
+        styledSpans = PsdTextMapper.spansFromJson(o.optJSONArray("styledSpans"))
     )
 
     fun saveSnapshot(
@@ -377,6 +383,9 @@ object ProjectRepository {
                     put("rotationDeg", layer.rotationDeg.toDouble())
                     put("solidColor", layer.solidColor)
                     if (layer.parentId != null) put("parentId", layer.parentId)
+                    if (layer.psdLayerId != null) put("psdLayerId", layer.psdLayerId)
+                    if (layer.psdAdjustmentKey != null) put("psdAdjustmentKey", layer.psdAdjustmentKey)
+                    if (layer.adjustment != null) put("adjustment", PsdAdjustmentMapper.toJson(layer.adjustment))
                     if (layer.textState != null) {
                         put("textState", textStateToJson(layer.textState))
                     } else {
@@ -408,6 +417,10 @@ object ProjectRepository {
                 put("width", doc.width)
                 put("height", doc.height)
                 put("layers", layersArr)
+            }
+            val source = sourcePsdFile(dir, doc.id)
+            if (doc.sourcePsd != null && source.length() != doc.sourcePsd.size.toLong()) {
+                writeFileAtomically(source) { it.write(doc.sourcePsd); true }
             }
             writeAtomically(manifestFile(dir, doc.id), root.toString())
         }
@@ -483,7 +496,10 @@ object ProjectRepository {
                                 parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
                                 bitmap = bmp,
                                 textState = ts,
-                                style = style
+                                style = style,
+                                adjustment = o.optJSONObject("adjustment")?.let { PsdAdjustmentMapper.fromJson(it) },
+                                psdLayerId = if (o.has("psdLayerId")) o.getInt("psdLayerId") else null,
+                                psdAdjustmentKey = o.optString("psdAdjustmentKey", "").takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -494,7 +510,8 @@ object ProjectRepository {
                     name = root.optString("name", record.name),
                     width = root.optInt("width", record.width),
                     height = root.optInt("height", record.height),
-                    layers = layers
+                    layers = layers,
+                    sourcePsd = sourcePsdFile(dir, record.id).takeIf { it.exists() }?.readBytes()
                 )
             }.getOrNull()
             if (restored != null) return restored
@@ -546,6 +563,7 @@ object ProjectRepository {
         File(dir, "${id}_thumb.jpg").delete()
         File(dir, "${id}_image.png").delete()
         manifestFile(dir, id).delete()
+        sourcePsdFile(dir, id).delete()
         val prefix = "${id}_layer_"
         dir.listFiles()?.forEach { f ->
             if (f.name.startsWith(prefix)) f.delete()

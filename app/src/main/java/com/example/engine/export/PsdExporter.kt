@@ -14,6 +14,7 @@ import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
 import com.example.engine.model.TextPanelTab
 import com.example.engine.parser.AtnAslWriter
+import com.example.engine.parser.PsdAdjustmentMapper
 import com.example.engine.parser.PsdTextMapper
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.TextRenderer
@@ -30,7 +31,8 @@ enum class ExportFormat(val extension: String, val mimeType: String, val label: 
     WEBP("webp", "image/webp", "WebP"),
     PDF("pdf", "application/pdf", "PDF"),
     GIF("gif", "image/gif", "GIF"),
-    PSD("psd", "application/octet-stream", "PSD")
+    PSD("psd", "application/octet-stream", "PSD"),
+    PSB("psb", "application/octet-stream", "PSB")
 }
 
 /**
@@ -80,7 +82,10 @@ object PsdExporter {
         val appliedStyleName: String? = null,
         val stylesExpanded: Boolean = true,
         val textState: TextBoxState? = null,
-        val docWidth: Int = 0
+        val docWidth: Int = 0,
+        val layerId: Int? = null,
+        val adjustment: com.example.engine.model.AdjustmentParams? = null,
+        val adjustmentKey: String? = null
     )
 
     private fun isValidBitmap(bitmap: Bitmap): Boolean =
@@ -400,7 +405,8 @@ object PsdExporter {
                         effectsVisible = layer.effectsVisible,
                         appliedStyleId = layer.appliedStyleId,
                         appliedStyleName = layer.appliedStyleName,
-                        stylesExpanded = layer.stylesExpanded
+                        stylesExpanded = layer.stylesExpanded,
+                        layerId = layer.psdLayerId
                     )
                 )
                 return
@@ -440,7 +446,10 @@ object PsdExporter {
                     appliedStyleName = layer.appliedStyleName,
                     stylesExpanded = layer.stylesExpanded,
                     textState = if (layer.kind == LayerKind.TYPE_LAYER) layer.textState else null,
-                    docWidth = docW
+                    docWidth = docW,
+                    layerId = layer.psdLayerId,
+                    adjustment = layer.adjustment.takeIf { layer.kind == LayerKind.ADJUSTMENT },
+                    adjustmentKey = layer.psdAdjustmentKey
                 )
             )
         }
@@ -449,7 +458,13 @@ object PsdExporter {
         for (layer in childrenByParent[null].orEmpty()) {
             appendLayer(layer)
         }
-        return result
+        // Every record needs a unique id; imported ids are kept, duplicates and new layers get new ones.
+        val taken = HashSet<Int>()
+        var next = result.maxOfOrNull { it.layerId ?: 0 } ?: 0
+        return result.map { entry ->
+            val id = entry.layerId?.takeIf { taken.add(it) } ?: (++next).also { taken.add(it) }
+            entry.copy(layerId = id)
+        }
     }
 
     private fun renderLayerPixels(layer: LayerNode, docW: Int, docH: Int): RenderedPixels? {
@@ -674,6 +689,16 @@ object PsdExporter {
 
         // Additional Layer Information (ALI) 8BIM blocks
         writeAliBlock(out, "luni", encodeUnicodeString(entry.name))
+
+        entry.layerId?.let { id ->
+            writeAliBlock(out, "lyid", java.nio.ByteBuffer.allocate(4).putInt(id).array())
+        }
+        entry.adjustment?.let { params ->
+            PsdAdjustmentMapper.encode(params, entry.adjustmentKey)?.let { (key, data) ->
+                writeAliBlock(out, key, data)
+            }
+            writeAliBlock(out, "KrAd", PsdAdjustmentMapper.toJson(params).toString().toByteArray(Charsets.UTF_8))
+        }
 
         // Fill opacity (iOpa)
         val fillByte = (entry.fill.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
@@ -907,6 +932,7 @@ object PsdExporter {
         put("underline", ts.underline)
         put("strikethrough", ts.strikethrough)
         put("allCaps", ts.allCaps)
+        if (ts.styledSpans.isNotEmpty()) put("styledSpans", PsdTextMapper.spansToJson(ts.styledSpans))
         put("align", ts.align.name)
         put("orientation", ts.orientation.name)
         put("fontSizePx", ts.fontSizePx.toDouble())
@@ -955,6 +981,7 @@ object PsdExporter {
         underline = obj.optBoolean("underline", false),
         strikethrough = obj.optBoolean("strikethrough", false),
         allCaps = obj.optBoolean("allCaps", false),
+        styledSpans = PsdTextMapper.spansFromJson(obj.optJSONArray("styledSpans")),
         align = runCatching { TextAlignMode.valueOf(obj.optString("align", "CENTER")) }
             .getOrDefault(TextAlignMode.CENTER),
         orientation = runCatching { TextOrientation.valueOf(obj.optString("orientation", "HORIZONTAL")) }
@@ -1078,24 +1105,43 @@ object PsdExporter {
 
     /** Null when the native core is unavailable (JVM unit tests). */
     private fun buildEngineData(ts: TextBoxState, sizePx: Float): ByteArray? {
-        val flags = (if (ts.bold) 1 else 0) or
-            (if (ts.italic) 2 else 0) or
-            (if (ts.underline) 4 else 0) or
-            (if (ts.strikethrough) 8 else 0) or
-            (if (ts.allCaps) 16 else 0)
+        val length = ts.text.length
+        val edges = (ts.styledSpans.flatMap { listOf(it.start, it.end) } + listOf(0, length))
+            .map { it.coerceIn(0, length) }
+            .distinct()
+            .sorted()
+        val ranges = edges.zipWithNext().ifEmpty { listOf(0 to 0) }
+        val fonts = ArrayList<String>()
+        val runs = IntArray(ranges.size * 4)
+        ranges.forEachIndexed { i, (from, to) ->
+            val spans = ts.styledSpans.filter { it.start <= from && it.end >= to }
+            val flags = (if (ts.bold || spans.any { it.bold == true }) 1 else 0) or
+                (if (ts.italic || spans.any { it.italic == true }) 2 else 0) or
+                (if (ts.underline) 4 else 0) or
+                (if (ts.strikethrough) 8 else 0) or
+                (if (ts.allCaps) 16 else 0)
+            val scale = spans.lastOrNull { it.fontSizeScale != 1f }?.fontSizeScale ?: 1f
+            runs[i * 4] = to - from
+            runs[i * 4 + 1] = flags
+            runs[i * 4 + 2] = spans.lastOrNull { it.textColor != null }?.textColor ?: ts.textColor
+            runs[i * 4 + 3] = (sizePx * scale * 1000f).toInt()
+            fonts.add(
+                spans.lastOrNull { it.fontName != null }?.fontName
+                    ?: ts.customFontName?.ifBlank { null }
+                    ?: "ArialMT"
+            )
+        }
         return com.example.engine.core.NativeRustCore.psdBuildEngineData(
             text = ts.text,
-            fontName = ts.customFontName?.ifBlank { null } ?: "ArialMT",
-            sizePx = sizePx,
-            color = ts.textColor,
+            fontNames = fonts,
+            runs = runs,
             justification = when (ts.align) {
                 TextAlignMode.LEFT -> 0
                 TextAlignMode.RIGHT -> 1
                 TextAlignMode.CENTER -> 2
             },
-            flags = flags,
             tracking = ts.letterSpacing * 1000f,
-            leadingPx = sizePx * ts.lineHeightMul * PsdTextMapper.AUTO_LEADING
+            leadingPerSize = ts.lineHeightMul * PsdTextMapper.AUTO_LEADING
         )
     }
 }

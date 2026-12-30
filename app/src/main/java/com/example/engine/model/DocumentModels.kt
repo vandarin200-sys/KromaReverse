@@ -535,7 +535,11 @@ data class LayerNode(
     val appliedStyleId: String? = null,
     val appliedStyleName: String? = null,
     val stylesExpanded: Boolean = true,
-    val effectsVisible: Boolean = true
+    val effectsVisible: Boolean = true,
+    /** Photoshop layer id (`lyid`), used to restore preserved data on export. */
+    val psdLayerId: Int? = null,
+    /** Block key of the imported Photoshop adjustment, e.g. `curv`. */
+    val psdAdjustmentKey: String? = null
 ) {
     fun effectiveTier(): CompatibilityTier = when {
         kind == LayerKind.TYPE_LAYER && textState != null -> CompatibilityTier.NATIVE_GPU
@@ -775,7 +779,9 @@ data class KromaDocument(
     val layers: List<LayerNode>, // index 0 = bottom layer, last = top layer
     val referenceComposite: Bitmap? = null, // merged PSD preview or original before-state for pixel-diff
     val fallbackNotices: List<FallbackNotice> = emptyList(),
-    val rawMetadataHex: String = ""
+    val rawMetadataHex: String = "",
+    /** The imported PSD/PSB, kept so data the app does not model survives export. */
+    val sourcePsd: ByteArray? = null
 )
 
 data class PixelDiffMetrics(

@@ -5,6 +5,8 @@ import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
+import com.example.engine.text.TextConditionalSpan
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -20,6 +22,38 @@ object PsdTextMapper {
     const val AUTO_LEADING = 1.2f
 
     data class Result(val state: TextBoxState, val mixedFormatting: Boolean)
+
+    fun spansToJson(spans: List<TextConditionalSpan>): JSONArray = JSONArray().apply {
+        spans.forEach { s ->
+            put(JSONObject().apply {
+                put("start", s.start)
+                put("end", s.end)
+                if (s.styleTag != null) put("styleTag", s.styleTag)
+                if (s.stylePresetId != null) put("stylePresetId", s.stylePresetId)
+                if (s.bold != null) put("bold", s.bold)
+                if (s.italic != null) put("italic", s.italic)
+                if (s.textColor != null) put("textColor", s.textColor)
+                put("fontSizeScale", s.fontSizeScale.toDouble())
+                if (s.fontName != null) put("fontName", s.fontName)
+            })
+        }
+    }
+
+    fun spansFromJson(array: JSONArray?): List<TextConditionalSpan> =
+        List(array?.length() ?: 0) { i ->
+            val o = array!!.getJSONObject(i)
+            TextConditionalSpan(
+                start = o.optInt("start"),
+                end = o.optInt("end"),
+                styleTag = o.optString("styleTag", "").ifBlank { null },
+                stylePresetId = o.optString("stylePresetId", "").ifBlank { null },
+                bold = if (o.has("bold")) o.getBoolean("bold") else null,
+                italic = if (o.has("italic")) o.getBoolean("italic") else null,
+                textColor = if (o.has("textColor")) o.getInt("textColor") else null,
+                fontSizeScale = o.optDouble("fontSizeScale", 1.0).toFloat(),
+                fontName = o.optString("fontName", "").ifBlank { null }
+            )
+        }
 
     fun normalize(text: String?): String? =
         text?.replace("\r\n", "\n")?.replace('\r', '\n')?.trimEnd('\n')
@@ -37,7 +71,15 @@ object PsdTextMapper {
         val scaleX = hypot(xx, xy).toFloat().coerceIn(0.01f, 100f)
         val scaleY = hypot(yx, yy).toFloat().coerceIn(0.01f, 100f)
         val font = style.optString("font", "").ifBlank { null }
-        val bold = style.optBoolean("bold", false)
+        val runsJson = style.optJSONArray("runs")
+        val runs = List(runsJson?.length() ?: 0) { runsJson!!.getJSONObject(it) }
+        fun isBold(o: JSONObject) =
+            o.optBoolean("bold") || o.optString("font").contains("Bold", ignoreCase = true)
+        fun isItalic(o: JSONObject) = o.optBoolean("italic") ||
+            o.optString("font").contains("Italic", ignoreCase = true)
+        // A span can only add bold or italic, so the base has them only when every run does.
+        val bold = if (runs.isEmpty()) isBold(style) else runs.all(::isBold)
+        val italic = if (runs.isEmpty()) isItalic(style) else runs.all(::isItalic)
         var state = TextBoxState(
             text = normalize(text).orEmpty(),
             rotationDeg = Math.toDegrees(atan2(xy, xx)).toFloat(),
@@ -45,9 +87,9 @@ object PsdTextMapper {
             scaleY = scaleY,
             fontOption = TextFontOption.SANS,
             customFontName = font,
-            fontWeight = if (bold || font?.contains("Bold", ignoreCase = true) == true) 700 else 400,
+            fontWeight = if (bold) 700 else 400,
             bold = bold,
-            italic = style.optBoolean("italic", false),
+            italic = italic,
             underline = style.optBoolean("underline", false),
             strikethrough = style.optBoolean("strikethrough", false),
             allCaps = style.optBoolean("allCaps", false),
@@ -75,6 +117,26 @@ object PsdTextMapper {
                 boxWidthNorm = (width / docWidth).coerceIn(0.05f, 1f)
             )
         }
-        return Result(state, style.optBoolean("mixed", false))
+        var start = 0
+        val spans = runs.mapNotNull { run ->
+            val from = start.coerceAtMost(state.text.length)
+            start += run.optInt("length")
+            val to = start.coerceAtMost(state.text.length)
+            val span = TextConditionalSpan(
+                start = from,
+                end = to,
+                bold = if (!bold && isBold(run)) true else null,
+                italic = if (!italic && isItalic(run)) true else null,
+                textColor = if (run.has("color")) run.getLong("color").toInt()
+                    .takeIf { it != state.textColor } else null,
+                fontSizeScale = if (size > 0f) run.optDouble("size", size.toDouble()).toFloat() / size else 1f,
+                fontName = run.optString("font", "").ifBlank { null }?.takeIf { it != font }
+            )
+            span.takeIf {
+                to > from && (it.bold != null || it.italic != null || it.textColor != null ||
+                    it.fontName != null || it.fontSizeScale != 1f)
+            }
+        }
+        return Result(state.copy(styledSpans = spans), style.optBoolean("mixed", false))
     }
 }

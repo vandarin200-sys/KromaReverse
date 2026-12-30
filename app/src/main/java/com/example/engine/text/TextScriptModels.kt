@@ -78,7 +78,9 @@ data class TextConditionalSpan(
     val bold: Boolean? = null,
     val italic: Boolean? = null,
     val textColor: Int? = null,
-    val fontSizeScale: Float = 1f
+    val fontSizeScale: Float = 1f,
+    /** Per-range font name from a PSD. Stored and exported; not yet rendered. */
+    val fontName: String? = null
 )
 
 data class TextScriptLine(
