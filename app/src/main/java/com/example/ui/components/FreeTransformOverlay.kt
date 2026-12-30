@@ -268,8 +268,7 @@ fun FreeTransformOverlay(
                         verts[i] = vt.docLeft + verts[i] * sx
                         verts[i + 1] = vt.docTop + verts[i + 1] * sy
                     }
-                    // Layer teks digambar langsung oleh canvas (lengkap dengan style-nya).
-                    if (session.textSource == null && !session.content.isRecycled) {
+                    if (!session.content.isRecycled) {
                         drawIntoCanvas { canvas ->
                             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                             paint.isFilterBitmap = session.interpolate
