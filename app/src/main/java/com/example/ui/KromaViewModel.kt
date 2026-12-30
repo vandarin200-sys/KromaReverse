@@ -5393,11 +5393,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Zero-permission Android Photo Picker layer import with automatic Touch Placement Mode. */
+    /** Impor gambar sebagai layer baru yang langsung masuk tool Transformasi. */
     fun importPhotoUriAsLayer(context: Context, uri: Uri, forcedName: String? = null) {
         viewModelScope.launch {
-            val state = _uiState.value
-            val currentDoc = state.document ?: return@launch
+            val docId = _uiState.value.document?.id ?: return@launch
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
                     ImageDecoderService.decodeUri(context, uri)
@@ -5412,6 +5411,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 scaled
             }
 
+            // Sesi transformasi yang masih terbuka tidak boleh tertimpa oleh gambar baru.
+            val state = _uiState.value
+            val currentDoc = state.document?.takeIf { it.id == docId } ?: return@launch
+            if (state.freeTransform != null || state.quadTransform.active) {
+                showHud("Terapkan transformasi yang aktif dulu")
+                return@launch
+            }
+
             val layerName = forcedName ?: queryDisplayName(context, uri) ?: "Imported_Plate.png"
             val newLayer = LayerNode(
                 name = layerName.take(28),
@@ -5421,6 +5428,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 opacity = 1f
             )
             val selectedId = state.selectedLayerId
+            // Pas di tengah kanvas (82%), tetapi piksel aslinya tetap disimpan penuh sampai diterapkan.
+            val fit = minOf(
+                currentDoc.width.toFloat() / bounded.width,
+                currentDoc.height.toFloat() / bounded.height
+            ) * 0.82f
+            val width = bounded.width * fit
+            val height = bounded.height * fit
+
+            selectTool(CanvasTool.PAN)
             mutateDocument(recordUndo = true, immediate = true) { doc ->
                 val idx = doc.layers.indexOfFirst { it.id == selectedId }
                 val next = doc.layers.toMutableList()
@@ -5431,18 +5447,53 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     selectedLayerId = newLayer.id,
                     activeTab = DrawerTab.LAYERS,
-                    drawerExpanded = true,
-                    placementState = PlacementState(
+                    drawerExpanded = false,
+                    activeInspector = ActiveInspector.NONE,
+                    toolPopoverOpen = false,
+                    freeTransform = FreeTransformSession(
+                        docId = currentDoc.id,
                         layerId = newLayer.id,
-                        bitmap = bounded,
-                        txNorm = 0f,
-                        tyNorm = 0f,
-                        scale = 0.82f,
-                        rotationDeg = 0f
+                        sourceBitmap = newLayer.bitmap!!,
+                        content = bounded,
+                        geometry = FreeTransformGeometry(
+                            (currentDoc.width - width) / 2f,
+                            (currentDoc.height - height) / 2f,
+                            width,
+                            height
+                        ),
+                        opacity = 1f,
+                        isImport = true
                     )
                 )
             }
-            showHud("Geser / cubit / putar · tekan Selesai")
+            _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+            showHud("Atur posisi gambar, lalu terapkan")
+        }
+    }
+
+    /** Membatalkan impor: layer baru dibuang beserta catatan undo penambahannya. */
+    private fun discardImportedLayer(session: FreeTransformSession) {
+        val doc = _uiState.value.document?.takeIf { it.id == session.docId } ?: return
+        val index = doc.layers.indexOfFirst { it.id == session.layerId }
+        if (index < 0 || doc.layers[index].bitmap !== session.sourceBitmap) return
+        val nextLayers = doc.layers.filterNot { it.id == session.layerId }
+        val uStack = undoStackFor(doc.id)
+        if (uStack.lastOrNull()?.layers?.none { it.id == session.layerId } == true) {
+            uStack.removeLast()
+            val qUndo = undoQueueMetaFor(doc.id)
+            if (qUndo.isNotEmpty()) qUndo.removeLast()
+            val labels = historyLabelsFor(doc.id)
+            if (labels.size > 1) labels.removeAt(labels.lastIndex)
+            _uiState.update {
+                it.copy(
+                    canUndo = uStack.isNotEmpty(),
+                    historyEntries = labels.toList(),
+                    historyIndex = labels.lastIndex
+                )
+            }
+        }
+        syncDocInState(doc.copy(layers = nextLayers), markDirty = true) {
+            it.copy(selectedLayerId = nextLayers.getOrNull((index - 1).coerceAtLeast(0))?.id)
         }
     }
 
@@ -6458,8 +6509,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelFreeTransform() {
-        if (_uiState.value.freeTransform == null) return
+        val session = _uiState.value.freeTransform ?: return
         _uiState.update { it.copy(freeTransform = null) }
+        if (session.isImport) discardImportedLayer(session)
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
     }
 
@@ -6471,7 +6523,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val doc = _uiState.value.document
-        if (doc == null || doc.id != session.docId || session.geometry.isIdentity()) {
+        // Gambar impor harus tetap digambar walau tidak digeser sama sekali.
+        if (doc == null || doc.id != session.docId || (!session.isImport && session.geometry.isIdentity())) {
             cancelFreeTransform()
             return
         }
@@ -6489,7 +6542,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 cancelFreeTransform()
                 return@launch
             }
-            pushHistory(current, "Transformasi")
+            // Impor sudah punya satu catatan undo, jadi sekali Undo langsung membuang gambarnya.
+            if (!session.isImport) pushHistory(current, "Transformasi")
             val next = current.copy(layers = current.layers.map { l ->
                 if (l.id != session.layerId) l
                 else l.copy(bitmap = result, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f)

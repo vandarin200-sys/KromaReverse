@@ -18,7 +18,8 @@ data class FreeTransformSession(
     val interpolate: Boolean = true,
     val textSource: com.example.engine.model.TextBoxState? = null, // diisi untuk layer teks
     val startGeometry: FreeTransformGeometry = geometry,
-    val busy: Boolean = false
+    val busy: Boolean = false,
+    val isImport: Boolean = false // gambar baru diimpor; batal = layer dibuang
 )
 
 object FreeTransformRenderer {
