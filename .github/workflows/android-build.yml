@@ -157,7 +157,7 @@ jobs:
             build --release -p kroma_core_rs -p kroma_remove_rs -p kroma_update_rs
 
       - name: Run JVM unit tests (KromaEngineTest, TextManagementTest, ResourceEfficiencyTest & UpdateSystemTest)
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.engine.retouch.FreeTransformGeometryTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.UpdateSystemTest" --tests "com.example.PatchRemoveEngineTest" --tests "com.example.engine.retouch.InpaintCoreTest" --tests "com.example.engine.data.AtomicFilesTest" --tests "com.example.PsdTextMapperTest" --tests "com.example.ExampleRobolectricTest.psd*" --stacktrace --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.engine.retouch.FreeTransformGeometryTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.UpdateSystemTest" --tests "com.example.PatchRemoveEngineTest" --tests "com.example.engine.retouch.InpaintCoreTest" --tests "com.example.engine.data.AtomicFilesTest" --tests "com.example.PsdTextMapperTest" --tests "com.example.ExampleRobolectricTest.psd*" --tests "com.example.EngineLayerPlacementTest" --tests "com.example.ProjectRepositoryRoundTripTest" --tests "com.example.BlendCompositingTest" --tests "com.example.CompositorGroupClippingTest" --tests "com.example.LayerTreeOpsTest" --tests "com.example.CanvasAuditTest" --stacktrace --no-daemon
 
       - name: Build Debug APK (with Rust libs & C++ update helper)
         run: ./gradlew :app:assembleDebug -PenableUpdateCpp=true --stacktrace --no-daemon
