@@ -303,10 +303,56 @@ object CompositorEngine {
                 val mask = maskFor(group)
                 val kOpacity = (group.opacity * group.fill).coerceIn(0f, 1f)
                 val style = if (group.effectsVisible && group.style.hasAnyActive()) group.style else null
-                if (group.blendMode == BlendMode.PASS_THROUGH && style == null) {
+                if (group.blendMode == BlendMode.PASS_THROUGH) {
                     val before = into.copyOf()
-                    val work = into.copyOf()
+                    // Children composite over the backdrop so child blend modes keep interacting
+                    // with layers below the pass-through group.
+                    val work = before.copyOf()
                     compositeSiblings(children, work)
+                    var overlayPx: IntArray? = null
+                    if (style != null) {
+                        // Isolated child content is the source for the group's own layer style.
+                        val isolatedContent = IntArray(w * h)
+                        compositeSiblings(children, isolatedContent)
+                        val styleSource = Bitmap.createBitmap(isolatedContent, w, h, Bitmap.Config.ARGB_8888)
+                        try {
+                            LayerStyleRenderer.renderUnderEffects(styleSource, style, scale)?.let { under ->
+                                val underPx = IntArray(w * h)
+                                under.getPixels(underPx, 0, w, 0, 0, w, h)
+                                val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
+                                // Under effects sit beneath the group content, so they never change the
+                                // backdrop that the children blend with. Show them only where content
+                                // does not fully cover the pixel.
+                                val underBase = before.copyOf()
+                                blendBuffer(underBase, underPx, 1f, underMode, combineMasks(mask, clipAlpha))
+                                val coverage = alphaOf(isolatedContent, mask)
+                                for (px in work.indices) {
+                                    val c = coverage[px]
+                                    if (c >= 0.999f) continue
+                                    if (c <= 0.001f) {
+                                        work[px] = underBase[px]
+                                    } else {
+                                        val a = underBase[px]
+                                        val b = work[px]
+                                        val ar = ((a ushr 16) and 0xFF) * (1f - c) + ((b ushr 16) and 0xFF) * c
+                                        val ag = ((a ushr 8) and 0xFF) * (1f - c) + ((b ushr 8) and 0xFF) * c
+                                        val ab = (a and 0xFF) * (1f - c) + (b and 0xFF) * c
+                                        val aa = ((a ushr 24) and 0xFF) * (1f - c) + ((b ushr 24) and 0xFF) * c
+                                        work[px] = packArgb(aa / 255f, ar / 255f, ag / 255f, ab / 255f)
+                                    }
+                                }
+                                under.recycle()
+                            }
+                            LayerStyleRenderer.renderOverlayEffects(styleSource, style, scale)?.let { overlay ->
+                                val px = IntArray(w * h)
+                                overlay.getPixels(px, 0, w, 0, 0, w, h)
+                                overlayPx = px
+                                overlay.recycle()
+                            }
+                        } finally {
+                            styleSource.recycle()
+                        }
+                    }
                     val effective = if (clipAlpha == null && mask == null && kOpacity >= 0.999f) {
                         null
                     } else {
@@ -335,6 +381,17 @@ object CompositorEngine {
                                 into[i] = packArgb(aa / 255f, ar / 255f, ag / 255f, ab / 255f)
                             }
                         }
+                    }
+                    val overlay = overlayPx
+                    if (overlay != null && style != null) {
+                        val overlayMode = if (style.generalBlendMode != BlendMode.NORMAL) {
+                            style.generalBlendMode
+                        } else BlendMode.NORMAL
+                        val overlayAlpha = (kOpacity * style.advancedBlendOpacity).coerceIn(0f, 1f)
+                        blendBuffer(
+                            into, overlay, overlayAlpha, overlayMode, combineMasks(mask, clipAlpha),
+                            blendIfStyle = if (style.hasBlendIfActive()) style else null
+                        )
                     }
                     if (needAlpha) {
                         val isolated = IntArray(w * h)

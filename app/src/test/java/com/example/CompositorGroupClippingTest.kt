@@ -121,6 +121,28 @@ class CompositorGroupClippingTest {
     }
 
     @Test
+    fun passThroughGroupWithLayerStyleKeepsChildBlendAgainstBackdrop() {
+        val style = com.example.engine.model.LayerStyleSpec(
+            dropShadowEnabled = true,
+            dropShadowOpacity = 0.5f,
+            dropShadowBlurPx = 2f,
+            dropShadowDistancePx = 1f
+        )
+        val base = solid("bg", Color.rgb(100, 100, 100))
+        val child = solid("child", Color.rgb(200, 200, 200), parentId = "g", blend = BlendMode.MULTIPLY)
+        val styledPassThrough = group("g", blend = BlendMode.PASS_THROUGH).copy(style = style)
+        val out = render(base, styledPassThrough, child)
+        // Pass-through keeps child MULTIPLY against backdrop 100 * 200 / 255 ~= 78 even with a group style.
+        assertNear(78, Color.red(out.getPixel(4, 4)), 3)
+
+        // Control: a normal group with the same style still isolates the child -> 200.
+        val styledNormal = group("g2", blend = BlendMode.NORMAL).copy(style = style)
+        val normalOut = render(base, styledNormal, child.copy(parentId = "g2"))
+        assertTrue("expected isolated group near 200, got ${Color.red(normalOut.getPixel(4, 4))}",
+            kotlin.math.abs(Color.red(normalOut.getPixel(4, 4)) - 200) <= 3)
+    }
+
+    @Test
     fun hiddenGroupChildrenAreNotComposited() {
         val hidden = group("g").copy(visible = false)
         val out = render(solid("bg", Color.rgb(20, 40, 60)), hidden, solid("child", Color.WHITE, parentId = "g"))
