@@ -318,7 +318,7 @@ data class KromaUiState(
     val cropFrame: CropFrameState = CropFrameState(),
     // Advanced Layer management, multi-select, clipboard & search
     val selectedLayerIds: Set<String> = emptySet(),
-    val layerClipboard: LayerNode? = null,
+    val layerClipboard: List<LayerNode>? = null,
     val layerSearchQuery: String = "",
     // Selection & editing dynamics
     val selectionState: CanvasSelection? = null,
@@ -1805,14 +1805,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveLayerOrder(id: String, delta: Int) {
         mutateDocument(recordUndo = true, immediate = true) { doc ->
-            val list = doc.layers.toMutableList()
-            val idx = list.indexOfFirst { it.id == id }
-            if (idx < 0) return@mutateDocument doc
-            val target = (idx + delta).coerceIn(0, list.lastIndex)
-            if (target == idx) return@mutateDocument doc
-            val item = list.removeAt(idx)
-            list.add(target, item)
-            doc.copy(layers = list)
+            com.example.engine.model.LayerTreeOps.moveLayerOrder(doc, id, delta)
         }
     }
 
@@ -1824,9 +1817,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Keep at least 1 base layer")
                 return@mutateDocument doc
             }
-            val nextLayers = doc.layers.filterNot { it.id == sel }
-            _uiState.update { it.copy(selectedLayerId = nextLayers.lastOrNull()?.id) }
-            doc.copy(layers = nextLayers)
+            val nextDoc = com.example.engine.model.LayerTreeOps.deleteLayer(doc, sel)
+            if (nextDoc.layers.size <= 1) {
+                showHud("Keep at least 1 base layer")
+                return@mutateDocument doc
+            }
+            _uiState.update { it.copy(selectedLayerId = nextDoc.layers.lastOrNull()?.id) }
+            nextDoc
         }
         recordActionIfActive("Delete Layer", "Dlt ", ActionOp.DeleteLayer(delName), delName.orEmpty())
     }
@@ -1888,24 +1885,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val doc = state.document ?: return
         val target = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: doc.layers.lastOrNull() ?: return
-        val dupBmp = target.bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true)
-        val dupMask = target.mask?.let { m ->
-            m.copy(bitmap = m.bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true))
-        }
-        val copyLayer = target.copy(
-            id = java.util.UUID.randomUUID().toString(),
-            name = "${target.name} Copy",
-            bitmap = dupBmp,
-            mask = dupMask
-        )
-        mutateDocument(recordUndo = true, immediate = true) { d ->
-            val idx = d.layers.indexOfFirst { it.id == target.id }
-            val next = d.layers.toMutableList()
-            if (idx >= 0) next.add(idx + 1, copyLayer) else next.add(copyLayer)
-            d.copy(layers = next)
-        }
-        _uiState.update { it.copy(selectedLayerId = copyLayer.id) }
-        recordActionIfActive("Duplicate Layer", "Dplc", ActionOp.DuplicateLayer("Copy"), copyLayer.name)
+        val (nextDoc, newId) = com.example.engine.model.LayerTreeOps.duplicateLayer(doc, target.id)
+        if (nextDoc === doc) return
+        pushHistory(doc, "Duplikat layer")
+        syncDocInState(nextDoc, markDirty = true) { it.copy(selectedLayerId = newId) }
+        scheduleRender(nextDoc, immediate = true)
+        val copied = nextDoc.layers.firstOrNull { it.id == newId }
+        recordActionIfActive("Duplicate Layer", "Dplc", ActionOp.DuplicateLayer("Copy"), copied?.name.orEmpty())
         showHud("Duplicated layer")
     }
 
@@ -6527,10 +6513,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             pushHistory(doc, "Gabung visible")
-            val hidden = doc.layers.filter { !it.visible && it.kind != LayerKind.GROUP }
-            val mergedNode = LayerNode(name = "Gabungan Visible", kind = LayerKind.RASTER, bitmap = merged)
-            val next = doc.copy(layers = hidden + mergedNode)
-            syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = mergedNode.id) }
+            val next = com.example.engine.model.LayerTreeOps.mergeVisible(doc, merged)
+            syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = next.layers.lastOrNull()?.id) }
             scheduleRender(next, immediate = true)
             showHud("Layer visible digabung")
         }
@@ -6560,11 +6544,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun copyLayer(layerId: String) {
-        val layer = _uiState.value.document?.layers?.firstOrNull { it.id == layerId } ?: return
-        val cloned = layer.copy(
-            bitmap = layer.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
-        )
-        _uiState.update { it.copy(layerClipboard = cloned) }
+        val doc = _uiState.value.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == layerId } ?: return
+        val subtree = com.example.engine.model.LayerTreeOps.copySubtree(doc.layers, layerId)
+        if (subtree.isEmpty()) return
+        _uiState.update { it.copy(layerClipboard = subtree) }
         showHud("Layer disalin: ${layer.name}")
     }
 
@@ -6574,14 +6558,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val doc = _uiState.value.document ?: return
-        val copy = clip.copy(
-            id = java.util.UUID.randomUUID().toString(),
-            name = "${clip.name} Copy",
-            bitmap = clip.bitmap?.let { if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null }
-        )
+        val (next, newId) = com.example.engine.model.LayerTreeOps.pasteSubtree(doc, clip)
+        if (newId == null) return
         pushHistory(doc, "Tempel layer")
-        val next = doc.copy(layers = doc.layers + copy)
-        syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = copy.id) }
+        syncDocInState(next, markDirty = true) { it.copy(selectedLayerId = newId) }
         scheduleRender(next, immediate = true)
         showHud("Layer ditempel")
     }
