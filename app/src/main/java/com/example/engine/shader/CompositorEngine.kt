@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import com.example.engine.retouch.SelectionEngine
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.BlendMode
 import com.example.engine.model.CurvePoint
@@ -41,7 +43,8 @@ object CompositorEngine {
         maxDim: Int = 1920,
         showFallbackWireframe: Boolean = true,
         excludedLayerIds: Set<String> = emptySet(),
-        maxPixels: Long = 6_000_000L
+        maxPixels: Long = 6_000_000L,
+        job: Job? = null
     ): Bitmap {
         val scale = SelectionEngine.computeSmartPreviewScale(
             doc.width,
@@ -107,6 +110,7 @@ object CompositorEngine {
             val isNormal = mode == BlendMode.NORMAL || mode == BlendMode.PASS_THROUGH
             val n = w * h
             for (i in 0 until n) {
+                if (i % w == 0) job?.ensureActive()
                 val fg = src[i]
                 val fgA = ((fg ushr 24) and 0xFF) / 255f
                 if (fgA <= 0.001f) continue
@@ -470,6 +474,7 @@ object CompositorEngine {
         compositeSiblings = { siblings, target ->
             var i = 0
             while (i < siblings.size) {
+                job?.ensureActive()
                 val base = siblings[i]
                 var chainEnd = i + 1
                 while (chainEnd < siblings.size && siblings[chainEnd].clippedToBelow) chainEnd++
