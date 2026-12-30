@@ -34,17 +34,39 @@ data class CanvasViewportTransform(
     fun docCenterScreen(): Pair<Float, Float> =
         (docLeft + docWidthPx * 0.5f) to (docTop + docHeightPx * 0.5f)
 
-    fun normToScreen(normX: Float, normY: Float): Pair<Float, Float> =
-        (docLeft + normX * docWidthPx) to (docTop + normY * docHeightPx)
+    private fun rotateAroundCenter(x: Float, y: Float, degrees: Float): Pair<Float, Float> {
+        if (abs(degrees) <= 0.0001f) return x to y
+        val rad = degrees * PI / 180.0
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val cx = docLeft + docWidthPx * 0.5f
+        val cy = docTop + docHeightPx * 0.5f
+        val dx = x - cx
+        val dy = y - cy
+        return (cx + dx * c - dy * s) to (cy + dx * s + dy * c)
+    }
+
+    fun normToScreen(normX: Float, normY: Float): Pair<Float, Float> {
+        val lx = docLeft + normX * docWidthPx
+        val ly = docTop + normY * docHeightPx
+        return rotateAroundCenter(lx, ly, rotationDeg)
+    }
 
     fun screenToNorm(screenX: Float, screenY: Float): Pair<Float, Float> {
         if (!isValid) return 0.5f to 0.5f
-        return ((screenX - docLeft) / docWidthPx) to ((screenY - docTop) / docHeightPx)
+        val (ux, uy) = rotateAroundCenter(screenX, screenY, -rotationDeg)
+        return ((ux - docLeft) / docWidthPx) to ((uy - docTop) / docHeightPx)
     }
 
     fun screenDeltaToNorm(dx: Float, dy: Float): Pair<Float, Float> {
         if (!isValid) return 0f to 0f
-        return (dx / docWidthPx) to (dy / docHeightPx)
+        if (abs(rotationDeg) <= 0.0001f) return (dx / docWidthPx) to (dy / docHeightPx)
+        val rad = -rotationDeg * PI / 180.0
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val rx = dx * c - dy * s
+        val ry = dx * s + dy * c
+        return (rx / docWidthPx) to (ry / docHeightPx)
     }
 }
 

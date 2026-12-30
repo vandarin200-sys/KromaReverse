@@ -6700,56 +6700,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val newH = ((b - t) * doc.height).toInt().coerceIn(32, 8192)
 
         pushHistory(doc, "Potong/ubah ukuran kanvas")
-        val nextLayers = doc.layers.map { layer ->
-            val src = layer.bitmap
-            val updatedBitmap = if (src == null || src.isRecycled) {
-                src
-            } else {
-                val out = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val dstRect = android.graphics.RectF(
-                    -x0.toFloat(),
-                    -y0.toFloat(),
-                    (doc.width - x0).toFloat(),
-                    (doc.height - y0).toFloat()
-                )
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(src, null, dstRect, paint)
-                out
-            }
-
-            val updatedMask = layer.mask?.let { m ->
-                val mSrc = m.bitmap
-                if (mSrc == null || mSrc.isRecycled) m
-                else {
-                    val mOut = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
-                    val mc = Canvas(mOut)
-                    val dstRect = android.graphics.RectF(
-                        -x0.toFloat(),
-                        -y0.toFloat(),
-                        (doc.width - x0).toFloat(),
-                        (doc.height - y0).toFloat()
-                    )
-                    mc.drawBitmap(mSrc, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                    m.copy(bitmap = mOut)
-                }
-            }
-
-            val updatedText = layer.textState?.let { ts ->
-                val oldCenterX = ts.centerNormX * doc.width
-                val oldCenterY = ts.centerNormY * doc.height
-                ts.copy(
-                    centerNormX = (oldCenterX - x0) / newW.toFloat(),
-                    centerNormY = (oldCenterY - y0) / newH.toFloat(),
-                    boxWidthNorm = (ts.boxWidthNorm * doc.width / newW.toFloat()).coerceIn(0.08f, 1.5f),
-                    boxHeightNorm = if (ts.boxHeightNorm > 0f) {
-                        (ts.boxHeightNorm * doc.height / newH.toFloat()).coerceIn(0.04f, 1.5f)
-                    } else 0f
-                )
-            }
-
-            layer.copy(bitmap = updatedBitmap, mask = updatedMask, textState = updatedText)
-        }
+        val nextLayers = com.example.engine.model.CropOps.cropLayers(
+            layers = doc.layers,
+            docWidth = doc.width,
+            docHeight = doc.height,
+            x0 = x0,
+            y0 = y0,
+            newW = newW,
+            newH = newH
+        )
         val nextDoc = doc.copy(width = newW, height = newH, layers = nextLayers)
         syncDocInState(nextDoc, markDirty = true)
         scheduleRender(nextDoc, immediate = true)
