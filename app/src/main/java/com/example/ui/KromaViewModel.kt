@@ -2039,6 +2039,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var styleColorEditUndoDoc: KromaDocument? = null
+
+    fun beginStyleColorEdit() {
+        if (styleColorEditUndoDoc == null) {
+            styleColorEditUndoDoc = _uiState.value.document
+        }
+    }
+
+    fun commitStyleColorEdit() {
+        val previous = styleColorEditUndoDoc
+        styleColorEditUndoDoc = null
+        if (previous != null) {
+            pushHistory(previous, "Ubah Warna Style")
+        }
+    }
+
     fun applyImportedStyle(preset: ImportedLayerStyle) {
         val doc = _uiState.value.document
         if (doc != null) {

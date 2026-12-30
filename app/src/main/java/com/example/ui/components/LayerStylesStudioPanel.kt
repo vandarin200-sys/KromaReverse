@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -197,12 +198,28 @@ fun LayerStylesStudioPanel(
     onImportAsl: () -> Unit,
     onExportAsl: (String?) -> Unit,
     onImportPattern: () -> Unit,
+    onSavePaletteColor: (Int) -> Unit = {},
+    onBeginStyleColorEdit: () -> Unit = {},
+    onCommitStyleColorEdit: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val doc = state.document
     val layer = doc?.layers?.firstOrNull { it.id == state.selectedLayerId } ?: doc?.layers?.lastOrNull()
     val spec = layer?.style ?: LayerStyleSpec()
+
+    var colorEdit by remember { mutableStateOf<StyleColorEdit?>(null) }
+    var colorEditChanged by remember { mutableStateOf(false) }
+    fun openColorEdit(key: String, stopIndex: Int? = null) {
+        colorEditChanged = false
+        colorEdit = StyleColorEdit(key, stopIndex, currentStyleColor(spec, key, stopIndex))
+        onBeginStyleColorEdit()
+    }
+    fun closeColorEdit() {
+        if (colorEditChanged) onCommitStyleColorEdit()
+        colorEdit = null
+        colorEditChanged = false
+    }
 
     var editingEffects by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -232,9 +249,16 @@ fun LayerStylesStudioPanel(
     }
 
     Dialog(
-        onDismissRequest = { if (editingEffects) editingEffects = false else onClose() },
+        onDismissRequest = {
+            when {
+                colorEdit != null -> closeColorEdit()
+                editingEffects -> editingEffects = false
+                else -> onClose()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -349,7 +373,7 @@ fun LayerStylesStudioPanel(
                             onReset = { onStyleChange(true) { it.copy(dropShadowColor = 0xFF000000.toInt(), dropShadowOpacity = 0.55f, dropShadowBlend = BlendMode.MULTIPLY, dropShadowAngleDeg = 135f, dropShadowDistancePx = 12f, dropShadowSpread = 0f, dropShadowBlurPx = 18f, dropShadowContour = ContourCurve.LINEAR, dropShadowNoise = 0f) } }
                         ) {
                             BlendModePickerRow("Blend", spec.dropShadowBlend) { m -> onStyleChange(true) { it.copy(dropShadowBlend = m) } }
-                            StyleColorStrip(spec.dropShadowColor) { c -> onStyleChange(true) { it.copy(dropShadowColor = c) } }
+                            StyleColorField("Warna", spec.dropShadowColor) { openColorEdit("dropShadow") }
                             StyleSlider("Opacity", spec.dropShadowOpacity, 0f..1f, "${(spec.dropShadowOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(dropShadowOpacity = v) } }
                             StyleSlider("Angle", spec.dropShadowAngleDeg, -180f..180f, "${spec.dropShadowAngleDeg.roundToInt()}°") { v -> onStyleChange(false) { it.copy(dropShadowAngleDeg = v) } }
                             StyleSwitchRow("Use Global Light", spec.dropShadowUseGlobalLight) { on -> onStyleChange(true) { it.copy(dropShadowUseGlobalLight = on) } }
@@ -371,7 +395,7 @@ fun LayerStylesStudioPanel(
                             onReset = { onStyleChange(true) { it.copy(innerShadowColor = 0xFF000000.toInt(), innerShadowOpacity = 0.35f, innerShadowAngleDeg = 135f, innerShadowDistancePx = 6f, innerShadowChoke = 0f, innerShadowBlurPx = 10f, innerShadowNoise = 0f) } }
                         ) {
                             BlendModePickerRow("Blend", spec.innerShadowBlend) { m -> onStyleChange(true) { it.copy(innerShadowBlend = m) } }
-                            StyleColorStrip(spec.innerShadowColor) { c -> onStyleChange(true) { it.copy(innerShadowColor = c) } }
+                            StyleColorField("Warna", spec.innerShadowColor) { openColorEdit("innerShadow") }
                             StyleSlider("Opacity", spec.innerShadowOpacity, 0f..1f, "${(spec.innerShadowOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(innerShadowOpacity = v) } }
                             StyleSlider("Angle", spec.innerShadowAngleDeg, -180f..180f, "${spec.innerShadowAngleDeg.roundToInt()}°") { v -> onStyleChange(false) { it.copy(innerShadowAngleDeg = v) } }
                             StyleSwitchRow("Use Global Light", spec.innerShadowUseGlobalLight) { on -> onStyleChange(true) { it.copy(innerShadowUseGlobalLight = on) } }
@@ -393,7 +417,7 @@ fun LayerStylesStudioPanel(
                         ) {
                             BlendModePickerRow("Blend", spec.outerGlowBlend) { m -> onStyleChange(true) { it.copy(outerGlowBlend = m) } }
                             StyleSwitchRow("Gunakan Gradien", spec.outerGlowUseGradient) { on -> onStyleChange(true) { it.copy(outerGlowUseGradient = on) } }
-                            StyleColorStrip(spec.outerGlowColor) { c -> onStyleChange(true) { it.copy(outerGlowColor = c) } }
+                            StyleColorField("Warna", spec.outerGlowColor) { openColorEdit("outerGlow") }
                             EnumPillRow("Teknik", GlowTechnique.entries, spec.outerGlowTechnique, { it.label }) { t -> onStyleChange(true) { it.copy(outerGlowTechnique = t) } }
                             StyleSlider("Opacity", spec.outerGlowOpacity, 0f..1f, "${(spec.outerGlowOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(outerGlowOpacity = v) } }
                             StyleSlider("Spread", spec.outerGlowSpread, 0f..1f, "${(spec.outerGlowSpread * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(outerGlowSpread = v) } }
@@ -415,7 +439,7 @@ fun LayerStylesStudioPanel(
                         ) {
                             BlendModePickerRow("Blend", spec.innerGlowBlend) { m -> onStyleChange(true) { it.copy(innerGlowBlend = m) } }
                             StyleSwitchRow("Gunakan Gradien", spec.innerGlowUseGradient) { on -> onStyleChange(true) { it.copy(innerGlowUseGradient = on) } }
-                            StyleColorStrip(spec.innerGlowColor) { c -> onStyleChange(true) { it.copy(innerGlowColor = c) } }
+                            StyleColorField("Warna", spec.innerGlowColor) { openColorEdit("innerGlow") }
                             EnumPillRow("Source", InnerGlowSource.entries, spec.innerGlowSource, { it.label }) { src -> onStyleChange(true) { it.copy(innerGlowSource = src) } }
                             EnumPillRow("Teknik", GlowTechnique.entries, spec.innerGlowTechnique, { it.label }) { t -> onStyleChange(true) { it.copy(innerGlowTechnique = t) } }
                             StyleSlider("Opacity", spec.innerGlowOpacity, 0f..1f, "${(spec.innerGlowOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(innerGlowOpacity = v) } }
@@ -446,9 +470,9 @@ fun LayerStylesStudioPanel(
                             StyleSwitchRow("Use Global Light", spec.bevelUseGlobalLight) { on -> onStyleChange(true) { it.copy(bevelUseGlobalLight = on) } }
                             ContourPickerRow(spec.bevelGlossContour) { c -> onStyleChange(true) { it.copy(bevelGlossContour = c) } }
                             StyleSlider("Highlight Op", spec.bevelHighlightOpacity, 0f..1f, "${(spec.bevelHighlightOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(bevelHighlightOpacity = v) } }
-                            StyleColorStrip(spec.bevelHighlightColor) { c -> onStyleChange(true) { it.copy(bevelHighlightColor = c) } }
+                            StyleColorField("Warna", spec.bevelHighlightColor) { openColorEdit("bevelHighlight") }
                             StyleSlider("Shadow Op", spec.bevelShadowOpacity, 0f..1f, "${(spec.bevelShadowOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(bevelShadowOpacity = v) } }
-                            StyleColorStrip(spec.bevelShadowColor) { c -> onStyleChange(true) { it.copy(bevelShadowColor = c) } }
+                            StyleColorField("Warna", spec.bevelShadowColor) { openColorEdit("bevelShadow") }
                             StyleSwitchRow("Contour", spec.bevelContourEnabled) { on -> onStyleChange(true) { it.copy(bevelContourEnabled = on) } }
                             StyleSwitchRow("Texture", spec.bevelTextureEnabled) { on -> onStyleChange(true) { it.copy(bevelTextureEnabled = on) } }
                             if (spec.bevelTextureEnabled) {
@@ -467,7 +491,7 @@ fun LayerStylesStudioPanel(
                             onReset = { onStyleChange(true) { it.copy(satinColor = 0xFF000000.toInt(), satinOpacity = 0.35f, satinAngleDeg = 19f, satinDistancePx = 11f, satinBlurPx = 14f, satinInvert = true) } }
                         ) {
                             BlendModePickerRow("Blend", spec.satinBlend) { m -> onStyleChange(true) { it.copy(satinBlend = m) } }
-                            StyleColorStrip(spec.satinColor) { c -> onStyleChange(true) { it.copy(satinColor = c) } }
+                            StyleColorField("Warna", spec.satinColor) { openColorEdit("satin") }
                             StyleSlider("Opacity", spec.satinOpacity, 0f..1f, "${(spec.satinOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(satinOpacity = v) } }
                             StyleSlider("Angle", spec.satinAngleDeg, -180f..180f, "${spec.satinAngleDeg.roundToInt()}°") { v -> onStyleChange(false) { it.copy(satinAngleDeg = v) } }
                             StyleSlider("Distance", spec.satinDistancePx, 0f..60f, "${spec.satinDistancePx.roundToInt()} px") { v -> onStyleChange(false) { it.copy(satinDistancePx = v) } }
@@ -486,7 +510,7 @@ fun LayerStylesStudioPanel(
                             onReset = { onStyleChange(true) { it.copy(colorOverlayColor = 0xFFD99B26.toInt(), colorOverlayOpacity = 1.0f, colorOverlayBlend = BlendMode.NORMAL) } }
                         ) {
                             BlendModePickerRow("Blend", spec.colorOverlayBlend) { m -> onStyleChange(true) { it.copy(colorOverlayBlend = m) } }
-                            StyleColorStrip(spec.colorOverlayColor) { c -> onStyleChange(true) { it.copy(colorOverlayColor = c) } }
+                            StyleColorField("Warna", spec.colorOverlayColor) { openColorEdit("colorOverlay") }
                             StyleSlider("Opacity", spec.colorOverlayOpacity, 0f..1f, "${(spec.colorOverlayOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(colorOverlayOpacity = v) } }
                         }
 
@@ -506,14 +530,18 @@ fun LayerStylesStudioPanel(
                             StyleSlider("Scale", spec.gradientOverlayScale, 0.2f..2.5f, "${(spec.gradientOverlayScale * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(gradientOverlayScale = v) } }
                             StyleSwitchRow("Reverse", spec.gradientOverlayReverse) { on -> onStyleChange(true) { it.copy(gradientOverlayReverse = on) } }
                             StyleSwitchRow("Dither", spec.gradientOverlayDither) { on -> onStyleChange(true) { it.copy(gradientOverlayDither = on) } }
-                            GradientStopsEditor(spec.gradientOverlayColorStops) { nextStops ->
-                                onStyleChange(true) {
-                                    it.copy(
-                                        gradientOverlayColorStops = nextStops,
-                                        gradientOverlayColors = nextStops.map { st -> st.color }.toIntArray()
-                                    )
-                                }
-                            }
+                            GradientStopsEditor(
+                                stops = spec.gradientOverlayColorStops,
+                                onStopsChange = { nextStops ->
+                                    onStyleChange(true) {
+                                        it.copy(
+                                            gradientOverlayColorStops = nextStops,
+                                            gradientOverlayColors = nextStops.map { st -> st.color }.toIntArray()
+                                        )
+                                    }
+                                },
+                                onOpenColorPicker = { idx -> openColorEdit("gradientStop", idx) }
+                            )
                         }
 
                         // 9. Pattern Overlay
@@ -561,16 +589,10 @@ fun LayerStylesStudioPanel(
                             StyleSlider("Opacity", spec.strokeOpacity, 0f..1f, "${(spec.strokeOpacity * 100).roundToInt()}%") { v -> onStyleChange(false) { it.copy(strokeOpacity = v) } }
                             EnumPillRow("Fill Type", StrokeFillType.entries, spec.strokeFillType, { it.label }) { ft -> onStyleChange(true) { it.copy(strokeFillType = ft) } }
                             when (spec.strokeFillType) {
-                                StrokeFillType.COLOR -> StyleColorStrip(spec.strokeColor) { c -> onStyleChange(true) { it.copy(strokeColor = c) } }
+                                StrokeFillType.COLOR -> StyleColorField("Warna", spec.strokeColor) { openColorEdit("strokeSolid") }
                                 StrokeFillType.GRADIENT -> {
-                                    StyleColorStrip(spec.strokeGradientColors.firstOrNull() ?: 0xFFFFFFFF.toInt()) { c ->
-                                        val end = spec.strokeGradientColors.lastOrNull() ?: 0xFFD99B26.toInt()
-                                        onStyleChange(true) { it.copy(strokeGradientColors = intArrayOf(c, end)) }
-                                    }
-                                    StyleColorStrip(spec.strokeGradientColors.lastOrNull() ?: 0xFFD99B26.toInt()) { c ->
-                                        val start = spec.strokeGradientColors.firstOrNull() ?: 0xFFFFFFFF.toInt()
-                                        onStyleChange(true) { it.copy(strokeGradientColors = intArrayOf(start, c)) }
-                                    }
+                                    StyleColorField("Warna Awal", spec.strokeGradientColors.firstOrNull() ?: 0xFFFFFFFF.toInt()) { openColorEdit("strokeGradientStart") }
+                                    StyleColorField("Warna Akhir", spec.strokeGradientColors.lastOrNull() ?: 0xFFD99B26.toInt()) { openColorEdit("strokeGradientEnd") }
                                 }
                                 StrokeFillType.PATTERN -> EnumPillRow("Pola", PatternStyleKind.entries, spec.strokePatternKind, { it.label }) { pk ->
                                     onStyleChange(true) { it.copy(strokePatternKind = pk) }
@@ -649,6 +671,50 @@ fun LayerStylesStudioPanel(
                     }
                 }
             }
+        }
+
+        colorEdit?.let { edit ->
+            val liveColor = currentStyleColor(spec, edit.key, edit.stopIndex)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        onClick = { closeColorEdit() }
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                        .padding(horizontal = 6.dp)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            onClick = {}
+                        )
+                ) {
+                    ColorPickerPanel(
+                        selectedColor = liveColor,
+                        previousColor = edit.initial,
+                        opacity = 1f,
+                        savedPaletteColors = state.savedPaletteColors,
+                        recentColors = state.recentBrushColors,
+                        onColorChange = { c ->
+                            colorEditChanged = true
+                            onStyleChange(false) { applyStyleColor(it, edit.key, edit.stopIndex, c) }
+                        },
+                        onOpacityChange = {},
+                        onSaveCurrentColor = onSavePaletteColor,
+                        onDismiss = { closeColorEdit() },
+                        showOpacity = false
+                    )
+                }
+            }
+        }
         }
     }
 
@@ -968,27 +1034,6 @@ private fun StyleSwitchRow(label: String, checked: Boolean, onChange: (Boolean) 
 }
 
 @Composable
-private fun StyleColorStrip(selected: Int, onSelect: (Int) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        StyleSwatches.forEach { argb ->
-            val hit = (argb and 0x00FFFFFF) == (selected and 0x00FFFFFF)
-            Box(
-                modifier = Modifier.minimumInteractiveComponentSize().size(34.dp).clip(CircleShape).clickable { onSelect(argb) },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(argb))
-                        .border(if (hit) 2.dp else 1.dp, if (hit) AccentCoral else StudioDivider, CircleShape)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun BlendModePickerRow(label: String, current: BlendMode, onSelect: (BlendMode) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1026,7 +1071,8 @@ private fun <T> EnumPillRow(label: String, entries: List<T>, selected: T, nameOf
 @Composable
 private fun GradientStopsEditor(
     stops: List<GradientColorStop>,
-    onStopsChange: (List<GradientColorStop>) -> Unit
+    onStopsChange: (List<GradientColorStop>) -> Unit,
+    onOpenColorPicker: (Int) -> Unit = {}
 ) {
     val safeStops = if (stops.size >= 2) stops.sortedBy { it.position } else listOf(GradientColorStop(0f, 0xFF000000.toInt()), GradientColorStop(1f, 0xFFD99B26.toInt()))
     var activeIdx by remember { mutableStateOf(0) }
@@ -1066,9 +1112,96 @@ private fun GradientStopsEditor(
             val next = safeStops.mapIndexed { i, s -> if (i == clampedIdx) s.copy(position = p) else s }.sortedBy { it.position }
             onStopsChange(next)
         }
-        StyleColorStrip(activeStop.color) { c ->
-            val next = safeStops.mapIndexed { i, s -> if (i == clampedIdx) s.copy(color = c) else s }
-            onStopsChange(next)
+        StyleColorField("Warna Stop", activeStop.color) { onOpenColorPicker(clampedIdx) }
+    }
+}
+
+private data class StyleColorEdit(val key: String, val stopIndex: Int? = null, val initial: Int)
+
+private fun currentStyleColor(spec: LayerStyleSpec, key: String, stopIndex: Int?): Int {
+    return when (key) {
+        "dropShadow" -> spec.dropShadowColor
+        "innerShadow" -> spec.innerShadowColor
+        "outerGlow" -> spec.outerGlowColor
+        "innerGlow" -> spec.innerGlowColor
+        "bevelHighlight" -> spec.bevelHighlightColor
+        "bevelShadow" -> spec.bevelShadowColor
+        "satin" -> spec.satinColor
+        "colorOverlay" -> spec.colorOverlayColor
+        "strokeSolid" -> spec.strokeColor
+        "strokeGradientStart" -> spec.strokeGradientColors.firstOrNull() ?: 0xFFFFFFFF.toInt()
+        "strokeGradientEnd" -> spec.strokeGradientColors.lastOrNull() ?: 0xFFD99B26.toInt()
+        "gradientStop" -> {
+            val idx = stopIndex ?: 0
+            spec.gradientOverlayColorStops.getOrNull(idx)?.color
+                ?: spec.gradientOverlayColors.getOrNull(idx)
+                ?: 0xFFFFFFFF.toInt()
         }
+        else -> 0xFFFFFFFF.toInt()
+    }
+}
+
+private fun applyStyleColor(spec: LayerStyleSpec, key: String, stopIndex: Int?, color: Int): LayerStyleSpec {
+    val preserved = (spec.let { currentStyleColor(it, key, stopIndex) } and 0xFF000000.toInt()) or (color and 0x00FFFFFF)
+    return when (key) {
+        "dropShadow" -> spec.copy(dropShadowColor = preserved)
+        "innerShadow" -> spec.copy(innerShadowColor = preserved)
+        "outerGlow" -> spec.copy(outerGlowColor = preserved)
+        "innerGlow" -> spec.copy(innerGlowColor = preserved)
+        "bevelHighlight" -> spec.copy(bevelHighlightColor = preserved)
+        "bevelShadow" -> spec.copy(bevelShadowColor = preserved)
+        "satin" -> spec.copy(satinColor = preserved)
+        "colorOverlay" -> spec.copy(colorOverlayColor = preserved)
+        "strokeSolid" -> spec.copy(strokeColor = preserved)
+        "strokeGradientStart" -> {
+            val end = spec.strokeGradientColors.lastOrNull() ?: 0xFFD99B26.toInt()
+            spec.copy(strokeGradientColors = intArrayOf(preserved, end))
+        }
+        "strokeGradientEnd" -> {
+            val start = spec.strokeGradientColors.firstOrNull() ?: 0xFFFFFFFF.toInt()
+            spec.copy(strokeGradientColors = intArrayOf(start, preserved))
+        }
+        "gradientStop" -> {
+            val idx = stopIndex ?: 0
+            val stops = spec.gradientOverlayColorStops.toMutableList()
+            if (idx in stops.indices) {
+                stops[idx] = stops[idx].copy(color = preserved)
+            }
+            spec.copy(
+                gradientOverlayColorStops = stops,
+                gradientOverlayColors = stops.map { it.color }.toIntArray()
+            )
+        }
+        else -> spec
+    }
+}
+
+@Composable
+private fun StyleColorField(label: String, selected: Int, onOpen: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = InkSecondary,
+            modifier = Modifier.width(84.dp)
+        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color(selected))
+                .border(1.dp, StudioDivider, CircleShape)
+                .clickable(onClick = onOpen)
+                .testTag("style_color_preview_${label.replace(" ", "_").lowercase()}")
+        )
+        Text(
+            text = String.format("#%06X", selected and 0xFFFFFF),
+            style = NumericReadoutStyle.copy(fontSize = 10.sp),
+            color = InkMuted
+        )
     }
 }

@@ -2495,6 +2495,9 @@ private fun DrawerContent(
                     onImportAsl = onImportAsset,
                     onExportAsl = onExportAsl,
                     onImportPattern = onImportPattern,
+                    onSavePaletteColor = vm::savePaletteColor,
+                    onBeginStyleColorEdit = vm::beginStyleColorEdit,
+                    onCommitStyleColorEdit = vm::commitStyleColorEdit,
                     onClose = vm::toggleDrawerExpanded
                 ) else Unit
                 DrawerTab.ACTIONS -> ActionsStudioPanel(
