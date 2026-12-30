@@ -69,6 +69,90 @@ object ProjectRepository {
     private fun layerPngFile(dir: File, docId: String, layerId: String): File =
         File(dir, "${docId}_layer_${layerId}.png")
 
+    private fun maskPngFile(dir: File, docId: String, layerId: String): File =
+        File(dir, "${docId}_mask_${layerId}.png")
+
+    private fun encodeBitmapFile(file: File, bitmap: Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled) return
+        writeFileAtomically(file) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun decodeBitmapFile(file: File): Bitmap? {
+        if (!file.exists()) return null
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    private fun curveToJson(points: List<com.example.engine.model.CurvePoint>): JSONArray =
+        JSONArray().apply {
+            points.forEach { pt ->
+                put(JSONArray().apply { put(pt.x.toDouble()); put(pt.y.toDouble()) })
+            }
+        }
+
+    private fun curveFromJson(arr: JSONArray?): List<com.example.engine.model.CurvePoint>? {
+        if (arr == null) return null
+        val pts = ArrayList<com.example.engine.model.CurvePoint>()
+        for (i in 0 until arr.length()) {
+            val pair = arr.optJSONArray(i) ?: continue
+            pts.add(
+                com.example.engine.model.CurvePoint(
+                    pair.optDouble(0, 0.0).toFloat(),
+                    pair.optDouble(1, 0.0).toFloat()
+                )
+            )
+        }
+        return pts.takeIf { it.isNotEmpty() }
+    }
+
+    fun adjustmentToJson(a: com.example.engine.model.AdjustmentParams): JSONObject = JSONObject().apply {
+        put("exposure", a.exposure.toDouble())
+        put("contrast", a.contrast.toDouble())
+        put("highlights", a.highlights.toDouble())
+        put("shadows", a.shadows.toDouble())
+        put("temperature", a.temperature.toDouble())
+        put("tint", a.tint.toDouble())
+        put("saturation", a.saturation.toDouble())
+        put("vibrance", a.vibrance.toDouble())
+        put("grain", a.grain.toDouble())
+        put("vignette", a.vignette.toDouble())
+        put("blackAndWhite", a.blackAndWhite)
+        put("invert", a.invert)
+        if (a.lutId != null) put("lutId", a.lutId)
+        put("lutIntensity", a.lutIntensity.toDouble())
+        put("rgbCurve", curveToJson(a.rgbCurve))
+        put("redCurve", curveToJson(a.redCurve))
+        put("greenCurve", curveToJson(a.greenCurve))
+        put("blueCurve", curveToJson(a.blueCurve))
+    }
+
+    fun adjustmentFromJson(o: JSONObject): com.example.engine.model.AdjustmentParams {
+        val defaults = com.example.engine.model.AdjustmentParams()
+        return com.example.engine.model.AdjustmentParams(
+            exposure = o.optDouble("exposure", 0.0).toFloat(),
+            contrast = o.optDouble("contrast", 0.0).toFloat(),
+            highlights = o.optDouble("highlights", 0.0).toFloat(),
+            shadows = o.optDouble("shadows", 0.0).toFloat(),
+            temperature = o.optDouble("temperature", 0.0).toFloat(),
+            tint = o.optDouble("tint", 0.0).toFloat(),
+            saturation = o.optDouble("saturation", 0.0).toFloat(),
+            vibrance = o.optDouble("vibrance", 0.0).toFloat(),
+            grain = o.optDouble("grain", 0.0).toFloat(),
+            vignette = o.optDouble("vignette", 0.0).toFloat(),
+            blackAndWhite = o.optBoolean("blackAndWhite", false),
+            invert = o.optBoolean("invert", false),
+            lutId = o.optString("lutId", "").takeIf { it.isNotBlank() },
+            lutIntensity = o.optDouble("lutIntensity", 0.75).toFloat(),
+            rgbCurve = curveFromJson(o.optJSONArray("rgbCurve")) ?: defaults.rgbCurve,
+            redCurve = curveFromJson(o.optJSONArray("redCurve")) ?: defaults.redCurve,
+            greenCurve = curveFromJson(o.optJSONArray("greenCurve")) ?: defaults.greenCurve,
+            blueCurve = curveFromJson(o.optJSONArray("blueCurve")) ?: defaults.blueCurve
+        )
+    }
+
     fun loadProjects(context: Context): List<ProjectRecord> {
         val file = indexFile(context)
         if (!file.exists()) return emptyList()
@@ -280,6 +364,23 @@ object ProjectRepository {
         put("baselineShiftPx", ts.baselineShiftPx.toDouble())
         put("antiAlias", ts.antiAlias)
         put("ligatures", ts.ligatures)
+        put("activeTab", ts.activeTab.name)
+        if (ts.sourceQueueLineIndex != null) put("sourceQueueLineIndex", ts.sourceQueueLineIndex)
+        if (ts.detectedPrefixLabel != null) put("detectedPrefixLabel", ts.detectedPrefixLabel)
+        put("styledSpans", JSONArray().apply {
+            ts.styledSpans.forEach { span ->
+                put(JSONObject().apply {
+                    put("start", span.start)
+                    put("end", span.end)
+                    if (span.styleTag != null) put("styleTag", span.styleTag)
+                    if (span.stylePresetId != null) put("stylePresetId", span.stylePresetId)
+                    if (span.bold != null) put("bold", span.bold)
+                    if (span.italic != null) put("italic", span.italic)
+                    if (span.textColor != null) put("textColor", span.textColor)
+                    put("fontSizeScale", span.fontSizeScale.toDouble())
+                })
+            }
+        })
     }
 
     fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
@@ -334,7 +435,29 @@ object ProjectRepository {
         kerning = o.optDouble("kerning", 0.0).toFloat(),
         baselineShiftPx = o.optDouble("baselineShiftPx", 0.0).toFloat(),
         antiAlias = o.optBoolean("antiAlias", true),
-        ligatures = o.optBoolean("ligatures", true)
+        ligatures = o.optBoolean("ligatures", true),
+        activeTab = runCatching { com.example.engine.model.TextPanelTab.valueOf(o.optString("activeTab", "TEXT")) }.getOrDefault(com.example.engine.model.TextPanelTab.TEXT),
+        sourceQueueLineIndex = if (o.has("sourceQueueLineIndex") && !o.isNull("sourceQueueLineIndex")) o.optInt("sourceQueueLineIndex") else null,
+        detectedPrefixLabel = o.optString("detectedPrefixLabel", "").takeIf { it.isNotBlank() },
+        styledSpans = o.optJSONArray("styledSpans")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.engine.text.TextConditionalSpan(
+                            start = s.optInt("start", 0),
+                            end = s.optInt("end", 0),
+                            styleTag = s.optString("styleTag", "").takeIf { it.isNotBlank() },
+                            stylePresetId = s.optString("stylePresetId", "").takeIf { it.isNotBlank() },
+                            bold = if (s.has("bold")) s.optBoolean("bold", false) else null,
+                            italic = if (s.has("italic")) s.optBoolean("italic", false) else null,
+                            textColor = if (s.has("textColor")) s.optInt("textColor") else null,
+                            fontSizeScale = s.optDouble("fontSizeScale", 1.0).toFloat()
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
     )
 
     fun saveSnapshot(
@@ -376,19 +499,39 @@ object ProjectRepository {
                     put("scaleY", layer.scaleY.toDouble())
                     put("rotationDeg", layer.rotationDeg.toDouble())
                     put("solidColor", layer.solidColor)
+                    put("gradientColors", JSONArray(layer.gradientColors.toList()))
+                    put("gradientAngleDeg", layer.gradientAngleDeg.toDouble())
+                    put("expanded", layer.expanded)
+                    put("effectsVisible", layer.effectsVisible)
+                    put("stylesExpanded", layer.stylesExpanded)
+                    if (layer.fallbackNote != null) put("fallbackNote", layer.fallbackNote)
+                    if (layer.appliedStyleId != null) put("appliedStyleId", layer.appliedStyleId)
+                    if (layer.appliedStyleName != null) put("appliedStyleName", layer.appliedStyleName)
+                    if (layer.adjustment != null) put("adjustment", adjustmentToJson(layer.adjustment))
                     if (layer.parentId != null) put("parentId", layer.parentId)
                     if (layer.textState != null) {
                         put("textState", textStateToJson(layer.textState))
                     } else {
                         val f = layerPngFile(dir, doc.id, layer.id)
                         val bitmap = layer.bitmap?.takeIf { !it.isRecycled }
-                        if (bitmap != null) {
-                            writeFileAtomically(f) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        }
+                        if (bitmap != null) encodeBitmapFile(f, bitmap)
                         // A layer whose pixels are unavailable right now keeps its last saved file.
                         if (f.exists()) {
                             put("bitmapFile", f.name)
                             activePngNames.add(f.name)
+                        }
+                    }
+                    val mf = maskPngFile(dir, doc.id, layer.id)
+                    val maskBitmap = layer.mask?.bitmap?.takeIf { !it.isRecycled }
+                    if (maskBitmap != null) encodeBitmapFile(mf, maskBitmap)
+                    if (layer.mask != null || mf.exists()) {
+                        val mask = layer.mask
+                        put("maskEnabled", mask?.enabled ?: true)
+                        put("maskInverted", mask?.inverted ?: false)
+                        put("maskFeatherPx", (mask?.featherPx ?: 0f).toDouble())
+                        if (mf.exists()) {
+                            put("maskBitmapFile", mf.name)
+                            activePngNames.add(mf.name)
                         }
                     }
                     put("style", ActionStyleLibraryRepository.styleSpecToJson(layer.style))
@@ -396,10 +539,11 @@ object ProjectRepository {
                 layersArr.put(obj)
             }
 
-            // Clean up orphaned layer PNG files for deleted layers
+            // Clean up orphaned layer/mask PNG files for deleted layers
             val prefix = "${doc.id}_layer_"
+            val maskPrefix = "${doc.id}_mask_"
             dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(prefix) && f.name !in activePngNames) f.delete()
+                if ((f.name.startsWith(prefix) || f.name.startsWith(maskPrefix)) && f.name !in activePngNames) f.delete()
             }
 
             val root = JSONObject().apply {
@@ -462,6 +606,20 @@ object ProjectRepository {
                         }
                         val style = o.optJSONObject("style")?.let { ActionStyleLibraryRepository.styleSpecFromJson(it) }
                             ?: com.example.engine.model.LayerStyleSpec()
+                        val gradientColors = o.optJSONArray("gradientColors")?.let { arr ->
+                            IntArray(arr.length()) { idx -> arr.optInt(idx) }
+                        }?.takeIf { it.size >= 2 }
+                            ?: intArrayOf(0xFF16191E.toInt(), 0xFFD99B26.toInt())
+                        val maskFile = o.optString("maskBitmapFile", "").takeIf { it.isNotBlank() }
+                        val maskBitmap = maskFile?.let { decodeBitmapFile(File(dir, it)) }
+                        val mask = if (o.has("maskEnabled") || o.has("maskInverted") || maskBitmap != null) {
+                            com.example.engine.model.LayerMask(
+                                enabled = o.optBoolean("maskEnabled", true),
+                                inverted = o.optBoolean("maskInverted", false),
+                                featherPx = o.optDouble("maskFeatherPx", 0.0).toFloat(),
+                                bitmap = maskBitmap
+                            )
+                        } else null
                         add(
                             LayerNode(
                                 id = id,
@@ -480,8 +638,18 @@ object ProjectRepository {
                                 scaleY = o.optDouble("scaleY", 1.0).toFloat(),
                                 rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
                                 solidColor = o.optInt("solidColor", 0xFF1C1E22.toInt()),
+                                gradientColors = gradientColors,
+                                gradientAngleDeg = o.optDouble("gradientAngleDeg", 135.0).toFloat(),
+                                expanded = o.optBoolean("expanded", true),
+                                effectsVisible = o.optBoolean("effectsVisible", true),
+                                stylesExpanded = o.optBoolean("stylesExpanded", true),
+                                fallbackNote = o.optString("fallbackNote", "").takeIf { it.isNotBlank() },
+                                appliedStyleId = o.optString("appliedStyleId", "").takeIf { it.isNotBlank() },
+                                appliedStyleName = o.optString("appliedStyleName", "").takeIf { it.isNotBlank() },
+                                adjustment = o.optJSONObject("adjustment")?.let { adjustmentFromJson(it) },
                                 parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
                                 bitmap = bmp,
+                                mask = mask,
                                 textState = ts,
                                 style = style
                             )
@@ -547,8 +715,9 @@ object ProjectRepository {
         File(dir, "${id}_image.png").delete()
         manifestFile(dir, id).delete()
         val prefix = "${id}_layer_"
+        val maskPrefix = "${id}_mask_"
         dir.listFiles()?.forEach { f ->
-            if (f.name.startsWith(prefix)) f.delete()
+            if (f.name.startsWith(prefix) || f.name.startsWith(maskPrefix)) f.delete()
         }
     }
 
