@@ -1840,7 +1840,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 return@mutateDocument doc
             }
             val nextDoc = com.example.engine.model.LayerTreeOps.deleteLayer(doc, sel)
-            if (nextDoc.layers.size <= 1) {
+            if (nextDoc.layers.isEmpty()) {
                 showHud("Keep at least 1 base layer")
                 return@mutateDocument doc
             }
