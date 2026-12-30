@@ -25,9 +25,16 @@ import kotlin.math.min
  * decoding, and merged composite image extraction for pixel-diff validation.
  */
 object PsdParser {
+    /** Preview dimension cap for the *display* path only; document data stays at source resolution. */
     private const val MAX_PREVIEW_DIM = 2400
     /** Larger sources are not kept in memory, so their unmodelled data is not preserved. */
     private const val MAX_PRESERVED_BYTES = 64 * 1024 * 1024
+    /** Decode layers whose pixel count fits this budget (avoids OOM on mobile). */
+    private const val MAX_LAYER_PIXELS = 32 * 1024 * 1024
+    /** Decode masks whose pixel count fits this budget. */
+    private const val MAX_MASK_PIXELS = 32 * 1024 * 1024
+    /** Keep document at source resolution unless it exceeds this pixel budget. */
+    private const val MAX_DOCUMENT_PIXELS = 64 * 1024 * 1024
 
     private data class RawChannelInfo(val channelId: Int, val length: Long)
 
@@ -142,7 +149,22 @@ object PsdParser {
         val resourcesLen = r.readUInt().toInt().coerceIn(0, r.remaining())
         r.skip(resourcesLen)
 
-        val scale = computeDownscale(docWidth, docHeight)
+        val docPixels = docWidth.toLong() * docHeight.toLong()
+        val scale = if (docPixels > MAX_DOCUMENT_PIXELS) {
+            notices.add(
+                FallbackNotice(
+                    id = "psd_doc_downscale",
+                    sourceFormat = if (isPsb) "PSB" else "PSD",
+                    featureTag = "Resolution",
+                    title = "Dokumen diperkecil",
+                    detail = "Resolusi asli melebihi batas memori; dokumen diimpor pada resolusi yang lebih kecil. File asli tidak ditimpa.",
+                    tier = CompatibilityTier.EMULATED
+                )
+            )
+            kotlin.math.sqrt(MAX_DOCUMENT_PIXELS.toDouble() / docPixels.toDouble()).toFloat()
+        } else {
+            1f
+        }
         val outW = (docWidth * scale).toInt().coerceAtLeast(1)
         val outH = (docHeight * scale).toInt().coerceAtLeast(1)
 
@@ -426,18 +448,7 @@ object PsdParser {
                                 )
                             )
                         }
-                        photoshop.state.customFontName?.let { font ->
-                            notices.add(
-                                FallbackNotice(
-                                    id = "tyfont_$i",
-                                    sourceFormat = "PSD/TySh",
-                                    featureTag = "Font",
-                                    title = "Font belum dicocokkan: $font",
-                                    detail = "Teks ditampilkan dengan font pengganti. Nama font asli tetap disimpan untuk ekspor.",
-                                    tier = CompatibilityTier.EMULATED
-                                )
-                            )
-                        }
+                        // Font notice is added uniformly below for every text layer.
                     }
 
                     // KrAd holds every app parameter; use it while the Photoshop block still agrees.
@@ -446,7 +457,7 @@ object PsdParser {
                     if (kind == LayerKind.ADJUSTMENT) {
                         val agrees = own != null && (adjustmentKey == null || fromPhotoshop == null ||
                             PsdAdjustmentMapper.encode(own, adjustmentKey)?.second?.let {
-                                PsdAdjustmentMapper.decode(adjustmentKey!!, it)
+                                PsdAdjustmentMapper.decode(adjustmentKey, it)
                             } == fromPhotoshop)
                         adjustment = if (agrees) own else fromPhotoshop
                         if (adjustment == null) {
@@ -473,6 +484,19 @@ object PsdParser {
                                 title = "Editable Type Layer: $layerName",
                                 detail = "Glyph shaping is read-only fallback; raster preview stays accurate when available.",
                                 tier = CompatibilityTier.FALLBACK
+                            )
+                        )
+                    }
+
+                    textState?.customFontName?.let { font ->
+                        notices.add(
+                            FallbackNotice(
+                                id = "font_$i",
+                                sourceFormat = "PSD/TySh",
+                                featureTag = "Font",
+                                title = "Font belum dicocokkan: $font",
+                                detail = "Teks ditampilkan dengan font pengganti. Nama font asli tetap disimpan untuk ekspor.",
+                                tier = CompatibilityTier.EMULATED
                             )
                         )
                     }
@@ -532,34 +556,97 @@ object PsdParser {
                     val lh = (rec.bottom - rec.top).coerceAtLeast(0)
                     val mw = (rec.maskRight - rec.maskLeft).coerceAtLeast(0)
                     val mh = (rec.maskBottom - rec.maskTop).coerceAtLeast(0)
-                    val shouldDecodeColor = depth == 8 && lw in 1..4096 && lh in 1..4096 &&
+                    val shouldDecodeColor = depth == 8 && lw > 0 && lh > 0 &&
+                        (lw.toLong() * lh.toLong()) <= MAX_LAYER_PIXELS &&
                         rec.kind != LayerKind.ADJUSTMENT && rec.kind != LayerKind.GROUP && rec.sectionType != 3
-                    val shouldDecodeMask = depth == 8 && rec.hasMask && mw in 1..4096 && mh in 1..4096
+                    val shouldDecodeMask = depth == 8 && rec.hasMask && mw > 0 && mh > 0 &&
+                        (mw.toLong() * mh.toLong()) <= MAX_MASK_PIXELS
+
+                    if (rec.kind != LayerKind.ADJUSTMENT && rec.kind != LayerKind.GROUP && rec.sectionType != 3) {
+                        if (depth != 8) {
+                            notices.add(
+                                FallbackNotice(
+                                    id = "psd_layer_depth_${rec.layerId ?: rec.name}",
+                                    sourceFormat = if (isPsb) "PSB" else "PSD",
+                                    featureTag = "Depth",
+                                    title = "Layer tidak dibaca pikselnya: ${rec.name}",
+                                    detail = "Bit depth $depth tidak didukung untuk decode piksel layer.",
+                                    tier = CompatibilityTier.FALLBACK
+                                )
+                            )
+                        } else if (lw > 0 && lh > 0 && !shouldDecodeColor) {
+                            notices.add(
+                                FallbackNotice(
+                                    id = "psd_layer_too_large_${rec.layerId ?: rec.name}",
+                                    sourceFormat = if (isPsb) "PSB" else "PSD",
+                                    featureTag = "Layer",
+                                    title = "Layer dilewati: ${rec.name}",
+                                    detail = "Ukuran layer ${lw}x${lh} melebihi batas memori.",
+                                    tier = CompatibilityTier.FALLBACK
+                                )
+                            )
+                        }
+                    }
+                    if (rec.hasMask && depth == 8 && mw > 0 && mh > 0 && !shouldDecodeMask) {
+                        notices.add(
+                            FallbackNotice(
+                                id = "psd_mask_too_large_${rec.layerId ?: rec.name}",
+                                sourceFormat = if (isPsb) "PSB" else "PSD",
+                                featureTag = "Mask",
+                                title = "Mask dilewati: ${rec.name}",
+                                detail = "Ukuran mask ${mw}x${mh} melebihi batas memori.",
+                                tier = CompatibilityTier.FALLBACK
+                            )
+                        )
+                    }
 
                     var decodedBmp: Bitmap? = null
                     var decodedMaskPlane: ByteArray? = null
 
+                    val channelsStart = r.position
+                    val channelsTotal = rec.channels.sumOf { it.length.toInt().coerceIn(0, r.remaining()) }
                     if (shouldDecodeColor || shouldDecodeMask) {
                         val channelPlanes = HashMap<Int, ByteArray>()
-                        for (ch in rec.channels) {
-                            val chStart = r.position
-                            val chLen = ch.length.toInt().coerceIn(0, r.remaining())
-                            if (chLen >= 2) {
-                                val comp = r.readUShort()
-                                val payload = r.readBytes((chLen - 2).coerceAtLeast(0))
-                                when {
-                                    shouldDecodeColor && ch.channelId in -1..2 -> {
-                                        channelPlanes[ch.channelId] = decodeChannelPlane(r, comp, payload, lw, lh)
-                                    }
-                                    shouldDecodeMask && ch.channelId == -2 -> {
-                                        decodedMaskPlane = decodeChannelPlane(r, comp, payload, mw, mh)
+                        var decodeError: String? = null
+                        try {
+                            for (ch in rec.channels) {
+                                val chStart = r.position
+                                val chLen = ch.length.toInt().coerceIn(0, r.remaining())
+                                if (chLen >= 2) {
+                                    val comp = r.readUShort()
+                                    val payload = r.readBytes((chLen - 2).coerceAtLeast(0))
+                                    when {
+                                        shouldDecodeColor && ch.channelId in -1..2 -> {
+                                            channelPlanes[ch.channelId] = decodeChannelPlane(r, comp, payload, lw, lh)
+                                        }
+                                        shouldDecodeMask && ch.channelId == -2 -> {
+                                            decodedMaskPlane = decodeChannelPlane(r, comp, payload, mw, mh)
+                                        }
                                     }
                                 }
+                                r.position = (chStart + chLen).coerceAtMost(r.size)
                             }
-                            r.position = (chStart + chLen).coerceAtMost(r.size)
+                            if (shouldDecodeColor) {
+                                decodedBmp = buildBitmapFromPlanes(channelPlanes, lw, lh, scale)
+                            }
+                        } catch (t: Throwable) {
+                            decodeError = t.message ?: t::class.simpleName
+                            decodedBmp = null
+                            decodedMaskPlane = null
+                        } finally {
+                            r.position = (channelsStart + channelsTotal).coerceAtMost(r.size)
                         }
-                        if (shouldDecodeColor) {
-                            decodedBmp = buildBitmapFromPlanes(channelPlanes, lw, lh, scale)
+                        if (decodeError != null) {
+                            notices.add(
+                                FallbackNotice(
+                                    id = "psd_layer_decode_failed_${rec.layerId ?: rec.name}",
+                                    sourceFormat = if (isPsb) "PSB" else "PSD",
+                                    featureTag = "Layer",
+                                    title = "Layer gagal dibaca: ${rec.name}",
+                                    detail = decodeError,
+                                    tier = CompatibilityTier.FALLBACK
+                                )
+                            )
                         }
                     } else {
                         for (ch in rec.channels) {
@@ -667,8 +754,21 @@ object PsdParser {
 
         // Merged Image Data Section (reference composite for pixel-diff validation!)
         var mergedBitmap: Bitmap? = null
-        if (depth == 8 && r.remaining() >= 2 && headerChannels >= 1 && docWidth <= 8192 && docHeight <= 8192) {
+        val compositeAllowed = depth == 8 && r.remaining() >= 2 && headerChannels >= 1 &&
+            (docWidth.toLong() * docHeight.toLong()) <= MAX_DOCUMENT_PIXELS
+        if (compositeAllowed) {
             mergedBitmap = decodeMergedImage(r, headerChannels.coerceAtMost(4), docWidth, docHeight, scale)
+        } else if (depth == 8 && r.remaining() >= 2 && headerChannels >= 1) {
+            notices.add(
+                FallbackNotice(
+                    id = "psd_composite_skipped",
+                    sourceFormat = if (isPsb) "PSB" else "PSD",
+                    featureTag = "Composite",
+                    title = "Composite referensi dilewati",
+                    detail = "Dokumen terlalu besar untuk menyimpan gambar gabungan referensi.",
+                    tier = CompatibilityTier.FALLBACK
+                )
+            )
         }
 
         // Fallback if PSD had no decoded layer pixels (e.g. flattened or 16-bit)
