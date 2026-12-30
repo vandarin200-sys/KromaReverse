@@ -157,6 +157,7 @@ import com.example.engine.shader.LayerStyleRenderer
 import com.example.engine.shader.TextRenderer
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -383,6 +384,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private data class StrokeInput(val x: Float, val y: Float, val pressure: Float = 1f)
     private var strokeInputChannel: kotlinx.coroutines.channels.Channel<StrokeInput>? = null
     private var strokeWorkerJob: kotlinx.coroutines.Job? = null
+
+    /** Frame pratinjau selama menggores; dibaca langsung oleh kanvas tanpa menyusun ulang layar. */
+    data class StrokeFrame(val docId: String, val bitmap: Bitmap)
+    val strokeFrame = androidx.compose.runtime.mutableStateOf<StrokeFrame?>(null)
+    private var strokePreviewCache: Pair<List<Any?>, com.example.engine.brush.StrokePreview>? = null
     private var lastEnqueuedStrokeNorm: Pair<Float, Float>? = null
     private var strokePreviewJob: kotlinx.coroutines.Job? = null
     private var lastLivePreviewMs: Long = 0L
@@ -1372,6 +1378,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         captureTimelapseFrameIfDue(doc.id, result.first)
                     }
                 }
+                // Hasil gabungan penuh menggantikan frame goresan, kecuali goresan baru sedang berjalan.
+                if (strokeInputChannel == null) strokeFrame.value = null
                 _uiState.update {
                     it.copy(
                         renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
@@ -1518,6 +1526,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTool(tool: CanvasTool) {
         if (tool != CanvasTool.PAN) commitFreeTransform()
+        if (tool != CanvasTool.BRUSH && tool != CanvasTool.ERASER && tool != CanvasTool.SMUDGE) strokePreviewCache = null
         cancelStudioFilterIfActive(showFeedback = false)
         val resolvedTool = when (tool) {
             CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
@@ -2561,7 +2570,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         // Start one stroke worker that lives for the whole gesture (bounded channel, single consumer).
         strokeInputChannel?.close()
         strokeWorkerJob?.cancel()
-        val channel = kotlinx.coroutines.channels.Channel<StrokeInput>(capacity = 128)
+        val channel = kotlinx.coroutines.channels.Channel<StrokeInput>(capacity = kotlinx.coroutines.channels.Channel.UNLIMITED)
         strokeInputChannel = channel
         strokeWorkerJob = viewModelScope.launch(brushStrokeDispatcher) {
             runStrokeWorker(channel)
@@ -2649,6 +2658,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * to trigger the long-press Pipet (Eyedropper), leaving zero dot and clean history.
      */
     fun cancelBrushStrokeForLoupe() {
+        strokeFrame.value = null
         strokeInputChannel?.close()
         strokeInputChannel = null
         strokeWorkerJob?.cancel()
@@ -2675,6 +2685,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Cancels the active stroke and rolls back any partially applied pixels. */
     fun cancelBrushStroke() {
+        strokeFrame.value = null
         strokeInputChannel?.close()
         strokeInputChannel = null
         strokeWorkerJob?.cancel()
@@ -2724,25 +2735,89 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runStrokeWorker(channel: kotlinx.coroutines.channels.Channel<StrokeInput>) {
         var prev: Pair<Float, Float>? = null
-        var isFirst = true
-        try {
-            for (input in channel) {
-                val cur = input.x to input.y
+        var preview: com.example.engine.brush.StrokePreview? = null
+        var prepared = false
+        for (input in channel) {
+            // Lukis semua titik yang sudah antre, lalu tampilkan satu frame saja.
+            val dirty = android.graphics.RectF()
+            var next: StrokeInput? = input
+            while (next != null) {
+                val cur = next.x to next.y
                 val start = prev ?: cur
                 paintLayerSegment(
                     x0Norm = start.first,
                     y0Norm = start.second,
                     x1Norm = cur.first,
                     y1Norm = cur.second,
-                    isFirstDab = isFirst && prev == null,
-                    pressure = input.pressure
-                )
+                    isFirstDab = prev == null,
+                    pressure = next.pressure
+                )?.let { dirty.union(it) }
                 prev = cur
-                isFirst = false
+                next = channel.tryReceive().getOrNull()
+            }
+            if (!prepared) {
+                prepared = true
+                preview = prepareStrokePreview()
+            }
+            coroutineContext.ensureActive()
+            val state = _uiState.value
+            val doc = state.document ?: continue
+            val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId }
+            val bitmap = layer?.bitmap
+            val live = preview
+            if (live != null && layer != null && bitmap != null) {
+                live.markDirty(dirty)
+                strokeFrame.value = StrokeFrame(doc.id, live.render(bitmap, layer.opacity * layer.fill))
+            } else {
+                // Buang frame goresan sebelumnya agar tidak menutupi pratinjau gabungan penuh.
+                strokeFrame.value = null
                 requestLivePreviewCoalesced()
             }
-        } catch (_: kotlinx.coroutines.CancellationException) {
-            throw kotlinx.coroutines.CancellationException()
+        }
+    }
+
+    /** Menggabung layer selain target satu kali; dipakai ulang selama layer lain tidak berubah. */
+    private suspend fun prepareStrokePreview(): com.example.engine.brush.StrokePreview? {
+        val state = _uiState.value
+        val doc = state.document ?: return null
+        val targetId = state.selectedLayerId ?: return null
+        if (state.diffHeatmapEnabled || state.activeTextEditor != null) return null
+        val split = com.example.engine.brush.planStrokeSplit(doc, targetId) ?: return null
+        val maxDim = adaptiveBudget.previewMaxDimHq
+        val maxPixels = minOf(adaptiveBudget.previewMaxPixelsHq, 4_000_000L)
+        val key: List<Any?> = listOf(doc.id, doc.width, doc.height, state.showFallbackWireframe) +
+            doc.layers.map { l ->
+                if (l.id == targetId) l.copy(bitmap = null)
+                else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
+            }
+        strokePreviewCache?.let { (cachedKey, cached) ->
+            if (cachedKey == key) return cached.also { it.invalidateAll() }
+        }
+        strokePreviewCache = null
+        return try {
+            val scale = com.example.engine.retouch.SelectionEngine.computeSmartPreviewScale(
+                doc.width, doc.height, maxDim = maxDim, maxPixels = maxPixels
+            )
+            val lutMap = state.luts.associateBy { it.id }
+            fun part(excluded: Set<String>?): Bitmap? = excluded?.let {
+                CompositorEngine.composite(
+                    doc = doc,
+                    lutCatalog = lutMap,
+                    maxDim = maxDim,
+                    showFallbackWireframe = state.showFallbackWireframe,
+                    excludedLayerIds = it,
+                    maxPixels = maxPixels
+                )
+            }
+            com.example.engine.brush.StrokePreview(
+                below = part(split.excludeForBelow),
+                above = part(split.excludeForAbove),
+                width = (doc.width * scale).toInt().coerceAtLeast(1),
+                height = (doc.height * scale).toInt().coerceAtLeast(1),
+                scale = scale
+            ).also { strokePreviewCache = key to it }
+        } catch (e: OutOfMemoryError) {
+            null
         }
     }
 
@@ -2774,13 +2849,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         y1Norm: Float,
         isFirstDab: Boolean,
         pressure: Float = 1f
-    ) {
+    ): android.graphics.RectF? {
         val state = _uiState.value
-        val doc = state.document ?: return
+        val doc = state.document ?: return null
         val targetIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
             .takeIf { it >= 0 }
             ?: doc.layers.indexOfLast { it.kind == LayerKind.RASTER }
-        if (targetIdx < 0) return
+        if (targetIdx < 0) return null
         val layer = doc.layers[targetIdx]
         val existing = layer.bitmap
         val workBmp = if (existing != null && existing.isMutable && !existing.isRecycled && existing.config == Bitmap.Config.ARGB_8888) {
@@ -2892,7 +2967,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         updatedLayers[targetIdx] = layer.copy(bitmap = workBmp)
         val updatedDoc = doc.copy(layers = updatedLayers)
         syncDocInState(updatedDoc, markDirty = true)
-        // Live preview is frame-coalesced by the stroke worker to avoid one full composite per segment.
+        // Area terlukis, diberi ruang untuk blur, semprotan, dan scatter.
+        val pad = strokeWidth * (3f + 2f * scatter) + 16f
+        val area = android.graphics.RectF()
+        segments.forEach { seg ->
+            area.union(
+                android.graphics.RectF(
+                    minOf(seg[0], seg[2]) - pad, minOf(seg[1], seg[3]) - pad,
+                    maxOf(seg[0], seg[2]) + pad, maxOf(seg[1], seg[3]) + pad
+                )
+            )
+        }
+        return area
     }
 
     /** Paints a soft interpolated stroke onto the selected layer's mask bitmap. */

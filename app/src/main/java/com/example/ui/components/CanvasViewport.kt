@@ -138,6 +138,7 @@ fun CanvasViewport(
     renderedBitmap: Bitmap?,
     beforeBitmap: Bitmap?,
     highResTileSource: Bitmap? = null,
+    liveFrame: () -> Bitmap? = { null },
     diffMetrics: PixelDiffMetrics?,
     activeTool: CanvasTool,
     compareSplitEnabled: Boolean,
@@ -568,10 +569,15 @@ fun CanvasViewport(
                     val isDraggingSplit = !downConsumedByOverlay && compareAtDown &&
                         abs(down.position.x - size.width * latestCompareFraction) < with(density) { 28.dp.toPx() }
                     val longPressTimeoutMs = 400L
-                    val longPressSlopPx = max(viewConfiguration.touchSlop * 1.1f, with(density) { 12.dp.toPx() })
                     val downNorm = screenToNorm(downPos, snap = false)
                     val downInsideDoc = downNorm != null && downNorm.first in 0f..1f && downNorm.second in 0f..1f
                     val isStrokeTool = toolAtDown == CanvasTool.BRUSH || toolAtDown == CanvasTool.ERASER || toolAtDown == CanvasTool.SMUDGE
+                    // Alat goresan mulai melukis lebih cepat daripada alat lain.
+                    val longPressSlopPx = if (isStrokeTool) {
+                        with(density) { 7.dp.toPx() }
+                    } else {
+                        max(viewConfiguration.touchSlop * 1.1f, with(density) { 12.dp.toPx() })
+                    }
                     val supportsLongPressLoupe = !downConsumedByOverlay && !isDraggingSplit && downInsideDoc &&
                         (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
@@ -1197,7 +1203,9 @@ fun CanvasViewport(
                     }
                 }
 
-                val canUseHighResTile = highResImageBitmap != null &&
+                // Dibaca di fase gambar, jadi frame goresan baru hanya menggambar ulang kanvas.
+                val live = liveFrame()?.takeIf { !it.isRecycled }
+                val canUseHighResTile = live == null && highResImageBitmap != null &&
                     highResTileSource != null &&
                     !highResTileSource.isRecycled &&
                     !compareSplitEnabled &&
@@ -1230,6 +1238,15 @@ fun CanvasViewport(
                             filterQuality = filterQuality
                         )
                     }
+                } else if (live != null) {
+                    drawImage(
+                        image = live.asImageBitmap(),
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(live.width, live.height),
+                        dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
+                        dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
+                        filterQuality = filterQuality
+                    )
                 } else if (renderedImageBitmap != null && renderedBitmap != null && !renderedBitmap.isRecycled) {
                     drawImage(
                         image = renderedImageBitmap,
