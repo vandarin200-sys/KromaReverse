@@ -2654,7 +2654,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val fadeFactor = if (state.brushStabilizer.forceFadeEnabled) {
             BrushStabilizer.startFadeFactor(brushStabilizerEngine.currentTraveledNorm, state.brushStabilizer)
         } else 1f
-        val strokeWidth = (state.activeBrushSizePx * (workBmp.width / 320f) * fadeFactor).coerceIn(1.2f, 260f)
+        val strokeWidth = (state.activeBrushSizePx * fadeFactor).coerceIn(1.2f, 260f)
         val opacity = (state.activeBrushOpacity * (0.35f + 0.65f * fadeFactor)).coerceIn(0.04f, 1f)
         val x0 = x0Norm * workBmp.width
         val y0 = y0Norm * workBmp.height
@@ -2753,7 +2753,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             fresh
         }
 
-        val strokeW = (state.activeBrushSizePx * (maskBmp.width / 320f)).coerceIn(4f, 220f)
+        val strokeW = (state.activeBrushSizePx).coerceIn(4f, 220f)
         val shade = if (reveal) 255 else 0
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb((state.activeBrushOpacity * 160f).toInt().coerceIn(20, 220), shade, shade, shade)
@@ -4904,7 +4904,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val workBmp = toneWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
             toneWorkingBitmap = it
         }
-        val radiusNorm = ((state.activeBrushSizePx / 320f) * 0.5f).coerceIn(0.015f, 0.28f)
+        val radiusNorm = ((state.activeBrushSizePx / doc.width.coerceAtLeast(1).toFloat()) * 0.5f).coerceIn(0.015f, 0.28f)
         val updated = ToneRetouchEngine.applyToneDab(
             target = workBmp,
             normX = nx,
@@ -6873,7 +6873,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             color = state.activeBrushColor
             alpha = (state.activeBrushOpacity * 255).toInt().coerceIn(1, 255)
             style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
-            strokeWidth = (state.activeBrushSizePx * (doc.width / 320f)).coerceIn(2f, 120f)
+            strokeWidth = (state.activeBrushSizePx).coerceIn(2f, 120f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -7834,7 +7834,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val target = doc.layers[idx]
         val srcBmp = target.bitmap?.takeIf { !it.isRecycled } ?: return
-        val strokeWidthPx = (state.activeBrushSizePx * (doc.width / 320f)).coerceAtLeast(1.5f)
+        val strokeWidthPx = (state.activeBrushSizePx).coerceAtLeast(1.5f)
         val strokeColor = state.activeBrushColor
         val opacity = state.activeBrushOpacity
 

@@ -190,7 +190,7 @@ fun VectorPathOverlay(
                 if (state.fillEnabled && state.closed && nodes.size >= 3) {
                     drawPath(path, previewColor)
                 } else {
-                    val drawW = (strokeWidthPx * (vt.docWidthPx / 320f)).coerceIn(2f, 60f)
+                    val drawW = (strokeWidthPx * (vt.docWidthPx / vt.docPixelWidth.coerceAtLeast(1).toFloat())).coerceAtLeast(1f)
                     drawPath(path, previewColor, style = Stroke(width = drawW, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
                 // Crisp guide outline so path stays visible even on matching color background

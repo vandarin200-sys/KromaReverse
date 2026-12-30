@@ -116,6 +116,7 @@ import com.example.engine.data.CustomFontRecord
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.BlendMode
+import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.CanvasTool
 import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.DrawerTab
@@ -1073,6 +1074,7 @@ private fun KromaStudioScreen(
                                     canRedo = state.canRedo,
                                     brushColor = state.activeBrushColor,
                                     brushSizePx = state.activeBrushSizePx,
+                                    brushPreset = state.brushes.firstOrNull { it.id == state.activeBrushId },
                                 showBrushSizePreview = showBrushSizePreview,
                                     brushOpacity = state.activeBrushOpacity,
                                     brushMaskMode = state.brushPaintMaskMode,
@@ -1412,6 +1414,7 @@ private fun KromaStudioScreen(
                                 canRedo = state.canRedo,
                                 brushColor = state.activeBrushColor,
                                 brushSizePx = state.activeBrushSizePx,
+                                    brushPreset = state.brushes.firstOrNull { it.id == state.activeBrushId },
                                 showBrushSizePreview = showBrushSizePreview,
                                 brushOpacity = state.activeBrushOpacity,
                                 brushMaskMode = state.brushPaintMaskMode,

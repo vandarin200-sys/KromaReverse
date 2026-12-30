@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -88,6 +89,8 @@ import com.example.engine.model.CanvasAppearanceSettings
 import com.example.engine.model.CanvasBackdropMode
 import com.example.engine.model.CanvasSelection
 import com.example.engine.model.CanvasTool
+import com.example.engine.model.BrushTipPreset
+import com.example.engine.model.BrushStyleKind
 import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.LoupeState
 import com.example.engine.model.PixelDiffMetrics
@@ -152,6 +155,7 @@ fun CanvasViewport(
     canRedo: Boolean = false,
     brushColor: Int = AndroidColor.BLACK,
     brushSizePx: Float = 3.0f,
+    brushPreset: BrushTipPreset? = null,
     showBrushSizePreview: Boolean = false,
     brushOpacity: Float = 1.0f,
     brushMaskMode: Boolean = false,
@@ -518,6 +522,24 @@ fun CanvasViewport(
             .onSizeChanged {
                 viewportSize = it
                 emitViewportTransform(it, zoom, panOffset, docW, docH)
+            }
+            .pointerInput(activeTool) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        when (event.type) {
+                            PointerEventType.Exit -> activeCursorScreen = null
+                            else -> {
+                                if (pressedCount <= 1) {
+                                    event.changes.firstOrNull()?.let { activeCursorScreen = it.position }
+                                } else {
+                                    activeCursorScreen = null
+                                }
+                            }
+                        }
+                    }
+                }
             }
             .pointerInput(docW, docH) {
                 awaitEachGesture {
@@ -1355,7 +1377,7 @@ fun CanvasViewport(
                 ) {
                     (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
                 } else {
-                    ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(2f, 120f)
+                    (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat()) * 0.5f).coerceAtLeast(0.5f)
                 }
                 val previewCenter = docRect.center
                 drawCircle(Color.Black.copy(alpha = 0.48f), previewRadius, previewCenter, style = Stroke(width = 3.dp.toPx()))
@@ -1377,7 +1399,7 @@ fun CanvasViewport(
                     ) {
                         (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
                     } else {
-                        ((brushSizePx * (docRect.width / 320f)) * 0.5f).coerceIn(6f, 120f)
+                        (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat()) * 0.5f).coerceAtLeast(0.5f)
                     }
                     val ringColor = when (activeTool) {
                         CanvasTool.REMOVE -> if (removeEraseMaskMode) Color(0xFF4CC9F0) else AccentCoral
@@ -1387,8 +1409,23 @@ fun CanvasViewport(
                         CanvasTool.SPONGE -> Color(0xFF80CBC4)
                         else -> AccentIvory
                     }
-                    drawCircle(color = Color.Black.copy(alpha = 0.52f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
-                    drawCircle(color = ringColor, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.25.dp.toPx()))
+                    val useShapePreview = (activeTool == CanvasTool.BRUSH || activeTool == CanvasTool.ERASER) && brushPreset != null
+                    val aspect = brushPreset?.aspectRatio?.coerceIn(0.16f, 1f) ?: 1f
+                    val nibAngle = brushPreset?.nibAngleDeg ?: 0f
+                    val shapeKind = brushPreset?.styleKind
+                    val rx = r
+                    val ry = (r * aspect).coerceAtLeast(0.5f)
+                    val isOval = useShapePreview && (shapeKind == BrushStyleKind.FLAT_BRUSH ||
+                        shapeKind == BrushStyleKind.CALLIGRAPHY || shapeKind == BrushStyleKind.MARKER)
+                    if (isOval) {
+                        withTransform({ rotate(degrees = nibAngle, pivot = Offset(ux, uy)) }) {
+                            drawOval(color = Color.Black.copy(alpha = 0.52f), topLeft = Offset(ux - rx, uy - ry), size = Size(rx * 2f, ry * 2f), style = Stroke(width = 2.4.dp.toPx()))
+                            drawOval(color = ringColor, topLeft = Offset(ux - rx, uy - ry), size = Size(rx * 2f, ry * 2f), style = Stroke(width = 1.25.dp.toPx()))
+                        }
+                    } else {
+                        drawCircle(color = Color.Black.copy(alpha = 0.52f), radius = r, center = Offset(ux, uy), style = Stroke(width = 2.4.dp.toPx()))
+                        drawCircle(color = ringColor, radius = r, center = Offset(ux, uy), style = Stroke(width = 1.25.dp.toPx()))
+                    }
                 }
             }
 
@@ -1504,7 +1541,7 @@ fun CanvasViewport(
                     CanvasTool.ELLIPSE_SELECT -> drawOval(AccentIvory, Offset(x0, y0), Size(w, h), style = Stroke(1.6.dp.toPx(), pathEffect = antsEffect))
                     CanvasTool.SHAPE -> {
                         val previewColor = Color(brushColor).copy(alpha = (brushOpacity * 0.85f).coerceIn(0.2f, 1f))
-                        val strokeW = (brushSizePx * (docRect.width / 320f)).coerceIn(2f, 80f)
+                        val strokeW = (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat())).coerceAtLeast(0.5f)
                         when (shapeDrawMode) {
                             ShapeDrawMode.RECT -> {
                                 if (shapeFilled) {
