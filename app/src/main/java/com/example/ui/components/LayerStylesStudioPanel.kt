@@ -298,6 +298,7 @@ fun LayerStylesStudioPanel(
                     }
                     StyleActionButton("Simpan Style", "style_save_btn", Modifier.height(40.dp)) { saveDialogOpen = true }
                     StyleActionButton("Rasterize", "style_rasterize_btn", Modifier.height(40.dp), onRasterize)
+                    StyleActionButton("Impor .asl", "style_import_asl_btn", Modifier.height(40.dp), onImportAsl)
                 }
             }
 
