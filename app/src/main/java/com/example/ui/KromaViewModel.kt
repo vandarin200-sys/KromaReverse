@@ -377,6 +377,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<KromaUiState> = _uiState.asStateFlow()
 
     private val adaptiveBudget = AdaptiveResourceManager.resolveBudget(application)
+    private val brushStrokeDispatcher = kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)
+    private var brushPaintJob: kotlinx.coroutines.Job? = null
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val textQueueUndoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
@@ -1346,7 +1348,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         maxDim = targetMaxDim,
                         showFallbackWireframe = wireframe,
                         excludedLayerIds = excludedIds,
-                        maxPixels = targetMaxPixels
+                        maxPixels = targetMaxPixels,
+                        job = coroutineContext[Job]
                     )
                     val hist = if (isLivePreview) null else CompositorEngine.computeHistogram(bmp)
                     val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
@@ -2529,7 +2532,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 bmp.getPixel(px, py)
             } else Color.TRANSPARENT
         }
-        paintLayerSegment(targetDoc, sx, sy, sx, sy, isFirstDab = true)
+        brushPaintJob = viewModelScope.launch(brushStrokeDispatcher) {
+            paintLayerSegment(sx, sy, sx, sy, isFirstDab = true)
+        }
     }
 
     /** Continues the active stroke smoothly from the previous normalized point. */
@@ -2564,17 +2569,24 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             paintMaskSegment(prev.first, prev.second, cx, cy)
             return
         }
-        paintLayerSegment(doc, prev.first, prev.second, cx, cy, isFirstDab = false)
+        brushPaintJob = viewModelScope.launch(brushStrokeDispatcher) {
+            paintLayerSegment(prev.first, prev.second, cx, cy, isFirstDab = false)
+        }
     }
 
     /** Finalizes the active stroke and triggers a crisp immediate composite refresh. */
     fun endBrushStroke() {
+        val job = brushPaintJob
+        brushPaintJob = null
         lastStrokeNorm = null
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
         brushStabilizerEngine.clear()
-        _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+        viewModelScope.launch {
+            job?.join()
+            _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+        }
     }
 
     /**
@@ -2582,6 +2594,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * to trigger the long-press Pipet (Eyedropper), leaving zero dot and clean history.
      */
     fun cancelBrushStrokeForLoupe() {
+        brushPaintJob?.cancel()
+        brushPaintJob = null
         val doc = _uiState.value.document
         val shouldRollback = strokeUndoRecorded && doc != null
         lastStrokeNorm = null
@@ -2623,7 +2637,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun paintLayerSegment(
-        doc: KromaDocument,
         x0Norm: Float,
         y0Norm: Float,
         x1Norm: Float,
@@ -2631,6 +2644,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         isFirstDab: Boolean
     ) {
         val state = _uiState.value
+        val doc = state.document ?: return
         val targetIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId && it.kind == LayerKind.RASTER }
             .takeIf { it >= 0 }
             ?: doc.layers.indexOfLast { it.kind == LayerKind.RASTER }
