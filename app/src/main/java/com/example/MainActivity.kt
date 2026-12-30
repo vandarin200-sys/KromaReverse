@@ -1298,7 +1298,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 62.dp, start = 10.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.leftBarOrder,
                                         state = toolbarRenderState,
@@ -1309,7 +1309,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 56.dp, bottom = 8.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.rightBarOrder,
                                         state = toolbarRenderState,
@@ -1638,7 +1638,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 62.dp, start = 10.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.leftBarOrder,
                                     state = toolbarRenderState,
@@ -1649,7 +1649,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 56.dp, bottom = 8.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.rightBarOrder,
                                     state = toolbarRenderState,

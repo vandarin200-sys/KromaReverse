@@ -1334,7 +1334,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val excludedIds = excludedOverride ?: setOfNotNull(
                     curState.activeTextEditor?.editingLayerId,
                     curState.transformingTextLayerId,
-                    curState.freeTransform?.takeIf { it.docId == doc.id }?.layerId
+                    curState.freeTransform?.takeIf { it.docId == doc.id && it.textSource == null }?.layerId
                 )
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
                 val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
@@ -6416,20 +6416,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             cancelFreeTransform()
             return
         }
-        val g = session.geometry
-        // Pergeseran masuk ke posisi teks; sisanya disimpan agar bisa diubah lagi.
-        val shape = g.copy(moveX = 0f, moveY = 0f)
+        pushHistory(doc, "Transformasi")
+        val next = withTextTransform(doc, session.layerId, ts, session.geometry)
+        syncDocInState(next, markDirty = true) { it.copy(freeTransform = null) }
+        scheduleRender(next, immediate = true)
+    }
+
+    /** Pergeseran masuk ke posisi teks; sisanya disimpan agar bisa diubah lagi. */
+    private fun withTextTransform(doc: KromaDocument, layerId: String, ts: TextBoxState, g: FreeTransformGeometry): KromaDocument {
         val nextText = ts.copy(
             centerNormX = ts.centerNormX + g.moveX / doc.width,
             centerNormY = ts.centerNormY + g.moveY / doc.height,
-            freeform = shape.takeUnless { it.isIdentity() }
+            freeform = g.copy(moveX = 0f, moveY = 0f).takeUnless { it.isIdentity() }
         )
-        pushHistory(doc, "Transformasi")
-        val next = doc.copy(layers = doc.layers.map { l ->
-            if (l.id != session.layerId) l else l.copy(textState = nextText)
-        })
-        syncDocInState(next, markDirty = true) { it.copy(freeTransform = null) }
-        scheduleRender(next, immediate = true)
+        return doc.copy(layers = doc.layers.map { l -> if (l.id != layerId) l else l.copy(textState = nextText) })
     }
 
     fun updateFreeTransform(geometry: FreeTransformGeometry) {
@@ -6437,6 +6437,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val session = s.freeTransform?.takeIf { !it.busy } ?: return@update s
             s.copy(freeTransform = session.copy(geometry = geometry))
         }
+        val session = _uiState.value.freeTransform ?: return
+        val ts = session.textSource ?: return
+        val doc = _uiState.value.document?.takeIf { it.id == session.docId } ?: return
+        scheduleRenderLive(withTextTransform(doc, session.layerId, ts, session.geometry))
     }
 
     fun setFreeTransformInterpolate(value: Boolean) {
