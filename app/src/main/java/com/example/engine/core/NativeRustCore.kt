@@ -510,7 +510,10 @@ object NativeRustCore {
         }
     }
 
-    /** Builds a single-style EngineData blob. See `jni_bridge/psd_text.rs` for [flags] bits. */
+    /**
+     * Builds an EngineData blob. See `jni_bridge/psd_text.rs` for [flags] bits.
+     * Optional parallel run arrays add per-run style overrides (UTF-16 run lengths).
+     */
     fun psdBuildEngineData(
         text: String,
         fontName: String,
@@ -519,13 +522,18 @@ object NativeRustCore {
         justification: Int,
         flags: Int,
         tracking: Float,
-        leadingPx: Float
+        leadingPx: Float,
+        runLengths: IntArray? = null,
+        runColors: IntArray? = null,
+        runSizes: FloatArray? = null,
+        runFlags: IntArray? = null
     ): ByteArray? {
         if (!isLoaded) return null
         return try {
             nativePsdBuildEngineData(
                 text.toByteArray(Charsets.UTF_8), fontName.toByteArray(Charsets.UTF_8),
-                sizePx, color, justification, flags, tracking, leadingPx
+                sizePx, color, justification, flags, tracking, leadingPx,
+                runLengths, runColors, runSizes, runFlags
             )
         } catch (_: UnsatisfiedLinkError) {
             null
@@ -773,6 +781,7 @@ object NativeRustCore {
     private external fun nativePsdTextStyle(engineData: ByteArray): ByteArray?
     private external fun nativePsdBuildEngineData(
         text: ByteArray, fontName: ByteArray, sizePx: Float, color: Int,
-        justification: Int, flags: Int, tracking: Float, leadingPx: Float
+        justification: Int, flags: Int, tracking: Float, leadingPx: Float,
+        runLengths: IntArray?, runColors: IntArray?, runSizes: FloatArray?, runFlags: IntArray?
     ): ByteArray?
 }

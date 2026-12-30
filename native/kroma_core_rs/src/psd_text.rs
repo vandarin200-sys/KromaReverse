@@ -186,6 +186,19 @@ pub fn parse(data: &[u8]) -> Option<Value> {
     }
 }
 
+/// One style run inside `StyleRun`: `length` UTF-16 code units with optional overrides.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextStyleRun {
+    pub length: usize,
+    /// 0xAARRGGBB
+    pub color: Option<u32>,
+    pub size: Option<f64>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+}
+
 /// Character style of a text layer. `None` means "not specified by the file".
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextStyle {
@@ -206,6 +219,22 @@ pub struct TextStyle {
     pub leading: Option<f64>,
     /// True when style runs differ, so the fields above describe only the first run.
     pub mixed: bool,
+    /// Per-run overrides in visual order (lengths are UTF-16 code units).
+    pub runs: Vec<TextStyleRun>,
+}
+
+fn parse_color(sheet: Option<&Value>, key: &str) -> Option<u32> {
+    sheet
+        .and_then(|s| s.get(key))
+        .and_then(|c| c.get("Values"))
+        .map(Value::items)
+        .filter(|v| v.len() == 4)
+        .map(|v| {
+            v.iter().fold(0u32, |acc, c| {
+                let byte = (c.number().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u32;
+                (acc << 8) | byte
+            })
+        })
 }
 
 /// Reads the first style run and paragraph of a parsed EngineData tree.
@@ -229,16 +258,34 @@ pub fn extract_style(root: &Value) -> TextStyle {
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
 
-    let color = field("FillColor")
-        .and_then(|c| c.get("Values"))
-        .map(Value::items)
-        .filter(|v| v.len() == 4)
-        .map(|v| {
-            v.iter().fold(0u32, |acc, c| {
-                let byte = (c.number().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u32;
-                (acc << 8) | byte
-            })
-        });
+    let color = parse_color(first, "FillColor");
+
+    let lengths: Vec<usize> = root
+        .path(&["EngineDict", "StyleRun", "RunLengthArray"])
+        .map(|arr| {
+            arr.items()
+                .iter()
+                .map(|v| v.number().unwrap_or(0.0).max(0.0) as usize)
+                .collect()
+        })
+        .unwrap_or_default();
+    let runs: Vec<TextStyleRun> = sheets
+        .iter()
+        .enumerate()
+        .map(|(i, sheet)| {
+            let sheet = *sheet;
+            let field = |key: &str| sheet.and_then(|s| s.get(key));
+            TextStyleRun {
+                length: lengths.get(i).copied().unwrap_or(0),
+                color: parse_color(sheet, "FillColor"),
+                size: field("FontSize").and_then(Value::number),
+                bold: field("FauxBold").and_then(Value::boolean),
+                italic: field("FauxItalic").and_then(Value::boolean),
+                underline: field("Underline").and_then(Value::boolean),
+                strikethrough: field("Strikethrough").and_then(Value::boolean),
+            }
+        })
+        .collect();
 
     let justification = root
         .path(&["EngineDict", "ParagraphRun", "RunArray"])
@@ -266,6 +313,7 @@ pub fn extract_style(root: &Value) -> TextStyle {
             field("Leading").and_then(Value::number)
         },
         mixed: sheets.windows(2).any(|pair| pair[0] != pair[1]),
+        runs,
     }
 }
 
@@ -315,6 +363,33 @@ pub fn style_json(data: &[u8]) -> Option<String> {
             fields.push(format!("\"{key}\":{v}"));
         }
     }
+    if !style.runs.is_empty() {
+        let items: Vec<String> = style
+            .runs
+            .iter()
+            .map(|r| {
+                let mut fs = vec![format!("\"length\":{}", r.length)];
+                if let Some(c) = r.color {
+                    fs.push(format!("\"color\":{c}"));
+                }
+                if let Some(s) = r.size {
+                    fs.push(format!("\"size\":{s}"));
+                }
+                for (key, value) in [
+                    ("bold", r.bold),
+                    ("italic", r.italic),
+                    ("underline", r.underline),
+                    ("strikethrough", r.strikethrough),
+                ] {
+                    if let Some(v) = value {
+                        fs.push(format!("\"{key}\":{v}"));
+                    }
+                }
+                format!("{{{}}}", fs.join(","))
+            })
+            .collect();
+        fields.push(format!("\"runs\":[{}]", items.join(",")));
+    }
     Some(format!("{{{}}}", fields.join(",")))
 }
 
@@ -340,11 +415,39 @@ pub fn build(text: &str, style: &TextStyle) -> Vec<u8> {
     let mut body = text.replace("\r\n", "\r").replace('\n', "\r");
     body.push('\r');
     let length = body.encode_utf16().count();
-    let size = style.size.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(12.0);
-    let color = style.color.unwrap_or(0xFF00_0000);
-    let channel = |shift: u32| f64::from((color >> shift) & 0xFF) / 255.0;
+    let base_size = style.size.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(12.0);
+    let base_color = style.color.unwrap_or(0xFF00_0000);
     let flag = |v: Option<bool>| v.unwrap_or(false);
     let leading = style.leading.filter(|l| l.is_finite() && *l > 0.0);
+
+    let sheet_bytes = |run: Option<&TextStyleRun>| -> String {
+        let size = run
+            .and_then(|r| r.size)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(base_size);
+        let color = run.and_then(|r| r.color).unwrap_or(base_color);
+        let channel = |shift: u32| f64::from((color >> shift) & 0xFF) / 255.0;
+        let bold = run.and_then(|r| r.bold).unwrap_or(flag(style.bold));
+        let italic = run.and_then(|r| r.italic).unwrap_or(flag(style.italic));
+        let underline = run.and_then(|r| r.underline).unwrap_or(flag(style.underline));
+        let strike = run
+            .and_then(|r| r.strikethrough)
+            .unwrap_or(flag(style.strikethrough));
+        format!(
+            "/StyleSheet << /StyleSheetData << /Font 0 \
+             /FontSize {size:.4} /FauxBold {bold} /FauxItalic {italic} /AutoLeading {} /Leading {:.4} \
+             /Tracking {} /Underline {underline} /Strikethrough {strike} /FontCaps {} \
+             /FillColor << /Type 1 /Values [ {:.6} {:.6} {:.6} {:.6} ] >> >> >>",
+            leading.is_none(),
+            leading.unwrap_or(size * 1.2),
+            style.tracking.filter(|t| t.is_finite()).unwrap_or(0.0).round() as i64,
+            if flag(style.all_caps) { 2 } else { 0 },
+            channel(24),
+            channel(16),
+            channel(8),
+            channel(0),
+        )
+    };
 
     let mut out = Vec::new();
     out.extend_from_slice(b"\n\n<<\n/EngineDict <<\n/Editor << /Text ");
@@ -358,28 +461,52 @@ pub fn build(text: &str, style: &TextStyle) -> Vec<u8> {
         )
         .as_bytes(),
     );
-    out.extend_from_slice(
-        format!(
-            "/StyleRun <<\n/RunArray [ << /StyleSheet << /StyleSheetData << /Font 0 \
-             /FontSize {size:.4} /FauxBold {} /FauxItalic {} /AutoLeading {} /Leading {:.4} \
-             /Tracking {} /Underline {} /Strikethrough {} /FontCaps {} \
-             /FillColor << /Type 1 /Values [ {:.6} {:.6} {:.6} {:.6} ] >> >> >> >> ]\n\
-             /RunLengthArray [ {length} ]\n/IsJoinable 2\n>>\n>>\n",
-            flag(style.bold),
-            flag(style.italic),
-            leading.is_none(),
-            leading.unwrap_or(size * 1.2),
-            style.tracking.filter(|t| t.is_finite()).unwrap_or(0.0).round() as i64,
-            flag(style.underline),
-            flag(style.strikethrough),
-            if flag(style.all_caps) { 2 } else { 0 },
-            channel(24),
-            channel(16),
-            channel(8),
-            channel(0),
-        )
-        .as_bytes(),
-    );
+    if style.runs.is_empty() {
+        out.extend_from_slice(
+            format!(
+                "/StyleRun <<\n/RunArray [ << {} >> ]\n\
+                 /RunLengthArray [ {length} ]\n/IsJoinable 2\n>>\n>>\n",
+                sheet_bytes(None),
+            )
+            .as_bytes(),
+        );
+    } else {
+        let mut adjusted: Vec<(usize, Option<&TextStyleRun>)> = Vec::new();
+        let mut rem = length;
+        for run in &style.runs {
+            if rem == 0 {
+                break;
+            }
+            let take = run.length.min(rem);
+            if take > 0 {
+                adjusted.push((take, Some(run)));
+                rem -= take;
+            }
+        }
+        if rem > 0 {
+            if let Some(last) = adjusted.last_mut() {
+                last.0 += rem;
+            } else {
+                adjusted.push((rem, None));
+            }
+        }
+        let mut sheets = String::new();
+        let mut lens = Vec::with_capacity(adjusted.len());
+        for (len, run) in &adjusted {
+            sheets.push_str("<< ");
+            sheets.push_str(&sheet_bytes(*run));
+            sheets.push_str(" >> ");
+            lens.push(len.to_string());
+        }
+        out.extend_from_slice(
+            format!(
+                "/StyleRun <<\n/RunArray [ {sheets}]\n\
+                 /RunLengthArray [ {} ]\n/IsJoinable 2\n>>\n>>\n",
+                lens.join(" "),
+            )
+            .as_bytes(),
+        );
+    }
     out.extend_from_slice(b"/ResourceDict <<\n/FontSet [ << /Name ");
     push_string(&mut out, style.font.as_deref().unwrap_or("ArialMT"));
     out.extend_from_slice(b" /Script 0 /FontType 1 /Synthetic 0 >> ]\n>>\n>>");
@@ -434,12 +561,15 @@ mod tests {
             tracking: Some(50.0),
             leading: Some(46.0),
             mixed: false,
+            runs: vec![],
         };
         // Includes parentheses, a backslash, CJK, Arabic, Hangul and a surrogate pair.
         let text = "a(b)\\ 漢字 العربية 한글 😀\nbaris dua";
         let data = build(text, &style);
         let root = parse(&data).unwrap();
-        assert_eq!(extract_style(&root), style);
+        let mut got = extract_style(&root);
+        got.runs.clear();
+        assert_eq!(got, style);
         let stored = root.path(&["EngineDict", "Editor", "Text"]).unwrap();
         assert_eq!(stored.text().unwrap(), format!("{}\r", text.replace('\n', "\r")));
         let run_length = root.path(&["EngineDict", "StyleRun", "RunLengthArray"]).unwrap();
@@ -458,6 +588,51 @@ mod tests {
         assert!(parse("[".repeat(10_000).as_bytes()).is_none());
         assert!(parse(format!("<< /a {}", "[".repeat(10_000)).as_bytes()).is_none());
         assert!(parse(format!("<< /a [ {} ] >>", "1 ".repeat(MAX_NODES)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn reads_multiple_style_runs_with_overrides() {
+        let data = photoshop_like("12.0");
+        let style = extract_style(&parse(&data).unwrap());
+        assert_eq!(style.runs.len(), 2);
+        assert_eq!(style.runs[0].length, 2);
+        assert_eq!(style.runs[0].color, Some(0xFFFF_8000));
+        assert_eq!(style.runs[0].size, Some(36.0));
+        assert_eq!(style.runs[0].bold, Some(true));
+        assert_eq!(style.runs[1].length, 3);
+        assert_eq!(style.runs[1].color, None);
+        assert_eq!(style.runs[1].size, Some(12.0));
+        let json = style_json(&data).unwrap();
+        assert!(json.contains(r#""runs":[{"length":2,"color":4294934528,"size":36,"bold":true"#), "{json}");
+        assert!(json.contains(r#"{"length":3,"size":12}"#), "{json}");
+    }
+
+    #[test]
+    fn build_multiple_runs_round_trips_color_and_size() {
+        let style = TextStyle {
+            size: Some(40.0),
+            color: Some(0xFF11_1214),
+            runs: vec![
+                TextStyleRun { length: 2, color: Some(0xFFFF_0000), size: None, bold: Some(true), ..Default::default() },
+                TextStyleRun { length: 3, color: Some(0xFF00_FF00), size: Some(24.0), italic: Some(true), ..Default::default() },
+            ],
+            ..TextStyle::default()
+        };
+        let data = build("ab\ncd", &style);
+        let root = parse(&data).unwrap();
+        let extracted = extract_style(&root);
+        let text_len = root.path(&["EngineDict", "Editor", "Text"]).unwrap().text().unwrap().encode_utf16().count();
+        // Runs must cover the whole body including trailing CR; "ab\n" is 3 units, so first run keeps 2 and second gets the rest.
+        assert_eq!(extracted.runs.len(), 2);
+        assert_eq!(extracted.runs[0].length, 2);
+        assert_eq!(extracted.runs[1].length, text_len - 2);
+        assert_eq!(extracted.runs[0].color, Some(0xFFFF_0000));
+        assert_eq!(extracted.runs[0].bold, Some(true));
+        assert_eq!(extracted.runs[1].color, Some(0xFF00_FF00));
+        assert_eq!(extracted.runs[1].size, Some(24.0));
+        assert_eq!(extracted.runs[1].italic, Some(true));
+        assert_eq!(extracted.size, Some(40.0));
+        assert_eq!(extracted.bold, Some(true));
     }
 
     #[test]

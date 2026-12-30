@@ -377,6 +377,7 @@ object ProjectRepository {
                     if (span.bold != null) put("bold", span.bold)
                     if (span.italic != null) put("italic", span.italic)
                     if (span.textColor != null) put("textColor", span.textColor)
+                    if (span.strokeColor != null) put("strokeColor", span.strokeColor)
                     put("fontSizeScale", span.fontSizeScale.toDouble())
                 })
             }
@@ -452,7 +453,8 @@ object ProjectRepository {
                             bold = if (s.has("bold")) s.optBoolean("bold", false) else null,
                             italic = if (s.has("italic")) s.optBoolean("italic", false) else null,
                             textColor = if (s.has("textColor")) s.optInt("textColor") else null,
-                            fontSizeScale = s.optDouble("fontSizeScale", 1.0).toFloat()
+                            fontSizeScale = s.optDouble("fontSizeScale", 1.0).toFloat(),
+                            strokeColor = if (s.has("strokeColor")) s.optInt("strokeColor") else null
                         )
                     )
                 }

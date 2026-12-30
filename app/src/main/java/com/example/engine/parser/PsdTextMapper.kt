@@ -5,6 +5,7 @@ import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
+import com.example.engine.text.TextConditionalSpan
 import org.json.JSONObject
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -75,6 +76,62 @@ object PsdTextMapper {
                 boxWidthNorm = (width / docWidth).coerceIn(0.05f, 1f)
             )
         }
+        // Per-run overrides (color, size, bold, italic) become inline spans so mixed
+        // formatting from Photoshop renders per character instead of one flat style.
+        val baseColor = if (style.has("color")) style.getLong("color").toInt() else null
+        val spans = spansFromRuns(
+            runs = style.optJSONArray("runs"),
+            textLength = state.text.length,
+            baseColor = baseColor,
+            baseSize = size,
+            baseBold = state.bold || state.fontWeight >= 600,
+            baseItalic = state.italic
+        )
+        state = state.copy(styledSpans = spans)
         return Result(state, style.optBoolean("mixed", false))
+    }
+
+    /** Converts Photoshop `runs` JSON entries (UTF-16 lengths) into inline spans. */
+    internal fun spansFromRuns(
+        runs: org.json.JSONArray?,
+        textLength: Int,
+        baseColor: Int?,
+        baseSize: Float,
+        baseBold: Boolean,
+        baseItalic: Boolean
+    ): List<TextConditionalSpan> {
+        if (runs == null || textLength <= 0) return emptyList()
+        val spans = ArrayList<TextConditionalSpan>()
+        var cursor = 0
+        for (i in 0 until runs.length()) {
+            val run = runs.optJSONObject(i) ?: continue
+            val len = run.optInt("length", 0)
+            if (len <= 0) continue
+            val start = cursor
+            val end = (cursor + len).coerceAtMost(textLength)
+            cursor += len
+            if (end <= start) continue
+            val runColor = if (run.has("color")) run.getLong("color").toInt() else null
+            val runSize = run.optDouble("size", 0.0).toFloat()
+            val runBold = if (run.has("bold")) run.optBoolean("bold", false) else null
+            val runItalic = if (run.has("italic")) run.optBoolean("italic", false) else null
+            val colorDiff = runColor != null && runColor != baseColor
+            val sizeDiff = runSize > 0f && baseSize > 0f && kotlin.math.abs(runSize - baseSize) > 0.01f
+            val boldDiff = runBold != null && runBold != baseBold
+            val italicDiff = runItalic != null && runItalic != baseItalic
+            if (colorDiff || sizeDiff || boldDiff || italicDiff) {
+                spans.add(
+                    TextConditionalSpan(
+                        start = start,
+                        end = end,
+                        bold = if (boldDiff) runBold else null,
+                        italic = if (italicDiff) runItalic else null,
+                        textColor = if (colorDiff) runColor else null,
+                        fontSizeScale = if (sizeDiff) (runSize / baseSize).coerceIn(0.4f, 2.5f) else 1f
+                    )
+                )
+            }
+        }
+        return spans
     }
 }

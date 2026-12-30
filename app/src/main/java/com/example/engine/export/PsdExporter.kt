@@ -17,6 +17,7 @@ import com.example.engine.parser.AtnAslWriter
 import com.example.engine.parser.PsdTextMapper
 import com.example.engine.shader.CompositorEngine
 import com.example.engine.shader.TextRenderer
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -894,6 +895,7 @@ object PsdExporter {
 
     fun textStateToJson(ts: TextBoxState): JSONObject = JSONObject().apply {
         put("id", ts.id)
+        if (ts.editingLayerId != null) put("editingLayerId", ts.editingLayerId)
         put("text", ts.text)
         put("centerNormX", ts.centerNormX.toDouble())
         put("centerNormY", ts.centerNormY.toDouble())
@@ -936,11 +938,37 @@ object PsdExporter {
         put("letterSpacing", ts.letterSpacing.toDouble())
         put("lineHeightMul", ts.lineHeightMul.toDouble())
         put("paragraphSpacingPx", ts.paragraphSpacingPx.toDouble())
+        put("warpStyle", ts.warpStyle.name)
+        put("warpBend", ts.warpBend.toDouble())
+        put("warpHorizontalDistort", ts.warpHorizontalDistort.toDouble())
+        put("warpVerticalDistort", ts.warpVerticalDistort.toDouble())
+        put("kerning", ts.kerning.toDouble())
+        put("baselineShiftPx", ts.baselineShiftPx.toDouble())
+        put("antiAlias", ts.antiAlias)
+        put("ligatures", ts.ligatures)
         put("activeTab", ts.activeTab.name)
+        if (ts.sourceQueueLineIndex != null) put("sourceQueueLineIndex", ts.sourceQueueLineIndex)
+        if (ts.detectedPrefixLabel != null) put("detectedPrefixLabel", ts.detectedPrefixLabel)
+        put("styledSpans", JSONArray().apply {
+            ts.styledSpans.forEach { span ->
+                put(JSONObject().apply {
+                    put("start", span.start)
+                    put("end", span.end)
+                    if (span.styleTag != null) put("styleTag", span.styleTag)
+                    if (span.stylePresetId != null) put("stylePresetId", span.stylePresetId)
+                    if (span.bold != null) put("bold", span.bold)
+                    if (span.italic != null) put("italic", span.italic)
+                    if (span.textColor != null) put("textColor", span.textColor)
+                    if (span.strokeColor != null) put("strokeColor", span.strokeColor)
+                    put("fontSizeScale", span.fontSizeScale.toDouble())
+                })
+            }
+        })
     }
 
     fun textStateFromJson(obj: JSONObject): TextBoxState = TextBoxState(
         id = obj.optString("id", UUID.randomUUID().toString()),
+        editingLayerId = obj.optString("editingLayerId", "").ifBlank { null },
         text = obj.optString("text", ""),
         centerNormX = obj.optDouble("centerNormX", 0.5).toFloat(),
         centerNormY = obj.optDouble("centerNormY", 0.42).toFloat(),
@@ -986,8 +1014,40 @@ object PsdExporter {
         letterSpacing = obj.optDouble("letterSpacing", 0.0).toFloat(),
         lineHeightMul = obj.optDouble("lineHeightMul", 1.15).toFloat(),
         paragraphSpacingPx = obj.optDouble("paragraphSpacingPx", 0.0).toFloat(),
+        warpStyle = runCatching { com.example.engine.model.TextWarpStyle.valueOf(obj.optString("warpStyle", "NONE")) }
+            .getOrDefault(com.example.engine.model.TextWarpStyle.NONE),
+        warpBend = obj.optDouble("warpBend", 0.45).toFloat(),
+        warpHorizontalDistort = obj.optDouble("warpHorizontalDistort", 0.0).toFloat(),
+        warpVerticalDistort = obj.optDouble("warpVerticalDistort", 0.0).toFloat(),
+        kerning = obj.optDouble("kerning", 0.0).toFloat(),
+        baselineShiftPx = obj.optDouble("baselineShiftPx", 0.0).toFloat(),
+        antiAlias = obj.optBoolean("antiAlias", true),
+        ligatures = obj.optBoolean("ligatures", true),
         activeTab = runCatching { TextPanelTab.valueOf(obj.optString("activeTab", "TEXT")) }
-            .getOrDefault(TextPanelTab.TEXT)
+            .getOrDefault(TextPanelTab.TEXT),
+        sourceQueueLineIndex = if (obj.has("sourceQueueLineIndex") && !obj.isNull("sourceQueueLineIndex"))
+            obj.optInt("sourceQueueLineIndex") else null,
+        detectedPrefixLabel = obj.optString("detectedPrefixLabel", "").ifBlank { null },
+        styledSpans = obj.optJSONArray("styledSpans")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    add(
+                        com.example.engine.text.TextConditionalSpan(
+                            start = s.optInt("start", 0),
+                            end = s.optInt("end", 0),
+                            styleTag = s.optString("styleTag", "").ifBlank { null },
+                            stylePresetId = s.optString("stylePresetId", "").ifBlank { null },
+                            bold = if (s.has("bold")) s.optBoolean("bold", false) else null,
+                            italic = if (s.has("italic")) s.optBoolean("italic", false) else null,
+                            textColor = if (s.has("textColor")) s.optInt("textColor") else null,
+                            fontSizeScale = s.optDouble("fontSizeScale", 1.0).toFloat(),
+                            strokeColor = if (s.has("strokeColor")) s.optInt("strokeColor") else null
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
     )
 
     // ---------- Photoshop Type Layer (TySh) encoding ----------
@@ -1084,6 +1144,65 @@ object PsdExporter {
         return bos.toByteArray()
     }
 
+    internal data class StyleRunArrays(
+        val lengths: IntArray,
+        val colors: IntArray,
+        val sizes: FloatArray,
+        val flags: IntArray
+    )
+
+    /**
+     * Splits `ts.text` (UTF-16 code units) into style runs that carry the inline span
+     * colors, size scales, bold and italic so Photoshop keeps per-character formatting.
+     * Returns null when no span changes the base style.
+     */
+    internal fun buildStyleRunArrays(ts: TextBoxState, sizePx: Float): StyleRunArrays? {
+        val textLen = ts.text.length
+        if (textLen <= 0 || ts.styledSpans.isEmpty()) return null
+        val spans = ts.styledSpans.filter { it.end > it.start && it.start < textLen }
+            .map { it.copy(start = it.start.coerceIn(0, textLen), end = it.end.coerceIn(0, textLen)) }
+        if (spans.isEmpty()) return null
+        val bounds = sortedSetOf(0, textLen)
+        spans.forEach { bounds.add(it.start); bounds.add(it.end) }
+        val b = bounds.toList()
+        val lengths = ArrayList<Int>()
+        val colors = ArrayList<Int>()
+        val sizes = ArrayList<Float>()
+        val flags = ArrayList<Int>()
+        var differs = false
+        for (i in 0 until b.lastIndex) {
+            val s = b[i]
+            val e = b[i + 1]
+            if (e <= s) continue
+            var color = ts.textColor
+            var size = sizePx
+            var bold = ts.bold
+            var italic = ts.italic
+            for (span in spans) {
+                if (span.start <= s && span.end >= e) {
+                    span.textColor?.let { color = it }
+                    if (span.fontSizeScale != 1f && span.fontSizeScale in 0.4f..2.5f) size = sizePx * span.fontSizeScale
+                    span.bold?.let { bold = it }
+                    span.italic?.let { italic = it }
+                }
+            }
+            if (color != ts.textColor || kotlin.math.abs(size - sizePx) > 0.01f || bold != ts.bold || italic != ts.italic) {
+                differs = true
+            }
+            lengths.add(e - s)
+            colors.add(color)
+            sizes.add(size)
+            flags.add(
+                (if (bold) 1 else 0) or
+                    (if (italic) 2 else 0) or
+                    (if (ts.underline) 4 else 0) or
+                    (if (ts.strikethrough) 8 else 0)
+            )
+        }
+        if (!differs || lengths.isEmpty()) return null
+        return StyleRunArrays(lengths.toIntArray(), colors.toIntArray(), sizes.toFloatArray(), flags.toIntArray())
+    }
+
     /** Null when the native core is unavailable (JVM unit tests). */
     private fun buildEngineData(ts: TextBoxState, sizePx: Float): ByteArray? {
         val flags = (if (ts.bold) 1 else 0) or
@@ -1091,6 +1210,7 @@ object PsdExporter {
             (if (ts.underline) 4 else 0) or
             (if (ts.strikethrough) 8 else 0) or
             (if (ts.allCaps) 16 else 0)
+        val runs = buildStyleRunArrays(ts, sizePx)
         return com.example.engine.core.NativeRustCore.psdBuildEngineData(
             text = ts.text,
             fontName = ts.customFontName?.ifBlank { null } ?: "ArialMT",
@@ -1103,7 +1223,11 @@ object PsdExporter {
             },
             flags = flags,
             tracking = ts.letterSpacing * 1000f,
-            leadingPx = sizePx * ts.lineHeightMul * PsdTextMapper.AUTO_LEADING
+            leadingPx = sizePx * ts.lineHeightMul * PsdTextMapper.AUTO_LEADING,
+            runLengths = runs?.lengths,
+            runColors = runs?.colors,
+            runSizes = runs?.sizes,
+            runFlags = runs?.flags
         )
     }
 }

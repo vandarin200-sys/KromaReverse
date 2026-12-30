@@ -78,7 +78,8 @@ data class TextConditionalSpan(
     val bold: Boolean? = null,
     val italic: Boolean? = null,
     val textColor: Int? = null,
-    val fontSizeScale: Float = 1f
+    val fontSizeScale: Float = 1f,
+    val strokeColor: Int? = null
 )
 
 data class TextScriptLine(
