@@ -155,8 +155,8 @@ jobs:
               TAG="v1.0.1"
             else
               IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
-              if [ "$PATCH" -ge 10 ]; then
-                # Patch dibatasi sampai 10; berikutnya naik minor dan mulai lagi dari 1.
+              if [ "$PATCH" -ge 100 ]; then
+                # Patch dibatasi sampai 100; berikutnya naik minor dan mulai lagi dari 1.
                 TAG="v${MAJOR}.$((MINOR + 1)).1"
               else
                 TAG="v${MAJOR}.${MINOR}.$((PATCH + 1))"
