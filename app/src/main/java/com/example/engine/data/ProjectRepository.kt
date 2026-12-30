@@ -326,6 +326,8 @@ object ProjectRepository {
         put("rotationDeg", ts.rotationDeg.toDouble())
         put("scaleX", ts.scaleX.toDouble())
         put("scaleY", ts.scaleY.toDouble())
+        put("skewX", ts.skewX.toDouble())
+        put("skewY", ts.skewY.toDouble())
         put("lockAspectRatio", ts.lockAspectRatio)
         put("opacity", ts.opacity.toDouble())
         put("visible", ts.visible)
@@ -385,6 +387,8 @@ object ProjectRepository {
         rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
         scaleX = o.optDouble("scaleX", 1.0).toFloat(),
         scaleY = o.optDouble("scaleY", 1.0).toFloat(),
+        skewX = o.optDouble("skewX", 0.0).toFloat(),
+        skewY = o.optDouble("skewY", 0.0).toFloat(),
         lockAspectRatio = o.optBoolean("lockAspectRatio", true),
         opacity = o.optDouble("opacity", 1.0).toFloat(),
         visible = o.optBoolean("visible", true),

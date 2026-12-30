@@ -452,6 +452,8 @@ data class TextBoxState(
     val rotationDeg: Float = 0f,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
+    val skewX: Float = 0f,
+    val skewY: Float = 0f,
     val lockAspectRatio: Boolean = true,
     val opacity: Float = 1f,
     val visible: Boolean = true,
@@ -505,7 +507,9 @@ data class TextBoxState(
             centerY = docRectTop + centerNormY * docRectH,
             rotationDeg = rotationDeg,
             scaleX = scaleX,
-            scaleY = scaleY
+            scaleY = scaleY,
+            skewX = skewX,
+            skewY = skewY
         )
 
     fun layerDisplayName(fallback: String = "Teks"): String {

@@ -929,6 +929,8 @@ object PsdExporter {
         put("rotationDeg", ts.rotationDeg.toDouble())
         put("scaleX", ts.scaleX.toDouble())
         put("scaleY", ts.scaleY.toDouble())
+        put("skewX", ts.skewX.toDouble())
+        put("skewY", ts.skewY.toDouble())
         put("lockAspectRatio", ts.lockAspectRatio)
         put("opacity", ts.opacity.toDouble())
         put("visible", ts.visible)
@@ -988,6 +990,8 @@ object PsdExporter {
         rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat(),
         scaleX = obj.optDouble("scaleX", 1.0).toFloat(),
         scaleY = obj.optDouble("scaleY", 1.0).toFloat(),
+        skewX = obj.optDouble("skewX", 0.0).toFloat(),
+        skewY = obj.optDouble("skewY", 0.0).toFloat(),
         lockAspectRatio = obj.optBoolean("lockAspectRatio", true),
         opacity = obj.optDouble("opacity", 1.0).toFloat(),
         visible = obj.optBoolean("visible", true),

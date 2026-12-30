@@ -173,8 +173,96 @@ object PerspectiveTransformEngine {
     }
 
     /**
-     * Checks strict clockwise convexity so Matrix.setPolyToPoly never folds or degenerates.
+     * Moves one edge (0=top, 1=right, 2=bottom, 3=left) by delta (dx, dy) in normalized
+     * document coordinates according to [mode]. Rejects drags that would invert or fold the quad.
      */
+    fun applyEdgeDrag(
+        current: QuadCornersNorm,
+        edgeIndex: Int,
+        dx: Float,
+        dy: Float,
+        mode: QuadTransformMode
+    ): QuadCornersNorm {
+        val clamp = { v: Float -> v.coerceIn(-0.45f, 1.45f) }
+        val next = when (mode) {
+            QuadTransformMode.DISTORT -> when (edgeIndex) {
+                0 -> current.copy(
+                    tl = clamp(current.tl.first + dx) to clamp(current.tl.second + dy),
+                    tr = clamp(current.tr.first + dx) to clamp(current.tr.second + dy)
+                )
+                1 -> current.copy(
+                    tr = clamp(current.tr.first + dx) to clamp(current.tr.second + dy),
+                    br = clamp(current.br.first + dx) to clamp(current.br.second + dy)
+                )
+                2 -> current.copy(
+                    bl = clamp(current.bl.first + dx) to clamp(current.bl.second + dy),
+                    br = clamp(current.br.first + dx) to clamp(current.br.second + dy)
+                )
+                else -> current.copy(
+                    tl = clamp(current.tl.first + dx) to clamp(current.tl.second + dy),
+                    bl = clamp(current.bl.first + dx) to clamp(current.bl.second + dy)
+                )
+            }
+
+            QuadTransformMode.PERSPECTIVE -> when (edgeIndex) {
+                0, 2 -> {
+                    val vertical = edgeIndex == 0
+                    if (vertical) {
+                        current.copy(
+                            tl = clamp(current.tl.first + dx) to current.tl.second,
+                            tr = clamp(current.tr.first - dx) to current.tr.second
+                        )
+                    } else {
+                        current.copy(
+                            bl = clamp(current.bl.first + dx) to current.bl.second,
+                            br = clamp(current.br.first - dx) to current.br.second
+                        )
+                    }
+                }
+                else -> {
+                    val horizontal = edgeIndex == 1
+                    if (horizontal) {
+                        current.copy(
+                            tr = current.tr.first to clamp(current.tr.second + dy),
+                            br = current.br.first to clamp(current.br.second - dy)
+                        )
+                    } else {
+                        current.copy(
+                            tl = current.tl.first to clamp(current.tl.second + dy),
+                            bl = current.bl.first to clamp(current.bl.second - dy)
+                        )
+                    }
+                }
+            }
+
+            QuadTransformMode.SKEW -> when (edgeIndex) {
+                0, 2 -> current.copy(
+                    tl = clamp(current.tl.first + dx) to current.tl.second,
+                    tr = clamp(current.tr.first + dx) to current.tr.second,
+                    bl = if (edgeIndex == 2) clamp(current.bl.first + dx) to current.bl.second else current.bl,
+                    br = if (edgeIndex == 2) clamp(current.br.first + dx) to current.br.second else current.br
+                )
+                else -> current.copy(
+                    tl = current.tl.first to clamp(current.tl.second + dy),
+                    bl = current.bl.first to clamp(current.bl.second + dy),
+                    tr = if (edgeIndex == 1) current.tr.first to clamp(current.tr.second + dy) else current.tr,
+                    br = if (edgeIndex == 1) current.br.first to clamp(current.br.second + dy) else current.br
+                )
+            }
+        }
+        return if (isConvexQuad(next)) next else current
+    }
+
+    /**
+     * Convenience accessor used by callers that prefer a homography matrix for a quad.
+     */
+    fun homographyFor(q: QuadCornersNorm): Homography? =
+        Homography.fromQuads(
+            listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f),
+            listOf(q.tl, q.tr, q.br, q.bl)
+        )
+
+
     fun isConvexQuad(q: QuadCornersNorm): Boolean {
         if (com.example.engine.core.NativeRustCore.isLoaded) {
             val arr = floatArrayOf(

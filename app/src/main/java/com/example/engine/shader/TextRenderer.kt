@@ -221,6 +221,7 @@ object TextRenderer {
         canvas.translate(centerX, centerY + state.baselineShiftPx * scale)
         canvas.rotate(state.rotationDeg)
         canvas.scale(state.scaleX, state.scaleY)
+        canvas.skew(state.skewX, state.skewY)
 
         if (needsLayerAlpha) {
             val layerRect = RectF(rect.left - 160f, rect.top - 160f, rect.right + 160f, rect.bottom + 160f)

@@ -7,7 +7,7 @@ import kotlin.math.sin
 data class TPoint(val x: Float, val y: Float)
 
 /** Homografi dari persegi satuan ke empat sudut (urutan TL, TR, BR, BL), beserta inversnya. */
-private class Homography(private val m: DoubleArray) {
+private class QuadHomography(private val m: DoubleArray) {
     fun apply(x: Float, y: Float): TPoint {
         val w = m[6] * x + m[7] * y + m[8]
         val safe = if (abs(w) < 1e-9) 1e-9 else w
@@ -15,11 +15,11 @@ private class Homography(private val m: DoubleArray) {
     }
 
     /** Adjugate: cukup untuk homografi karena faktor skalanya saling menghapus. */
-    fun inverse(): Homography {
+    fun inverse(): QuadHomography {
         val (a, b, c) = Triple(m[0], m[1], m[2])
         val (d, e, f) = Triple(m[3], m[4], m[5])
         val (g, h, i) = Triple(m[6], m[7], m[8])
-        return Homography(
+        return QuadHomography(
             doubleArrayOf(
                 e * i - f * h, c * h - b * i, b * f - c * e,
                 f * g - d * i, a * i - c * g, c * d - a * f,
@@ -29,7 +29,7 @@ private class Homography(private val m: DoubleArray) {
     }
 
     companion object {
-        fun unitSquareTo(q: List<TPoint>): Homography {
+        fun unitSquareTo(q: List<TPoint>): QuadHomography {
             val (p0, p1, p2, p3) = q
             val dx1 = (p1.x - p2.x).toDouble()
             val dx2 = (p3.x - p2.x).toDouble()
@@ -40,7 +40,7 @@ private class Homography(private val m: DoubleArray) {
             val den = dx1 * dy2 - dx2 * dy1
             val g = if (abs(den) < 1e-12) 0.0 else (dx3 * dy2 - dx2 * dy3) / den
             val h = if (abs(den) < 1e-12) 0.0 else (dx1 * dy3 - dx3 * dy1) / den
-            return Homography(
+            return QuadHomography(
                 doubleArrayOf(
                     p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x.toDouble(),
                     p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y.toDouble(),
@@ -108,7 +108,7 @@ data class FreeTransformGeometry(
     }
 
     private fun quadMap(p: TPoint): TPoint =
-        if (perspective) Homography.unitSquareTo(quad).apply(p.x, p.y)
+        if (perspective) QuadHomography.unitSquareTo(quad).apply(p.x, p.y)
         else lerp(lerp(quad[0], quad[1], p.x), lerp(quad[3], quad[2], p.x), p.y)
 
     /** Koordinat satuan (setelah distorsi) menjadi piksel dokumen. */
@@ -144,7 +144,7 @@ data class FreeTransformGeometry(
     fun withMeshPoint(index: Int, doc: TPoint): FreeTransformGeometry {
         val q = unplace(doc)
         val local = if (perspective) {
-            Homography.unitSquareTo(quad).inverse().apply(q.x, q.y)
+            QuadHomography.unitSquareTo(quad).inverse().apply(q.x, q.y)
         } else {
             // Invers bilinear lewat iterasi Newton.
             var p = mesh[index]

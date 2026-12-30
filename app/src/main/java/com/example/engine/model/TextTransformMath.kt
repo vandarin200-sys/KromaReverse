@@ -94,7 +94,9 @@ data class TextTransformMatrix(
     val centerY: Float,
     val rotationDeg: Float = 0f,
     val scaleX: Float = 1f,
-    val scaleY: Float = 1f
+    val scaleY: Float = 1f,
+    val skewX: Float = 0f,
+    val skewY: Float = 0f
 ) {
     private val rad: Double get() = rotationDeg * PI / 180.0
     private val cosA: Float get() = cos(rad).toFloat()
@@ -104,7 +106,9 @@ data class TextTransformMatrix(
     fun localToScreen(localX: Float, localY: Float): Pair<Float, Float> {
         val sx = localX * scaleX
         val sy = localY * scaleY
-        return rotatedLocalToScreen(sx, sy)
+        val skewedX = sx + skewX * sy
+        val skewedY = sy + skewY * sx
+        return rotatedLocalToScreen(skewedX, skewedY)
     }
 
     /** Transforms an already-scaled local point in the rotated frame into screen/canvas space. */
@@ -126,20 +130,26 @@ data class TextTransformMatrix(
     /** Full inverse transform into unscaled object-local space. */
     fun screenToLocal(screenX: Float, screenY: Float): Pair<Float, Float> {
         val (rx, ry) = screenToRotatedLocal(screenX, screenY)
-        val invX = if (abs(scaleX) > 1e-4f) rx / scaleX else rx
-        val invY = if (abs(scaleY) > 1e-4f) ry / scaleY else ry
+        val denom = (1f - skewX * skewY).let { if (abs(it) < 1e-6f) 1e-6f else it }
+        val sx = (rx - skewX * ry) / denom
+        val sy = (ry - skewY * rx) / denom
+        val invX = if (abs(scaleX) > 1e-4f) sx / scaleX else sx
+        val invY = if (abs(scaleY) > 1e-4f) sy / scaleY else sy
         return invX to invY
     }
 
     /** Returns the 4 bounding box corners (TL, TR, BR, BL) in screen coordinates. */
     fun cornerPoints(unscaledHalfW: Float, unscaledHalfH: Float): List<Pair<Float, Float>> {
-        val hw = unscaledHalfW * abs(scaleX)
-        val hh = unscaledHalfH * abs(scaleY)
+        fun skewed(hx: Float, hy: Float): Pair<Float, Float> {
+            val sx = hx * abs(scaleX)
+            val sy = hy * abs(scaleY)
+            return rotatedLocalToScreen(sx + skewX * sy, sy + skewY * sx)
+        }
         return listOf(
-            rotatedLocalToScreen(-hw, -hh), // TL
-            rotatedLocalToScreen(hw, -hh),  // TR
-            rotatedLocalToScreen(hw, hh),   // BR
-            rotatedLocalToScreen(-hw, hh)   // BL
+            skewed(-unscaledHalfW, -unscaledHalfH), // TL
+            skewed(unscaledHalfW, -unscaledHalfH),  // TR
+            skewed(unscaledHalfW, unscaledHalfH),   // BR
+            skewed(-unscaledHalfW, unscaledHalfH)   // BL
         )
     }
 
@@ -207,6 +217,7 @@ data class TextTransformMatrix(
     /** Export exact Android Matrix matching Canvas draw calls. */
     fun toAndroidMatrix(): Matrix = Matrix().apply {
         postScale(scaleX, scaleY)
+        postSkew(skewX, skewY)
         postRotate(rotationDeg)
         postTranslate(centerX, centerY)
     }
@@ -216,8 +227,8 @@ data class TextTransformMatrix(
         val c = cosA
         val s = sinA
         return floatArrayOf(
-            c * scaleX, -s * scaleY, centerX,
-            s * scaleX, c * scaleY, centerY,
+            scaleX * (c - s * skewY), scaleY * (c * skewX - s), centerX,
+            scaleX * (s + c * skewY), scaleY * (s * skewX + c), centerY,
             0f, 0f, 1f
         )
     }
