@@ -26,6 +26,8 @@ import kotlin.math.min
  */
 object PsdParser {
     private const val MAX_PREVIEW_DIM = 2400
+    /** Larger sources are not kept in memory, so their unmodelled data is not preserved. */
+    private const val MAX_PRESERVED_BYTES = 64 * 1024 * 1024
 
     private data class RawChannelInfo(val channelId: Int, val length: Long)
 
@@ -63,7 +65,9 @@ object PsdParser {
         val maskRight: Int = 0,
         val maskDefaultColor: Int = 0,
         val maskFlags: Int = 0,
-        val fallbackNote: String? = null
+        val fallbackNote: String? = null,
+        val layerId: Int? = null,
+        val adjustmentKey: String? = null
     )
 
     fun parse(fileName: String, bytes: ByteArray): Result<KromaDocument> = runCatching {
@@ -223,6 +227,10 @@ object PsdParser {
                     var gradientAngleDeg = 135f
                     var textState: TextBoxState? = null
                     var sawTySh = false
+                    var layerId: Int? = null
+                    var adjustmentKey: String? = null
+                    var sawModernContrast = false
+                    var krAdjustment: AdjustmentParams? = null
                     var tyText: PsdTextMapper.Result? = null
 
                     // Additional Layer Information blocks
@@ -329,29 +337,19 @@ object PsdParser {
                                     stylesExpanded = meta.optBoolean("stylesExpanded", true)
                                 }
                             }
-                            "Curv" -> {
+                            "lyid" -> if (safeBlockLen >= 4) layerId = r.readInt()
+                            "CgEd" -> sawModernContrast = true
+                            in PsdAdjustmentMapper.KEYS -> {
                                 kind = LayerKind.ADJUSTMENT
-                                adjustment = (adjustment ?: AdjustmentParams()).copy(
-                                    rgbCurve = listOf(
-                                        com.example.engine.model.CurvePoint(0f, 0f),
-                                        com.example.engine.model.CurvePoint(0.25f, 0.21f),
-                                        com.example.engine.model.CurvePoint(0.5f, 0.52f),
-                                        com.example.engine.model.CurvePoint(0.75f, 0.79f),
-                                        com.example.engine.model.CurvePoint(1f, 1f)
-                                    )
-                                )
+                                adjustmentKey = key
+                                adjustment = PsdAdjustmentMapper.decode(key, r.readBytes(safeBlockLen))
                             }
-                            "levl" -> {
-                                kind = LayerKind.ADJUSTMENT
-                                adjustment = (adjustment ?: AdjustmentParams()).copy(contrast = 0.14f)
-                            }
-                            "hue2", "hue " -> {
-                                kind = LayerKind.ADJUSTMENT
-                                adjustment = (adjustment ?: AdjustmentParams()).copy(saturation = 0.12f)
-                            }
-                            "expA" -> {
-                                kind = LayerKind.ADJUSTMENT
-                                adjustment = (adjustment ?: AdjustmentParams()).copy(exposure = 0.25f)
+                            "KrAd" -> {
+                                val jsonBytes = r.readBytes(safeBlockLen)
+                                runCatching {
+                                    kind = LayerKind.ADJUSTMENT
+                                    krAdjustment = PsdAdjustmentMapper.fromJson(JSONObject(String(jsonBytes, Charsets.UTF_8)))
+                                }
                             }
                             "SoCo" -> {
                                 kind = LayerKind.SOLID_COLOR
@@ -423,7 +421,7 @@ object PsdParser {
                                     sourceFormat = "PSD/TySh",
                                     featureTag = "TySh",
                                     title = "Format campuran: $layerName",
-                                    detail = "Hanya format karakter pertama yang diimpor. Format lain pada layer teks ini akan hilang saat diekspor.",
+                                    detail = "Tebal, miring, warna, dan ukuran per karakter diimpor. Font berbeda disimpan tetapi belum dirender.",
                                     tier = CompatibilityTier.EMULATED
                                 )
                             )
@@ -437,6 +435,29 @@ object PsdParser {
                                     title = "Font belum dicocokkan: $font",
                                     detail = "Teks ditampilkan dengan font pengganti. Nama font asli tetap disimpan untuk ekspor.",
                                     tier = CompatibilityTier.EMULATED
+                                )
+                            )
+                        }
+                    }
+
+                    // KrAd holds every app parameter; use it while the Photoshop block still agrees.
+                    val fromPhotoshop = if (sawModernContrast) null else adjustment
+                    val own = krAdjustment
+                    if (kind == LayerKind.ADJUSTMENT) {
+                        val agrees = own != null && (adjustmentKey == null || fromPhotoshop == null ||
+                            PsdAdjustmentMapper.encode(own, adjustmentKey)?.second?.let {
+                                PsdAdjustmentMapper.decode(adjustmentKey!!, it)
+                            } == fromPhotoshop)
+                        adjustment = if (agrees) own else fromPhotoshop
+                        if (adjustment == null) {
+                            notices.add(
+                                FallbackNotice(
+                                    id = "adj_$i",
+                                    sourceFormat = "PSD/$adjustmentKey",
+                                    featureTag = "Adjustment",
+                                    title = "Adjustment tidak bisa diedit: $layerName",
+                                    detail = "Data aslinya dipertahankan untuk ekspor, tetapi efeknya tidak ditampilkan.",
+                                    tier = CompatibilityTier.FALLBACK
                                 )
                             )
                         }
@@ -496,7 +517,9 @@ object PsdParser {
                             maskRight = maskRight,
                             maskDefaultColor = maskDefaultColor,
                             maskFlags = maskFlags,
-                            fallbackNote = fallbackNote
+                            fallbackNote = fallbackNote,
+                            layerId = layerId,
+                            adjustmentKey = adjustmentKey
                         )
                     )
                 }
@@ -589,7 +612,8 @@ object PsdParser {
                                 effectsVisible = rec.effectsVisible,
                                 appliedStyleId = rec.appliedStyleId,
                                 appliedStyleName = rec.appliedStyleName,
-                                stylesExpanded = rec.stylesExpanded
+                                stylesExpanded = rec.stylesExpanded,
+                                psdLayerId = rec.layerId
                             )
                             for (childIdx in directChildren) {
                                 parsedLayers[childIdx] = parsedLayers[childIdx].copy(parentId = groupNode.id)
@@ -624,7 +648,9 @@ object PsdParser {
                                 appliedStyleId = rec.appliedStyleId,
                                 appliedStyleName = rec.appliedStyleName,
                                 stylesExpanded = rec.stylesExpanded,
-                                effectsVisible = rec.effectsVisible
+                                effectsVisible = rec.effectsVisible,
+                                psdLayerId = rec.layerId,
+                                psdAdjustmentKey = rec.adjustmentKey
                             )
                             if (rec.textState != null) decodedBmp?.recycle()
                             parsedLayers.add(node)
@@ -668,7 +694,8 @@ object PsdParser {
             layers = finalLayers,
             referenceComposite = mergedBitmap,
             fallbackNotices = notices,
-            rawMetadataHex = r.hexHeaderDump(48)
+            rawMetadataHex = r.hexHeaderDump(48),
+            sourcePsd = bytes.takeIf { it.size <= MAX_PRESERVED_BYTES }
         )
     }
 

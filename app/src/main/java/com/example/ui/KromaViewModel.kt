@@ -45,6 +45,7 @@ import com.example.engine.text.TextScriptPrefix
 import com.example.engine.text.TextScriptSettings
 import com.example.engine.text.TextStyleFolder
 import com.example.engine.text.TextStylePreset
+import com.example.engine.core.NativeRustCore
 import com.example.engine.export.ExportFormat
 import com.example.engine.export.GifEncoder
 import com.example.engine.export.PsdExporter
@@ -5152,7 +5153,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             when (ext) {
                 "psd", "psb" -> {
-                    val parsedResult = withContext(Dispatchers.Default) { PsdParser.parse(name, bytes) }
+                    val parsedResult = withContext(Dispatchers.Default) {
+                        PsdParser.parse(name, bytes).map { matchPsdFonts(context, it) }
+                    }
                     parsedResult.onSuccess { parsed ->
                         activateDocument(parsed, markDirty = false, resetHistory = true)
                         showHud("Parsed ${parsed.sourceFormat} · ${parsed.layers.size} layers")
@@ -5509,6 +5512,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 state.document
             } ?: return@launch
             val lutMap = state.luts.associateBy { it.id }
+            var psdLayersLost = 0
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     val exportMaxDim = maxOf(doc.width, doc.height).coerceIn(1, 8192)
@@ -5527,9 +5531,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                                 ExportFormat.WEBP -> PsdExporter.writeWebp(full, out)
                                 ExportFormat.PDF -> PsdExporter.writePdf(full, out)
                                 ExportFormat.GIF -> PsdExporter.writeGif(full, out)
-                                ExportFormat.PSD -> {
-                                    PsdExporter.writeLayeredPsdV1(doc, full, out)
-                                    true
+                                ExportFormat.PSD, ExportFormat.PSB -> {
+                                    val buffer = java.io.ByteArrayOutputStream()
+                                    PsdExporter.writeLayeredPsdV1(doc, full, buffer)
+                                    val psb = format == ExportFormat.PSB
+                                    val finished = NativeRustCore.psdFinishExport(buffer.toByteArray(), doc.sourcePsd, psb)
+                                    psdLayersLost = finished?.second ?: 0
+                                    when {
+                                        finished != null -> { out.write(finished.first); true }
+                                        psb -> false
+                                        else -> { buffer.writeTo(out); true }
+                                    }
                                 }
                             }
                             out.flush()
@@ -5543,7 +5555,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (ok) {
                 _uiState.update { s -> s.copy(dirtyFlags = s.dirtyFlags + (doc.id to false)) }
             }
-            showHud(if (ok) "Tersimpan sebagai ${format.label}" else "Gagal menyimpan ${format.label}")
+            showHud(
+                when {
+                    !ok -> "Gagal menyimpan ${format.label}"
+                    psdLayersLost > 0 -> "Tersimpan. $psdLayersLost layer yang diubah disimpan sebagai piksel biasa"
+                    else -> "Tersimpan sebagai ${format.label}"
+                }
+            )
         }
     }
 
@@ -5616,6 +5634,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             showHud(if (exported > 0) "$exported gambar diekspor ke ZIP" else "Gagal mengekspor grup")
         }
+    }
+
+    /** Attaches installed fonts to imported PSD text; only exact family and style matches. */
+    private fun matchPsdFonts(context: Context, doc: KromaDocument): KromaDocument {
+        val fonts = FontRepository.loadAndRegister(context)
+        val matched = HashSet<String>()
+        val layers = doc.layers.map { layer ->
+            val state = layer.textState
+            val wanted = state?.customFontName
+            if (state == null || wanted == null || state.customFontId != null) return@map layer
+            val font = fonts.getOrNull(NativeRustCore.psdMatchFont(wanted, fonts.map { it.name }))
+                ?: return@map layer
+            matched.add("Font belum dicocokkan: $wanted")
+            layer.copy(textState = state.copy(customFontId = font.id))
+        }
+        return doc.copy(layers = layers, fallbackNotices = doc.fallbackNotices.filter { it.title !in matched })
     }
 
     fun showHud(message: String) {

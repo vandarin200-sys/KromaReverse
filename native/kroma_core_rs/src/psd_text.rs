@@ -186,19 +186,6 @@ pub fn parse(data: &[u8]) -> Option<Value> {
     }
 }
 
-/// One style run inside `StyleRun`: `length` UTF-16 code units with optional overrides.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TextStyleRun {
-    pub length: usize,
-    /// 0xAARRGGBB
-    pub color: Option<u32>,
-    pub size: Option<f64>,
-    pub bold: Option<bool>,
-    pub italic: Option<bool>,
-    pub underline: Option<bool>,
-    pub strikethrough: Option<bool>,
-}
-
 /// Character style of a text layer. `None` means "not specified by the file".
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextStyle {
@@ -219,13 +206,29 @@ pub struct TextStyle {
     pub leading: Option<f64>,
     /// True when style runs differ, so the fields above describe only the first run.
     pub mixed: bool,
-    /// Per-run overrides in visual order (lengths are UTF-16 code units).
-    pub runs: Vec<TextStyleRun>,
 }
 
-fn parse_color(sheet: Option<&Value>, key: &str) -> Option<u32> {
-    sheet
-        .and_then(|s| s.get(key))
+/// One character style run; `length` counts UTF-16 code units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub length: usize,
+    pub style: TextStyle,
+}
+
+fn sheet_style(root: &Value, sheet: Option<&Value>) -> TextStyle {
+    let field = |key: &str| sheet.and_then(|sheet| sheet.get(key));
+    let font_index = field("Font")
+        .and_then(Value::number)
+        .unwrap_or(0.0)
+        .max(0.0) as usize;
+    let font = sheet
+        .and_then(|_| root.path(&["ResourceDict", "FontSet"]))
+        .and_then(|set| set.items().get(font_index))
+        .and_then(|entry| entry.get("Name"))
+        .and_then(Value::text)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let color = field("FillColor")
         .and_then(|c| c.get("Values"))
         .map(Value::items)
         .filter(|v| v.len() == 4)
@@ -234,87 +237,66 @@ fn parse_color(sheet: Option<&Value>, key: &str) -> Option<u32> {
                 let byte = (c.number().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u32;
                 (acc << 8) | byte
             })
-        })
-}
-
-/// Reads the first style run and paragraph of a parsed EngineData tree.
-pub fn extract_style(root: &Value) -> TextStyle {
-    let runs: &[Value] = root
-        .path(&["EngineDict", "StyleRun", "RunArray"])
-        .map_or(&[], Value::items);
-    let sheets: Vec<Option<&Value>> = runs
-        .iter()
-        .map(|run| run.path(&["StyleSheet", "StyleSheetData"]))
-        .collect();
-    let first = sheets.first().copied().flatten();
-    let field = |key: &str| first.and_then(|sheet| sheet.get(key));
-
-    let font_index = field("Font").and_then(Value::number).unwrap_or(0.0).max(0.0) as usize;
-    let font = first
-        .and_then(|_| root.path(&["ResourceDict", "FontSet"]))
-        .and_then(|set| set.items().get(font_index))
-        .and_then(|entry| entry.get("Name"))
-        .and_then(Value::text)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned);
-
-    let color = parse_color(first, "FillColor");
-
-    let lengths: Vec<usize> = root
-        .path(&["EngineDict", "StyleRun", "RunLengthArray"])
-        .map(|arr| {
-            arr.items()
-                .iter()
-                .map(|v| v.number().unwrap_or(0.0).max(0.0) as usize)
-                .collect()
-        })
-        .unwrap_or_default();
-    let runs: Vec<TextStyleRun> = sheets
-        .iter()
-        .enumerate()
-        .map(|(i, sheet)| {
-            let sheet = *sheet;
-            let field = |key: &str| sheet.and_then(|s| s.get(key));
-            TextStyleRun {
-                length: lengths.get(i).copied().unwrap_or(0),
-                color: parse_color(sheet, "FillColor"),
-                size: field("FontSize").and_then(Value::number),
-                bold: field("FauxBold").and_then(Value::boolean),
-                italic: field("FauxItalic").and_then(Value::boolean),
-                underline: field("Underline").and_then(Value::boolean),
-                strikethrough: field("Strikethrough").and_then(Value::boolean),
-            }
-        })
-        .collect();
-
-    let justification = root
-        .path(&["EngineDict", "ParagraphRun", "RunArray"])
-        .and_then(|runs| runs.items().first())
-        .and_then(|run| run.path(&["ParagraphSheet", "Properties", "Justification"]))
-        .and_then(Value::number)
-        .map(|n| n.max(0.0) as u32);
-
-    let auto_leading = field("AutoLeading").and_then(Value::boolean).unwrap_or(true);
-
+        });
+    let auto_leading = field("AutoLeading")
+        .and_then(Value::boolean)
+        .unwrap_or(true);
     TextStyle {
         font,
         size: field("FontSize").and_then(Value::number),
         color,
-        justification,
+        justification: None,
         bold: field("FauxBold").and_then(Value::boolean),
         italic: field("FauxItalic").and_then(Value::boolean),
         underline: field("Underline").and_then(Value::boolean),
         strikethrough: field("Strikethrough").and_then(Value::boolean),
-        all_caps: field("FontCaps").and_then(Value::number).map(|n| n == 2.0),
+        all_caps: field("FontCaps")
+            .and_then(Value::number)
+            .map(|n| n == 2.0),
         tracking: field("Tracking").and_then(Value::number),
         leading: if auto_leading {
             None
         } else {
             field("Leading").and_then(Value::number)
         },
-        mixed: sheets.windows(2).any(|pair| pair[0] != pair[1]),
-        runs,
+        mixed: false,
     }
+}
+
+fn run_array<'a>(root: &'a Value, key: &str) -> &'a [Value] {
+    root.path(&["EngineDict", key, "RunArray"])
+        .map_or(&[], Value::items)
+}
+
+/// Every character style run of the layer.
+pub fn extract_runs(root: &Value) -> Vec<Run> {
+    let lengths = root
+        .path(&["EngineDict", "StyleRun", "RunLengthArray"])
+        .map_or(&[][..], Value::items);
+    run_array(root, "StyleRun")
+        .iter()
+        .zip(lengths)
+        .map(|(run, length)| Run {
+            length: length.number().unwrap_or(0.0).max(0.0) as usize,
+            style: sheet_style(root, run.path(&["StyleSheet", "StyleSheetData"])),
+        })
+        .collect()
+}
+
+/// Reads the first style run and paragraph of a parsed EngineData tree.
+pub fn extract_style(root: &Value) -> TextStyle {
+    let sheets: Vec<Option<&Value>> = run_array(root, "StyleRun")
+        .iter()
+        .map(|run| run.path(&["StyleSheet", "StyleSheetData"]))
+        .collect();
+    let mut style = sheet_style(root, sheets.first().copied().flatten());
+    style.justification = run_array(root, "ParagraphRun")
+        .first()
+        .and_then(|run| run.path(&["ParagraphSheet", "Properties", "Justification"]))
+        .and_then(Value::number)
+        .map(|n| n.max(0.0) as u32);
+    style.mixed = sheets.windows(2).any(|pair| pair[0] != pair[1]);
+    style
 }
 
 fn json_string(out: &mut String, value: &str) {
@@ -330,9 +312,32 @@ fn json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
+fn run_json(run: &Run) -> String {
+    let s = &run.style;
+    let mut out = format!(
+        "{{\"length\":{},\"bold\":{},\"italic\":{}",
+        run.length,
+        s.bold.unwrap_or(false),
+        s.italic.unwrap_or(false)
+    );
+    if let Some(size) = s.size {
+        out.push_str(&format!(",\"size\":{size}"));
+    }
+    if let Some(color) = s.color {
+        out.push_str(&format!(",\"color\":{color}"));
+    }
+    if let Some(font) = &s.font {
+        out.push_str(",\"font\":");
+        json_string(&mut out, font);
+    }
+    out.push('}');
+    out
+}
+
 /// Parses `data` and renders the style as a flat JSON object for the Kotlin adapter.
 pub fn style_json(data: &[u8]) -> Option<String> {
-    let style = extract_style(&parse(data)?);
+    let root = parse(data)?;
+    let style = extract_style(&root);
     let mut fields = vec![format!("\"mixed\":{}", style.mixed)];
     if let Some(font) = &style.font {
         let mut s = String::from("\"font\":");
@@ -363,32 +368,9 @@ pub fn style_json(data: &[u8]) -> Option<String> {
             fields.push(format!("\"{key}\":{v}"));
         }
     }
-    if !style.runs.is_empty() {
-        let items: Vec<String> = style
-            .runs
-            .iter()
-            .map(|r| {
-                let mut fs = vec![format!("\"length\":{}", r.length)];
-                if let Some(c) = r.color {
-                    fs.push(format!("\"color\":{c}"));
-                }
-                if let Some(s) = r.size {
-                    fs.push(format!("\"size\":{s}"));
-                }
-                for (key, value) in [
-                    ("bold", r.bold),
-                    ("italic", r.italic),
-                    ("underline", r.underline),
-                    ("strikethrough", r.strikethrough),
-                ] {
-                    if let Some(v) = value {
-                        fs.push(format!("\"{key}\":{v}"));
-                    }
-                }
-                format!("{{{}}}", fs.join(","))
-            })
-            .collect();
-        fields.push(format!("\"runs\":[{}]", items.join(",")));
+    if style.mixed {
+        let runs: Vec<String> = extract_runs(&root).iter().map(run_json).collect();
+        fields.push(format!("\"runs\":[{}]", runs.join(",")));
     }
     Some(format!("{{{}}}", fields.join(",")))
 }
@@ -408,46 +390,78 @@ fn push_string(out: &mut Vec<u8>, value: &str) {
     out.push(b')');
 }
 
-/// Writes EngineData with one paragraph run and one style run covering the whole text.
-/// Unset fields fall back to Arial, 12 px, opaque black, left aligned.
+fn style_sheet(style: &TextStyle, font_index: usize) -> String {
+    let size = style
+        .size
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(12.0);
+    let color = style.color.unwrap_or(0xFF00_0000);
+    let channel = |shift: u32| f64::from((color >> shift) & 0xFF) / 255.0;
+    let flag = |v: Option<bool>| v.unwrap_or(false);
+    let leading = style.leading.filter(|l| l.is_finite() && *l > 0.0);
+    format!(
+        "<< /StyleSheet << /StyleSheetData << /Font {font_index} \
+         /FontSize {size:.4} /FauxBold {} /FauxItalic {} /AutoLeading {} /Leading {:.4} \
+         /Tracking {} /Underline {} /Strikethrough {} /FontCaps {} \
+         /FillColor << /Type 1 /Values [ {:.6} {:.6} {:.6} {:.6} ] >> >> >> >>",
+        flag(style.bold),
+        flag(style.italic),
+        leading.is_none(),
+        leading.unwrap_or(size * 1.2),
+        style
+            .tracking
+            .filter(|t| t.is_finite())
+            .unwrap_or(0.0)
+            .round() as i64,
+        flag(style.underline),
+        flag(style.strikethrough),
+        if flag(style.all_caps) { 2 } else { 0 },
+        channel(24),
+        channel(16),
+        channel(8),
+        channel(0),
+    )
+}
+
+/// Writes EngineData with one style run covering the whole text.
 pub fn build(text: &str, style: &TextStyle) -> Vec<u8> {
+    let run = Run {
+        length: usize::MAX,
+        style: style.clone(),
+    };
+    build_runs(text, style.justification.unwrap_or(0), &[run])
+}
+
+/// Writes EngineData with one paragraph run. Run lengths are clamped to the text and the last
+/// run absorbs the remainder. Unset fields fall back to Arial, 12 px, opaque black.
+pub fn build_runs(text: &str, justification: u32, runs: &[Run]) -> Vec<u8> {
     // Photoshop separates paragraphs with CR and always terminates the last one.
     let mut body = text.replace("\r\n", "\r").replace('\n', "\r");
     body.push('\r');
-    let length = body.encode_utf16().count();
-    let base_size = style.size.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(12.0);
-    let base_color = style.color.unwrap_or(0xFF00_0000);
-    let flag = |v: Option<bool>| v.unwrap_or(false);
-    let leading = style.leading.filter(|l| l.is_finite() && *l > 0.0);
+    let total = body.encode_utf16().count();
 
-    let sheet_bytes = |run: Option<&TextStyleRun>| -> String {
-        let size = run
-            .and_then(|r| r.size)
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(base_size);
-        let color = run.and_then(|r| r.color).unwrap_or(base_color);
-        let channel = |shift: u32| f64::from((color >> shift) & 0xFF) / 255.0;
-        let bold = run.and_then(|r| r.bold).unwrap_or(flag(style.bold));
-        let italic = run.and_then(|r| r.italic).unwrap_or(flag(style.italic));
-        let underline = run.and_then(|r| r.underline).unwrap_or(flag(style.underline));
-        let strike = run
-            .and_then(|r| r.strikethrough)
-            .unwrap_or(flag(style.strikethrough));
-        format!(
-            "/StyleSheet << /StyleSheetData << /Font 0 \
-             /FontSize {size:.4} /FauxBold {bold} /FauxItalic {italic} /AutoLeading {} /Leading {:.4} \
-             /Tracking {} /Underline {underline} /Strikethrough {strike} /FontCaps {} \
-             /FillColor << /Type 1 /Values [ {:.6} {:.6} {:.6} {:.6} ] >> >> >>",
-            leading.is_none(),
-            leading.unwrap_or(size * 1.2),
-            style.tracking.filter(|t| t.is_finite()).unwrap_or(0.0).round() as i64,
-            if flag(style.all_caps) { 2 } else { 0 },
-            channel(24),
-            channel(16),
-            channel(8),
-            channel(0),
-        )
-    };
+    let mut fonts: Vec<&str> = Vec::new();
+    let mut sheets = Vec::new();
+    let mut lengths = Vec::new();
+    let mut used = 0;
+    for (i, run) in runs.iter().enumerate() {
+        let length = if i + 1 == runs.len() {
+            total - used
+        } else {
+            run.length.min(total - used)
+        };
+        if length == 0 {
+            continue;
+        }
+        used += length;
+        let name = run.style.font.as_deref().unwrap_or("ArialMT");
+        let index = fonts.iter().position(|f| *f == name).unwrap_or_else(|| {
+            fonts.push(name);
+            fonts.len() - 1
+        });
+        sheets.push(style_sheet(&run.style, index));
+        lengths.push(length.to_string());
+    }
 
     let mut out = Vec::new();
     out.extend_from_slice(b"\n\n<<\n/EngineDict <<\n/Editor << /Text ");
@@ -455,62 +469,46 @@ pub fn build(text: &str, style: &TextStyle) -> Vec<u8> {
     out.extend_from_slice(
         format!(
             " >>\n/ParagraphRun <<\n/RunArray [ << /ParagraphSheet << /DefaultStyleSheet 0 \
-             /Properties << /Justification {} >> >> >> ]\n/RunLengthArray [ {length} ]\n\
-             /IsJoinable 1\n>>\n",
-            style.justification.unwrap_or(0).min(6),
+             /Properties << /Justification {} >> >> >> ]\n/RunLengthArray [ {total} ]\n\
+             /IsJoinable 1\n>>\n/StyleRun <<\n/RunArray [ {} ]\n\
+             /RunLengthArray [ {} ]\n/IsJoinable 2\n>>\n>>\n",
+            justification.min(6),
+            sheets.join(" "),
+            lengths.join(" "),
         )
         .as_bytes(),
     );
-    if style.runs.is_empty() {
-        out.extend_from_slice(
-            format!(
-                "/StyleRun <<\n/RunArray [ << {} >> ]\n\
-                 /RunLengthArray [ {length} ]\n/IsJoinable 2\n>>\n>>\n",
-                sheet_bytes(None),
-            )
-            .as_bytes(),
-        );
-    } else {
-        let mut adjusted: Vec<(usize, Option<&TextStyleRun>)> = Vec::new();
-        let mut rem = length;
-        for run in &style.runs {
-            if rem == 0 {
-                break;
-            }
-            let take = run.length.min(rem);
-            if take > 0 {
-                adjusted.push((take, Some(run)));
-                rem -= take;
-            }
-        }
-        if rem > 0 {
-            if let Some(last) = adjusted.last_mut() {
-                last.0 += rem;
-            } else {
-                adjusted.push((rem, None));
-            }
-        }
-        let mut sheets = String::new();
-        let mut lens = Vec::with_capacity(adjusted.len());
-        for (len, run) in &adjusted {
-            sheets.push_str("<< ");
-            sheets.push_str(&sheet_bytes(*run));
-            sheets.push_str(" >> ");
-            lens.push(len.to_string());
-        }
-        out.extend_from_slice(
-            format!(
-                "/StyleRun <<\n/RunArray [ {sheets}]\n\
-                 /RunLengthArray [ {} ]\n/IsJoinable 2\n>>\n>>\n",
-                lens.join(" "),
-            )
-            .as_bytes(),
-        );
+    out.extend_from_slice(b"/ResourceDict <<\n/FontSet [");
+    for font in fonts {
+        out.extend_from_slice(b" << /Name ");
+        push_string(&mut out, font);
+        out.extend_from_slice(b" /Script 0 /FontType 1 /Synthetic 0 >>");
     }
-    out.extend_from_slice(b"/ResourceDict <<\n/FontSet [ << /Name ");
-    push_string(&mut out, style.font.as_deref().unwrap_or("ArialMT"));
-    out.extend_from_slice(b" /Script 0 /FontType 1 /Synthetic 0 >> ]\n>>\n>>");
+    out.extend_from_slice(b" ]\n>>\n>>");
     out
+}
+
+/// Case- and punctuation-insensitive font key, without the "Regular"/"MT" suffixes.
+fn font_key(name: &str) -> String {
+    let mut key: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    for suffix in ["psmt", "mt", "regular"] {
+        if key.len() > suffix.len() && key.ends_with(suffix) {
+            key.truncate(key.len() - suffix.len());
+        }
+    }
+    key
+}
+
+/// Index of the installed font with the same family and style. Never picks a near miss.
+pub fn match_font(wanted: &str, installed: &[&str]) -> Option<usize> {
+    let wanted = font_key(wanted);
+    installed
+        .iter()
+        .position(|name| !wanted.is_empty() && font_key(name) == wanted)
 }
 
 #[cfg(test)]
@@ -561,15 +559,12 @@ mod tests {
             tracking: Some(50.0),
             leading: Some(46.0),
             mixed: false,
-            runs: vec![],
         };
         // Includes parentheses, a backslash, CJK, Arabic, Hangul and a surrogate pair.
         let text = "a(b)\\ 漢字 العربية 한글 😀\nbaris dua";
         let data = build(text, &style);
         let root = parse(&data).unwrap();
-        let mut got = extract_style(&root);
-        got.runs.clear();
-        assert_eq!(got, style);
+        assert_eq!(extract_style(&root), style);
         let stored = root.path(&["EngineDict", "Editor", "Text"]).unwrap();
         assert_eq!(stored.text().unwrap(), format!("{}\r", text.replace('\n', "\r")));
         let run_length = root.path(&["EngineDict", "StyleRun", "RunLengthArray"]).unwrap();
@@ -591,51 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_multiple_style_runs_with_overrides() {
-        let data = photoshop_like("12.0");
-        let style = extract_style(&parse(&data).unwrap());
-        assert_eq!(style.runs.len(), 2);
-        assert_eq!(style.runs[0].length, 2);
-        assert_eq!(style.runs[0].color, Some(0xFFFF_8000));
-        assert_eq!(style.runs[0].size, Some(36.0));
-        assert_eq!(style.runs[0].bold, Some(true));
-        assert_eq!(style.runs[1].length, 3);
-        assert_eq!(style.runs[1].color, None);
-        assert_eq!(style.runs[1].size, Some(12.0));
-        let json = style_json(&data).unwrap();
-        assert!(json.contains(r#""runs":[{"length":2,"color":4294934528,"size":36,"bold":true"#), "{json}");
-        assert!(json.contains(r#"{"length":3,"size":12}"#), "{json}");
-    }
-
-    #[test]
-    fn build_multiple_runs_round_trips_color_and_size() {
-        let style = TextStyle {
-            size: Some(40.0),
-            color: Some(0xFF11_1214),
-            runs: vec![
-                TextStyleRun { length: 2, color: Some(0xFFFF_0000), size: None, bold: Some(true), ..Default::default() },
-                TextStyleRun { length: 3, color: Some(0xFF00_FF00), size: Some(24.0), italic: Some(true), ..Default::default() },
-            ],
-            ..TextStyle::default()
-        };
-        let data = build("ab\ncd", &style);
-        let root = parse(&data).unwrap();
-        let extracted = extract_style(&root);
-        let text_len = root.path(&["EngineDict", "Editor", "Text"]).unwrap().text().unwrap().encode_utf16().count();
-        // Runs must cover the whole body including trailing CR; "ab\n" is 3 units, so first run keeps 2 and second gets the rest.
-        assert_eq!(extracted.runs.len(), 2);
-        assert_eq!(extracted.runs[0].length, 2);
-        assert_eq!(extracted.runs[1].length, text_len - 2);
-        assert_eq!(extracted.runs[0].color, Some(0xFFFF_0000));
-        assert_eq!(extracted.runs[0].bold, Some(true));
-        assert_eq!(extracted.runs[1].color, Some(0xFF00_FF00));
-        assert_eq!(extracted.runs[1].size, Some(24.0));
-        assert_eq!(extracted.runs[1].italic, Some(true));
-        assert_eq!(extracted.size, Some(40.0));
-        assert_eq!(extracted.bold, Some(true));
-    }
-
-    #[test]
     fn style_json_escapes_font_names() {
         let style = TextStyle {
             font: Some("A\"B\\C".into()),
@@ -644,5 +594,46 @@ mod tests {
         let json = style_json(&build("x", &style)).unwrap();
         assert!(json.contains(r#""font":"A\"B\\C""#), "{json}");
         assert!(style_json(b"garbage").is_none());
+    }
+
+    #[test]
+    fn mixed_runs_round_trip_with_fonts_and_lengths() {
+        let red = TextStyle {
+            font: Some("A-Bold".into()),
+            size: Some(20.0),
+            color: Some(0xFFFF_0000),
+            bold: Some(true),
+            ..TextStyle::default()
+        };
+        let blue = TextStyle {
+            font: Some("B".into()),
+            size: Some(30.0),
+            color: Some(0xFF00_00FF),
+            ..TextStyle::default()
+        };
+        let data = build_runs(
+            "ab😀cd",
+            2,
+            &[Run { length: 2, style: red }, Run { length: 1, style: blue }],
+        );
+        let root = parse(&data).unwrap();
+        let runs = extract_runs(&root);
+        // 6 UTF-16 units of text plus the closing CR.
+        assert_eq!(runs.iter().map(|r| r.length).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!(runs[0].style.font.as_deref(), Some("A-Bold"));
+        assert_eq!(runs[1].style.font.as_deref(), Some("B"));
+        assert_eq!(runs[1].style.color, Some(0xFF00_00FF));
+        assert!(extract_style(&root).mixed);
+        assert!(style_json(&data).unwrap().contains("\"runs\":[{\"length\":2,"));
+    }
+
+    #[test]
+    fn font_matching_requires_same_family_and_style() {
+        let installed = ["Comic Neue Bold", "Arial", "Noto Sans Regular"];
+        assert_eq!(match_font("ComicNeue-Bold", &installed), Some(0));
+        assert_eq!(match_font("ArialMT", &installed), Some(1));
+        assert_eq!(match_font("NotoSans", &installed), Some(2));
+        assert_eq!(match_font("ComicNeue-Italic", &installed), None);
+        assert_eq!(match_font("", &installed), None);
     }
 }

@@ -71,18 +71,23 @@ class TextColorAuditTest {
                 TextConditionalSpan(start = 5, end = 10, fontSizeScale = 0.5f)
             )
         )
-        val runs = PsdExporter.buildStyleRunArrays(ts, 64f)
-        assertNotNull(runs)
-        runs!!
-        assertEquals(listOf(4, 1, 5), runs.lengths.toList())
-        assertEquals(listOf(0xFFFF0000.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt()), runs.colors.toList())
-        assertEquals(listOf(96f, 64f, 32f), runs.sizes.toList())
-        assertEquals(1, runs.flags[0] and 1) // bold
-        assertEquals(0, runs.flags[1] and 1)
-        assertEquals(0, runs.flags[2] and 1)
+        val (fonts, runs) = PsdExporter.buildEngineRuns(ts, 64f)
+        assertEquals(3, fonts.size)
+        assertEquals(12, runs.size)
+        // ranges: [0,4) red 96px bold, [4,5) base, [5,10) base color 32px
+        assertEquals(4, runs[0]); assertEquals(1, runs[1] and 1)
+        assertEquals(0xFFFF0000.toInt(), runs[2]); assertEquals(96000, runs[3])
+        assertEquals(1, runs[4]); assertEquals(0, runs[5] and 1)
+        assertEquals(0xFF000000.toInt(), runs[6]); assertEquals(64000, runs[7])
+        assertEquals(5, runs[8]); assertEquals(0, runs[9] and 1)
+        assertEquals(0xFF000000.toInt(), runs[10]); assertEquals(32000, runs[11])
 
-        // Base-only text still exports the legacy single run.
-        assertEquals(null, PsdExporter.buildStyleRunArrays(ts.copy(styledSpans = emptyList()), 64f))
+        // Base-only text exports one full-length run.
+        val (_, baseRuns) = PsdExporter.buildEngineRuns(ts.copy(styledSpans = emptyList()), 64f)
+        assertEquals(4, baseRuns.size)
+        assertEquals(10, baseRuns[0])
+        assertEquals(0, baseRuns[1] and 1)
+        assertEquals(64000, baseRuns[3])
     }
 
     @Test

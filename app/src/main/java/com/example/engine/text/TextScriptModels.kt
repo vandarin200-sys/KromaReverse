@@ -79,6 +79,9 @@ data class TextConditionalSpan(
     val italic: Boolean? = null,
     val textColor: Int? = null,
     val fontSizeScale: Float = 1f,
+    /** Per-range font name from a PSD. Stored and exported; not yet rendered. */
+    val fontName: String? = null,
+    /** Per-range outline color; null keeps the layer stroke color. */
     val strokeColor: Int? = null
 )
 

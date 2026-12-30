@@ -12,6 +12,7 @@ import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
 import com.example.engine.model.TextWarpStyle
+import com.example.engine.parser.PsdTextMapper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -68,6 +69,8 @@ object ProjectRepository {
 
     private fun layerPngFile(dir: File, docId: String, layerId: String): File =
         File(dir, "${docId}_layer_${layerId}.png")
+
+    private fun sourcePsdFile(dir: File, docId: String) = File(dir, "${docId}_source.psd")
 
     private fun maskPngFile(dir: File, docId: String, layerId: String): File =
         File(dir, "${docId}_mask_${layerId}.png")
@@ -367,21 +370,7 @@ object ProjectRepository {
         put("activeTab", ts.activeTab.name)
         if (ts.sourceQueueLineIndex != null) put("sourceQueueLineIndex", ts.sourceQueueLineIndex)
         if (ts.detectedPrefixLabel != null) put("detectedPrefixLabel", ts.detectedPrefixLabel)
-        put("styledSpans", JSONArray().apply {
-            ts.styledSpans.forEach { span ->
-                put(JSONObject().apply {
-                    put("start", span.start)
-                    put("end", span.end)
-                    if (span.styleTag != null) put("styleTag", span.styleTag)
-                    if (span.stylePresetId != null) put("stylePresetId", span.stylePresetId)
-                    if (span.bold != null) put("bold", span.bold)
-                    if (span.italic != null) put("italic", span.italic)
-                    if (span.textColor != null) put("textColor", span.textColor)
-                    if (span.strokeColor != null) put("strokeColor", span.strokeColor)
-                    put("fontSizeScale", span.fontSizeScale.toDouble())
-                })
-            }
-        })
+        put("styledSpans", PsdTextMapper.spansToJson(ts.styledSpans))
     }
 
     fun textStateFromJson(o: JSONObject): TextBoxState = TextBoxState(
@@ -440,26 +429,7 @@ object ProjectRepository {
         activeTab = runCatching { com.example.engine.model.TextPanelTab.valueOf(o.optString("activeTab", "TEXT")) }.getOrDefault(com.example.engine.model.TextPanelTab.TEXT),
         sourceQueueLineIndex = if (o.has("sourceQueueLineIndex") && !o.isNull("sourceQueueLineIndex")) o.optInt("sourceQueueLineIndex") else null,
         detectedPrefixLabel = o.optString("detectedPrefixLabel", "").takeIf { it.isNotBlank() },
-        styledSpans = o.optJSONArray("styledSpans")?.let { arr ->
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
-                    add(
-                        com.example.engine.text.TextConditionalSpan(
-                            start = s.optInt("start", 0),
-                            end = s.optInt("end", 0),
-                            styleTag = s.optString("styleTag", "").takeIf { it.isNotBlank() },
-                            stylePresetId = s.optString("stylePresetId", "").takeIf { it.isNotBlank() },
-                            bold = if (s.has("bold")) s.optBoolean("bold", false) else null,
-                            italic = if (s.has("italic")) s.optBoolean("italic", false) else null,
-                            textColor = if (s.has("textColor")) s.optInt("textColor") else null,
-                            fontSizeScale = s.optDouble("fontSizeScale", 1.0).toFloat(),
-                            strokeColor = if (s.has("strokeColor")) s.optInt("strokeColor") else null
-                        )
-                    )
-                }
-            }
-        } ?: emptyList()
+        styledSpans = PsdTextMapper.spansFromJson(o.optJSONArray("styledSpans"))
     )
 
     fun saveSnapshot(
@@ -511,6 +481,8 @@ object ProjectRepository {
                     if (layer.appliedStyleName != null) put("appliedStyleName", layer.appliedStyleName)
                     if (layer.adjustment != null) put("adjustment", adjustmentToJson(layer.adjustment))
                     if (layer.parentId != null) put("parentId", layer.parentId)
+                    if (layer.psdLayerId != null) put("psdLayerId", layer.psdLayerId)
+                    if (layer.psdAdjustmentKey != null) put("psdAdjustmentKey", layer.psdAdjustmentKey)
                     if (layer.textState != null) {
                         put("textState", textStateToJson(layer.textState))
                     } else {
@@ -554,6 +526,10 @@ object ProjectRepository {
                 put("width", doc.width)
                 put("height", doc.height)
                 put("layers", layersArr)
+            }
+            val source = sourcePsdFile(dir, doc.id)
+            if (doc.sourcePsd != null && source.length() != doc.sourcePsd.size.toLong()) {
+                writeFileAtomically(source) { it.write(doc.sourcePsd); true }
             }
             writeAtomically(manifestFile(dir, doc.id), root.toString())
         }
@@ -653,7 +629,9 @@ object ProjectRepository {
                                 bitmap = bmp,
                                 mask = mask,
                                 textState = ts,
-                                style = style
+                                style = style,
+                                psdLayerId = if (o.has("psdLayerId")) o.getInt("psdLayerId") else null,
+                                psdAdjustmentKey = o.optString("psdAdjustmentKey", "").takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -664,7 +642,8 @@ object ProjectRepository {
                     name = root.optString("name", record.name),
                     width = root.optInt("width", record.width),
                     height = root.optInt("height", record.height),
-                    layers = layers
+                    layers = layers,
+                    sourcePsd = sourcePsdFile(dir, record.id).takeIf { it.exists() }?.readBytes()
                 )
             }.getOrNull()
             if (restored != null) return restored

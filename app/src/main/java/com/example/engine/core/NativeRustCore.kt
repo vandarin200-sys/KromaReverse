@@ -510,34 +510,68 @@ object NativeRustCore {
         }
     }
 
-    /**
-     * Builds an EngineData blob. See `jni_bridge/psd_text.rs` for [flags] bits.
-     * Optional parallel run arrays add per-run style overrides (UTF-16 run lengths).
-     */
+    /** See `jni_bridge/psd_text.rs` for the layout of [runs] and [fontNames]. */
     fun psdBuildEngineData(
         text: String,
-        fontName: String,
-        sizePx: Float,
-        color: Int,
+        fontNames: List<String>,
+        runs: IntArray,
         justification: Int,
-        flags: Int,
         tracking: Float,
-        leadingPx: Float,
-        runLengths: IntArray? = null,
-        runColors: IntArray? = null,
-        runSizes: FloatArray? = null,
-        runFlags: IntArray? = null
+        leadingPerSize: Float
     ): ByteArray? {
         if (!isLoaded) return null
         return try {
             nativePsdBuildEngineData(
-                text.toByteArray(Charsets.UTF_8), fontName.toByteArray(Charsets.UTF_8),
-                sizePx, color, justification, flags, tracking, leadingPx,
-                runLengths, runColors, runSizes, runFlags
+                text.toByteArray(Charsets.UTF_8),
+                fontNames.joinToString("\n").toByteArray(Charsets.UTF_8),
+                runs, justification, tracking, leadingPerSize
             )
         } catch (_: UnsatisfiedLinkError) {
             null
         }
+    }
+
+    /** Index of the installed font with the same family and style, or -1. */
+    fun psdMatchFont(wanted: String, installed: List<String>): Int {
+        if (!isLoaded || installed.isEmpty()) return -1
+        return try {
+            nativePsdMatchFont(
+                wanted.toByteArray(Charsets.UTF_8),
+                installed.joinToString("\n") { it.replace('\n', ' ') }.toByteArray(Charsets.UTF_8)
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            -1
+        }
+    }
+
+    fun psdDecodeAdjustment(key: String, data: ByteArray): FloatArray? {
+        if (!isLoaded) return null
+        return try {
+            nativePsdDecodeAdjustment(key.toByteArray(Charsets.US_ASCII), data)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun psdEncodeAdjustment(key: String, values: FloatArray): ByteArray? {
+        if (!isLoaded) return null
+        return try {
+            nativePsdEncodeAdjustment(key.toByteArray(Charsets.US_ASCII), values)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    /** Restores preserved data and optionally converts to PSB. Returns (file, layers that lost data). */
+    fun psdFinishExport(exported: ByteArray, original: ByteArray?, psb: Boolean): Pair<ByteArray, Int>? {
+        if (!isLoaded) return null
+        val out = try {
+            nativePsdFinishExport(exported, original, psb)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } ?: return null
+        val dropped = java.nio.ByteBuffer.wrap(out, 0, 4).int
+        return out.copyOfRange(4, out.size) to dropped
     }
 
     fun psdParseHeader(bytes: ByteArray): LongArray? {
@@ -780,8 +814,11 @@ object NativeRustCore {
     private external fun nativePsdParseHeader(bytes: ByteArray): LongArray?
     private external fun nativePsdTextStyle(engineData: ByteArray): ByteArray?
     private external fun nativePsdBuildEngineData(
-        text: ByteArray, fontName: ByteArray, sizePx: Float, color: Int,
-        justification: Int, flags: Int, tracking: Float, leadingPx: Float,
-        runLengths: IntArray?, runColors: IntArray?, runSizes: FloatArray?, runFlags: IntArray?
+        text: ByteArray, fonts: ByteArray, runs: IntArray, justification: Int,
+        tracking: Float, leadingPerSize: Float
     ): ByteArray?
+    private external fun nativePsdMatchFont(wanted: ByteArray, installed: ByteArray): Int
+    private external fun nativePsdDecodeAdjustment(key: ByteArray, data: ByteArray): FloatArray?
+    private external fun nativePsdEncodeAdjustment(key: ByteArray, values: FloatArray): ByteArray?
+    private external fun nativePsdFinishExport(exported: ByteArray, original: ByteArray?, psb: Boolean): ByteArray?
 }

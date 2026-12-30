@@ -372,6 +372,10 @@ fun DocumentTabStrip(
                     contextDoc = null
                     onExportDocument(target.id, ExportFormat.PSD)
                 }
+                SheetActionRow(Icons.Rounded.Layers, "Simpan sebagai PSB", InkPrimary) {
+                    contextDoc = null
+                    onExportDocument(target.id, ExportFormat.PSB)
+                }
                 SheetActionRow(Icons.Rounded.Image, "Simpan sebagai WebP", InkPrimary) {
                     contextDoc = null
                     onExportDocument(target.id, ExportFormat.WEBP)
