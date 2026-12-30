@@ -60,6 +60,20 @@ enum class GradientOverlayStyle(val label: String) {
     DIAMOND("Diamond")
 }
 
+enum class GradientInterpolation(val adobeId: String, val label: String) {
+    CLASSIC("Gcls", "Classic"),
+    SMOOTH("Smoo", "Smooth"),
+    PERCEPTUAL("Prcp", "Perceptual");
+
+    companion object {
+        fun fromAdobeId(id: String?): GradientInterpolation = when (id?.trim()) {
+            "Smoo" -> SMOOTH
+            "Prcp", "Prc " -> PERCEPTUAL
+            else -> CLASSIC
+        }
+    }
+}
+
 enum class StrokeFillType(val label: String) {
     COLOR("Color"),
     GRADIENT("Gradient"),

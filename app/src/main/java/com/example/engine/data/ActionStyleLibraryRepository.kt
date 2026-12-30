@@ -14,6 +14,7 @@ import com.example.engine.model.ContourCurve
 import com.example.engine.model.CurvePoint
 import com.example.engine.model.GlowTechnique
 import com.example.engine.model.GradientColorStop
+import com.example.engine.model.GradientInterpolation
 import com.example.engine.model.GradientOpacityStop
 import com.example.engine.model.GradientOverlayStyle
 import com.example.engine.model.ImportedLayerStyle
@@ -292,6 +293,7 @@ object ActionStyleLibraryRepository {
         put("blendIfUnderWhite", s.blendIfUnderWhite)
         put("blendIfFeather", s.blendIfFeather)
         put("globalLightAngleDeg", s.globalLightAngleDeg)
+        s.fillOpacity?.let { put("fillOp", it) }
 
         put("dsOn", s.dropShadowEnabled); put("dsClr", s.dropShadowColor); put("dsOp", s.dropShadowOpacity)
         put("dsBm", s.dropShadowBlend.name); put("dsAng", s.dropShadowAngleDeg); put("dsGL", s.dropShadowUseGlobalLight)
@@ -305,6 +307,7 @@ object ActionStyleLibraryRepository {
 
         put("ogOn", s.outerGlowEnabled); put("ogClr", s.outerGlowColor); put("ogUseG", s.outerGlowUseGradient)
         put("ogGC", JSONArray(s.outerGlowGradientColors.toList())); put("ogOp", s.outerGlowOpacity)
+        put("ogInterp", s.outerGlowGradientInterpolation.name)
         put("ogBm", s.outerGlowBlend.name); put("ogTech", s.outerGlowTechnique.name); put("ogSpr", s.outerGlowSpread)
         put("ogBlur", s.outerGlowBlurPx); put("ogCnt", s.outerGlowContour.name); put("ogRng", s.outerGlowRange)
         put("ogNoise", s.outerGlowNoise); put("ogJit", s.outerGlowJitter)
@@ -329,6 +332,7 @@ object ActionStyleLibraryRepository {
         put("goAng", s.gradientOverlayAngleDeg); put("goScale", s.gradientOverlayScale)
         put("goAlign", s.gradientOverlayAlignWithLayer); put("goRev", s.gradientOverlayReverse)
         put("goDither", s.gradientOverlayDither); put("goBm", s.gradientOverlayBlend.name)
+        put("goInterp", s.gradientOverlayInterpolation.name)
 
         put("poOn", s.patternOverlayEnabled); put("poId", s.patternOverlayId); put("poKind", s.patternOverlayKind.name)
         put("poBm", s.patternOverlayBlend.name); put("poOp", s.patternOverlayOpacity)
@@ -349,6 +353,7 @@ object ActionStyleLibraryRepository {
             s.strokeGradientOpacityStops.forEach { put(JSONObject().apply { put("p", it.position); put("o", it.opacity) }) }
         })
         put("stGAng", s.strokeGradientAngleDeg); put("stGRev", s.strokeGradientReverse)
+        put("stInterp", s.strokeGradientInterpolation.name)
         put("stPat", s.strokePatternKind.name)
         put("poName", s.patternOverlayName)
 
@@ -378,6 +383,7 @@ object ActionStyleLibraryRepository {
                         put("c", st.color); put("w", st.widthPx); put("op", st.opacity)
                         put("pos", st.position.name); put("bm", st.blend.name); put("fill", st.fillType.name)
                         put("gc", JSONArray(st.gradientColors.toList())); put("ang", st.gradientAngleDeg); put("rev", st.gradientReverse)
+                        put("interp", st.gradientInterpolation.name)
                         put("gso", JSONArray().apply {
                             st.gradientStops.forEach { so -> put(JSONObject().apply { put("p", so.position); put("c", so.color) }) }
                         })
@@ -395,6 +401,13 @@ object ActionStyleLibraryRepository {
                         put("gc", JSONArray(g.colors.toList())); put("style", g.style.name)
                         put("op", g.opacity); put("ang", g.angleDeg); put("sc", g.scale)
                         put("rev", g.reverse); put("bm", g.blend.name)
+                        put("align", g.alignWithLayer); put("interp", g.interpolation.name)
+                        put("gso", JSONArray().apply {
+                            g.colorStops.forEach { so -> put(JSONObject().apply { put("p", so.position); put("c", so.color) }) }
+                        })
+                        put("gsos", JSONArray().apply {
+                            g.opacityStops.forEach { so -> put(JSONObject().apply { put("p", so.position); put("o", so.opacity) }) }
+                        })
                     })
                 }
             })
@@ -475,6 +488,8 @@ object ActionStyleLibraryRepository {
             outerGlowColor = o.optInt("ogClr", 0xFFD99B26.toInt()),
             outerGlowUseGradient = o.optBoolean("ogUseG", false),
             outerGlowGradientColors = intArr("ogGC", intArrayOf(0xFFD99B26.toInt(), 0xFFFFF3C4.toInt())),
+            outerGlowGradientInterpolation = runCatching { GradientInterpolation.valueOf(o.optString("ogInterp")) }
+                .getOrDefault(GradientInterpolation.CLASSIC),
             outerGlowOpacity = o.optDouble("ogOp", 0.45).toFloat(),
             outerGlowBlend = bm("ogBm", BlendMode.SCREEN),
             outerGlowTechnique = runCatching { GlowTechnique.valueOf(o.optString("ogTech")) }.getOrDefault(GlowTechnique.SOFTER),
@@ -517,6 +532,9 @@ object ActionStyleLibraryRepository {
             gradientOverlayReverse = o.optBoolean("goRev", false),
             gradientOverlayDither = o.optBoolean("goDither", true),
             gradientOverlayBlend = bm("goBm", BlendMode.OVERLAY),
+            gradientOverlayInterpolation = runCatching { GradientInterpolation.valueOf(o.optString("goInterp")) }
+                .getOrDefault(GradientInterpolation.CLASSIC),
+            fillOpacity = if (o.has("fillOp")) o.optDouble("fillOp", 1.0).toFloat().coerceIn(0f, 1f) else null,
 
             patternOverlayEnabled = o.optBoolean("poOn", false),
             patternOverlayId = o.optString("poId", "pat_halftone"),
@@ -549,6 +567,8 @@ object ActionStyleLibraryRepository {
             strokeGradientOpacityStops = stOStops,
             strokeGradientAngleDeg = o.optDouble("stGAng", 90.0).toFloat(),
             strokeGradientReverse = o.optBoolean("stGRev", false),
+            strokeGradientInterpolation = runCatching { GradientInterpolation.valueOf(o.optString("stInterp")) }
+                .getOrDefault(GradientInterpolation.CLASSIC),
             strokePatternKind = pat("stPat", PatternStyleKind.HALFTONE),
             patternOverlayName = o.optString("poName", ""),
 
@@ -617,7 +637,9 @@ object ActionStyleLibraryRepository {
                         gradientStops = gStops,
                         gradientOpacityStops = gOStops,
                         gradientAngleDeg = st.optDouble("ang", 90.0).toFloat(),
-                        gradientReverse = st.optBoolean("rev", false)
+                        gradientReverse = st.optBoolean("rev", false),
+                        gradientInterpolation = runCatching { GradientInterpolation.valueOf(st.optString("interp")) }
+                            .getOrDefault(GradientInterpolation.CLASSIC)
                     )
                 }
             }.orEmpty(),
@@ -626,14 +648,31 @@ object ActionStyleLibraryRepository {
                     val g = a.optJSONObject(i) ?: JSONObject()
                     val gc = g.optJSONArray("gc")?.let { ga -> IntArray(ga.length()) { ga.optInt(it) } }?.takeIf { it.size >= 2 }
                         ?: intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+                    val gColorStops = g.optJSONArray("gso")?.let { a ->
+                        List(a.length()) { idx ->
+                            val so = a.optJSONObject(idx) ?: JSONObject()
+                            GradientColorStop(so.optDouble("p", 0.0).toFloat(), so.optInt("c", 0xFF000000.toInt()))
+                        }
+                    }.orEmpty()
+                    val gOpacityStops = g.optJSONArray("gsos")?.let { a ->
+                        List(a.length()) { idx ->
+                            val so = a.optJSONObject(idx) ?: JSONObject()
+                            GradientOpacityStop(so.optDouble("p", 0.0).toFloat(), so.optDouble("o", 1.0).toFloat())
+                        }
+                    }.orEmpty()
                     com.example.engine.model.ExtraGradientOverlay(
                         colors = gc,
+                        colorStops = gColorStops,
+                        opacityStops = gOpacityStops,
                         style = runCatching { GradientOverlayStyle.valueOf(g.optString("style")) }.getOrDefault(GradientOverlayStyle.LINEAR),
                         opacity = g.optDouble("op", 1.0).toFloat(),
                         angleDeg = g.optDouble("ang", 90.0).toFloat(),
                         scale = g.optDouble("sc", 1.0).toFloat(),
                         reverse = g.optBoolean("rev", false),
-                        blend = runCatching { BlendMode.valueOf(g.optString("bm")) }.getOrDefault(BlendMode.NORMAL)
+                        blend = runCatching { BlendMode.valueOf(g.optString("bm")) }.getOrDefault(BlendMode.NORMAL),
+                        alignWithLayer = g.optBoolean("align", true),
+                        interpolation = runCatching { GradientInterpolation.valueOf(g.optString("interp")) }
+                            .getOrDefault(GradientInterpolation.CLASSIC)
                     )
                 }
             }.orEmpty()

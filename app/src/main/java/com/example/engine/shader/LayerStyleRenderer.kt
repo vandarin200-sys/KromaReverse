@@ -19,6 +19,7 @@ import com.example.engine.model.BevelDirection
 import com.example.engine.model.BlendMode
 import com.example.engine.model.ContourCurve
 import com.example.engine.model.GradientColorStop
+import com.example.engine.model.GradientInterpolation
 import com.example.engine.model.GradientOpacityStop
 import com.example.engine.model.GradientOverlayStyle
 import com.example.engine.model.InnerGlowSource
@@ -136,132 +137,221 @@ object LayerStyleRenderer {
         return out
     }
 
+    private fun drawDropShadow(canvas: Canvas, alphaSource: Bitmap, style: LayerStyleSpec, scale: Float) {
+        val rad = style.effectiveDropShadowAngle() * PI / 180.0
+        val dist = style.dropShadowDistancePx * scale
+        val dx = finiteOrZero((cos(rad) * dist).toFloat())
+        val dy = finiteOrZero((sin(rad) * dist).toFloat())
+        val blur = (style.dropShadowBlurPx * scale).coerceAtLeast(0.5f)
+        val spreadPx = (style.dropShadowSpread * blur * 0.9f)
+        val shadowAlpha = (style.dropShadowOpacity * 255f).toInt().coerceIn(0, 255)
+        val shadowColor = Color.argb(shadowAlpha, Color.red(style.dropShadowColor), Color.green(style.dropShadowColor), Color.blue(style.dropShadowColor))
+        val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, style.dropShadowNoise)
+        applyContourToAlpha(alphaMask, style.dropShadowContour)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
+        }
+        canvas.drawBitmap(alphaMask, dx, dy, p)
+        alphaMask.recycle()
+    }
+
+    private fun drawExtraDropShadow(canvas: Canvas, alphaSource: Bitmap, ex: com.example.engine.model.ExtraDropShadow, scale: Float) {
+        val rad = ex.angleDeg * PI / 180.0
+        val dist = ex.distancePx * scale
+        val dx = finiteOrZero((cos(rad) * dist).toFloat())
+        val dy = finiteOrZero((sin(rad) * dist).toFloat())
+        val blur = (ex.blurPx * scale).coerceAtLeast(0.5f)
+        val spreadPx = (ex.spread * blur * 0.9f)
+        val shadowAlpha = (ex.opacity * 255f).toInt().coerceIn(0, 255)
+        val shadowColor = Color.argb(shadowAlpha, Color.red(ex.color), Color.green(ex.color), Color.blue(ex.color))
+        val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, 0f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
+        }
+        canvas.drawBitmap(alphaMask, dx, dy, p)
+        alphaMask.recycle()
+    }
+
+    private fun drawOuterGlow(canvas: Canvas, alphaSource: Bitmap, style: LayerStyleSpec, scale: Float) {
+        val w = alphaSource.width
+        val h = alphaSource.height
+        val blur = (style.outerGlowBlurPx * scale).coerceAtLeast(1f)
+        val spreadPx = style.outerGlowSpread * blur * 0.85f
+        val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, style.outerGlowNoise)
+        applyContourToAlpha(alphaMask, style.outerGlowContour)
+        val glowBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val gc = Canvas(glowBmp)
+        val glowAlpha = (style.outerGlowOpacity * 255f).toInt().coerceIn(0, 255)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (style.outerGlowUseGradient && style.outerGlowGradientColors.size >= 2) {
+            val (glowColors, glowPositions) = applyGradientInterpolation(
+                style.outerGlowGradientColors, null, style.outerGlowGradientInterpolation
+            )
+            paint.shader = RadialGradient(
+                w * 0.5f, h * 0.5f, max(w, h) * 0.5f,
+                glowColors, glowPositions, Shader.TileMode.CLAMP
+            )
+            gc.drawBitmap(alphaMask, 0f, 0f, null)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            gc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            val fadePaint = Paint().apply { alpha = glowAlpha }
+            canvas.drawBitmap(glowBmp, 0f, 0f, fadePaint)
+        } else {
+            val c = Color.argb(glowAlpha, Color.red(style.outerGlowColor), Color.green(style.outerGlowColor), Color.blue(style.outerGlowColor))
+            paint.colorFilter = PorterDuffColorFilter(c, PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(alphaMask, 0f, 0f, paint)
+        }
+        alphaMask.recycle()
+        glowBmp.recycle()
+    }
+
+    private fun drawStrokeEffect(
+        canvas: Canvas,
+        alphaSource: Bitmap,
+        scale: Float,
+        widthPx: Float,
+        position: StrokePosition,
+        fillType: StrokeFillType,
+        color: Int,
+        opacity: Float,
+        gradientColors: IntArray,
+        gradientStops: List<GradientColorStop>,
+        gradientOpacityStops: List<GradientOpacityStop>,
+        gradientAngleDeg: Float,
+        gradientReverse: Boolean,
+        patternKind: PatternStyleKind,
+        interpolation: GradientInterpolation = GradientInterpolation.CLASSIC
+    ) {
+        val sw = (widthPx * scale).coerceAtLeast(1f)
+        val strokeMask = drawSilhouetteStroke(alphaSource, sw, position == StrokePosition.OUTSIDE)
+        applyStrokeFillToMask(
+            canvas = canvas,
+            mask = strokeMask,
+            w = alphaSource.width,
+            h = alphaSource.height,
+            scale = scale,
+            fillType = fillType,
+            color = color,
+            opacity = opacity,
+            gradientColors = gradientColors,
+            gradientStops = gradientStops,
+            gradientOpacityStops = gradientOpacityStops,
+            gradientAngleDeg = gradientAngleDeg,
+            gradientReverse = gradientReverse,
+            patternKind = patternKind,
+            patternId = null,
+            gradientInterpolation = interpolation
+        )
+        strokeMask.recycle()
+    }
+
     private fun renderUnderEffectsCore(
         alphaSource: Bitmap,
         style: LayerStyleSpec,
         scale: Float
     ): Bitmap {
-        val w = alphaSource.width
-        val h = alphaSource.height
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(alphaSource.width, alphaSource.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-
-        // 1. Drop Shadow
         if (style.dropShadowEnabled && style.dropShadowOpacity > 0.005f) {
-            val rad = style.effectiveDropShadowAngle() * PI / 180.0
-            val dist = style.dropShadowDistancePx * scale
-            val dx = finiteOrZero((cos(rad) * dist).toFloat())
-            val dy = finiteOrZero((sin(rad) * dist).toFloat())
-            val blur = (style.dropShadowBlurPx * scale).coerceAtLeast(0.5f)
-            val spreadPx = (style.dropShadowSpread * blur * 0.9f)
-            val shadowAlpha = (style.dropShadowOpacity * 255f).toInt().coerceIn(0, 255)
-            val shadowColor = Color.argb(shadowAlpha, Color.red(style.dropShadowColor), Color.green(style.dropShadowColor), Color.blue(style.dropShadowColor))
-
-            val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, style.dropShadowNoise)
-            applyContourToAlpha(alphaMask, style.dropShadowContour)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
-            }
-            canvas.drawBitmap(alphaMask, dx, dy, p)
-            alphaMask.recycle()
+            drawDropShadow(canvas, alphaSource, style, scale)
         }
-
-        // 1b. Extra Drop Shadows (dropShadowMulti)
         for (ex in style.extraDropShadows) {
             if (ex.opacity <= 0.005f) continue
-            val rad = ex.angleDeg * PI / 180.0
-            val dist = ex.distancePx * scale
-            val dx = finiteOrZero((cos(rad) * dist).toFloat())
-            val dy = finiteOrZero((sin(rad) * dist).toFloat())
-            val blur = (ex.blurPx * scale).coerceAtLeast(0.5f)
-            val spreadPx = (ex.spread * blur * 0.9f)
-            val shadowAlpha = (ex.opacity * 255f).toInt().coerceIn(0, 255)
-            val shadowColor = Color.argb(shadowAlpha, Color.red(ex.color), Color.green(ex.color), Color.blue(ex.color))
-            val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, 0f)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
-            }
-            canvas.drawBitmap(alphaMask, dx, dy, p)
-            alphaMask.recycle()
+            drawExtraDropShadow(canvas, alphaSource, ex, scale)
         }
-
-        // 2. Outer Glow
         if (style.outerGlowEnabled && style.outerGlowOpacity > 0.005f) {
-            val blur = (style.outerGlowBlurPx * scale).coerceAtLeast(1f)
-            val spreadPx = style.outerGlowSpread * blur * 0.85f
-            val alphaMask = extractExpandedAlpha(alphaSource, blur, spreadPx, style.outerGlowNoise)
-            applyContourToAlpha(alphaMask, style.outerGlowContour)
-            val glowBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val gc = Canvas(glowBmp)
-            val glowAlpha = (style.outerGlowOpacity * 255f).toInt().coerceIn(0, 255)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            if (style.outerGlowUseGradient && style.outerGlowGradientColors.size >= 2) {
-                paint.shader = RadialGradient(
-                    w * 0.5f, h * 0.5f, max(w, h) * 0.5f,
-                    style.outerGlowGradientColors, null, Shader.TileMode.CLAMP
-                )
-                gc.drawBitmap(alphaMask, 0f, 0f, null)
-                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-                gc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-                val fadePaint = Paint().apply { alpha = glowAlpha }
-                canvas.drawBitmap(glowBmp, 0f, 0f, fadePaint)
-            } else {
-                val c = Color.argb(glowAlpha, Color.red(style.outerGlowColor), Color.green(style.outerGlowColor), Color.blue(style.outerGlowColor))
-                paint.colorFilter = PorterDuffColorFilter(c, PorterDuff.Mode.SRC_IN)
-                canvas.drawBitmap(alphaMask, 0f, 0f, paint)
-            }
-            alphaMask.recycle()
-            glowBmp.recycle()
+            drawOuterGlow(canvas, alphaSource, style, scale)
         }
-
-        // 3. Outside / Center Stroke (primary + frameFXMulti extras)
         if (style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE && style.strokeOpacity > 0.005f) {
-            val sw = (style.strokeWidthPx * scale).coerceAtLeast(1f)
-            val strokeMask = drawSilhouetteStroke(alphaSource, sw, style.strokePosition == StrokePosition.OUTSIDE)
-            applyStrokeFillToMask(
-                canvas = canvas,
-                mask = strokeMask,
-                w = w,
-                h = h,
-                scale = scale,
-                fillType = style.strokeFillType,
-                color = style.strokeColor,
-                opacity = style.strokeOpacity,
-                gradientColors = style.strokeGradientColors,
-                gradientStops = style.strokeGradientStops,
-                gradientOpacityStops = style.strokeGradientOpacityStops,
-                gradientAngleDeg = style.strokeGradientAngleDeg,
-                gradientReverse = style.strokeGradientReverse,
-                patternKind = style.strokePatternKind,
-                patternId = null
+            drawStrokeEffect(
+                canvas, alphaSource, scale, style.strokeWidthPx, style.strokePosition,
+                style.strokeFillType, style.strokeColor, style.strokeOpacity,
+                style.strokeGradientColors, style.strokeGradientStops, style.strokeGradientOpacityStops,
+                style.strokeGradientAngleDeg, style.strokeGradientReverse, style.strokePatternKind,
+                style.strokeGradientInterpolation
             )
-            strokeMask.recycle()
         }
         for (ex in style.extraStrokes) {
             if (ex.position == StrokePosition.INSIDE || ex.opacity <= 0.005f) continue
-            val sw = (ex.widthPx * scale).coerceAtLeast(1f)
-            val strokeMask = drawSilhouetteStroke(alphaSource, sw, ex.position == StrokePosition.OUTSIDE)
-            applyStrokeFillToMask(
-                canvas = canvas,
-                mask = strokeMask,
-                w = w,
-                h = h,
-                scale = scale,
-                fillType = ex.fillType,
-                color = ex.color,
-                opacity = ex.opacity,
-                gradientColors = ex.gradientColors,
-                gradientStops = ex.gradientStops,
-                gradientOpacityStops = ex.gradientOpacityStops,
-                gradientAngleDeg = ex.gradientAngleDeg,
-                gradientReverse = ex.gradientReverse,
-                patternKind = style.strokePatternKind,
-                patternId = null
+            drawStrokeEffect(
+                canvas, alphaSource, scale, ex.widthPx, ex.position,
+                ex.fillType, ex.color, ex.opacity,
+                ex.gradientColors, ex.gradientStops, ex.gradientOpacityStops,
+                ex.gradientAngleDeg, ex.gradientReverse, style.strokePatternKind, ex.gradientInterpolation
             )
-            strokeMask.recycle()
         }
-
         return out
+    }
+
+    /** One under-layer effect isolated so the compositor can blend it with its own Photoshop blend mode. */
+    data class UnderEffectLayer(val bitmap: Bitmap, val blend: BlendMode, val left: Int, val top: Int)
+
+    /**
+     * Renders each under-layer effect (drop shadows, outer glow, outside strokes) into its own
+     * bitmap, positioned at the returned [UnderEffectLayer.left]/[UnderEffectLayer.top] offset.
+     * This lets each effect blend against the document backdrop with its own blend mode.
+     */
+    fun renderUnderEffectsLayers(alphaSource: Bitmap, style: LayerStyleSpec, scale: Float): List<UnderEffectLayer> {
+        val hasOuterStroke = (style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE && style.strokeOpacity > 0.005f) ||
+            style.extraStrokes.any { it.position != StrokePosition.INSIDE && it.opacity > 0.005f }
+        val any = (style.dropShadowEnabled && style.dropShadowOpacity > 0.005f) ||
+            style.extraDropShadows.any { it.opacity > 0.005f } ||
+            (style.outerGlowEnabled && style.outerGlowOpacity > 0.005f) || hasOuterStroke
+        if (!any) return emptyList()
+        val w = alphaSource.width
+        val h = alphaSource.height
+        val bounds = opaqueBounds(alphaSource) ?: return emptyList()
+        val reach = underEffectsReach(style, scale)
+        val left = (bounds[0] - reach).coerceIn(0f, w.toFloat()).toInt()
+        val top = (bounds[1] - reach).coerceIn(0f, h.toFloat()).toInt()
+        val right = (bounds[2] + reach).coerceIn(0f, w.toFloat()).toInt()
+        val bottom = (bounds[3] + reach).coerceIn(0f, h.toFloat()).toInt()
+        val cw = right - left
+        val ch = bottom - top
+        if (cw <= 0 || ch <= 0) return emptyList()
+        val sub = if (left == 0 && top == 0 && cw == w && ch == h) alphaSource
+            else Bitmap.createBitmap(alphaSource, left, top, cw, ch)
+        val layers = mutableListOf<UnderEffectLayer>()
+        fun add(blend: BlendMode, draw: (Canvas) -> Unit) {
+            val b = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+            draw(Canvas(b))
+            layers.add(UnderEffectLayer(b, blend, left, top))
+        }
+        if (style.dropShadowEnabled && style.dropShadowOpacity > 0.005f) {
+            add(style.dropShadowBlend) { drawDropShadow(it, sub, style, scale) }
+        }
+        for (ex in style.extraDropShadows) {
+            if (ex.opacity <= 0.005f) continue
+            add(ex.blend) { drawExtraDropShadow(it, sub, ex, scale) }
+        }
+        if (style.outerGlowEnabled && style.outerGlowOpacity > 0.005f) {
+            add(style.outerGlowBlend) { drawOuterGlow(it, sub, style, scale) }
+        }
+        if (style.strokeEnabled && style.strokePosition != StrokePosition.INSIDE && style.strokeOpacity > 0.005f) {
+            add(style.strokeBlend) {
+                drawStrokeEffect(
+                    it, sub, scale, style.strokeWidthPx, style.strokePosition,
+                    style.strokeFillType, style.strokeColor, style.strokeOpacity,
+                    style.strokeGradientColors, style.strokeGradientStops, style.strokeGradientOpacityStops,
+                    style.strokeGradientAngleDeg, style.strokeGradientReverse, style.strokePatternKind,
+                    style.strokeGradientInterpolation
+                )
+            }
+        }
+        for (ex in style.extraStrokes) {
+            if (ex.position == StrokePosition.INSIDE || ex.opacity <= 0.005f) continue
+            add(ex.blend) {
+                drawStrokeEffect(
+                    it, sub, scale, ex.widthPx, ex.position,
+                    ex.fillType, ex.color, ex.opacity,
+                    ex.gradientColors, ex.gradientStops, ex.gradientOpacityStops,
+                    ex.gradientAngleDeg, ex.gradientReverse, style.strokePatternKind,
+                    ex.gradientInterpolation
+                )
+            }
+        }
+        if (sub !== alphaSource) sub.recycle()
+        return layers
     }
 
     /** Renders the interior / overlay effects masked strictly to the layer silhouette alpha. */
@@ -324,8 +414,9 @@ object LayerStyleRenderer {
         }
 
         // Gradient Overlay (Linear, Radial, Angle, Reflected, Diamond + Reverse + Scale + Color/Opacity stops)
+        val layerBounds = opaqueBounds(layerBitmap)
         if (style.gradientOverlayEnabled && style.gradientOverlayOpacity > 0.005f) {
-            val gradBmp = renderStyledGradientBitmap(w, h, style)
+            val gradBmp = renderStyledGradientBitmap(w, h, style, layerBounds)
             maskAndBlend(result, gradBmp, layerBitmap, style.gradientOverlayOpacity, style.gradientOverlayBlend)
             gradBmp.recycle()
         }
@@ -337,11 +428,15 @@ object LayerStyleRenderer {
                 h = h,
                 rawColors = ex.colors,
                 rawStops = ex.colorStops,
+                rawOpacityStops = ex.opacityStops,
                 gradStyle = ex.style,
                 angleDeg = ex.angleDeg,
                 scaleFactor = ex.scale,
                 reverse = ex.reverse,
-                dither = true
+                dither = true,
+                interpolation = ex.interpolation,
+                alignWithLayer = ex.alignWithLayer,
+                layerBounds = layerBounds
             )
             maskAndBlend(result, gradBmp, layerBitmap, ex.opacity, ex.blend)
             gradBmp.recycle()
@@ -484,46 +579,48 @@ object LayerStyleRenderer {
         if (style.strokeEnabled && style.strokePosition == StrokePosition.INSIDE && style.strokeOpacity > 0.005f) {
             val sw = (style.strokeWidthPx * scale).coerceAtLeast(1f)
             val strokeBmp = buildInnerEdgeBitmap(layerBitmap, Color.WHITE, 0f, 0f, sw * 0.7f, 0.9f)
-            applyStrokeFillToMask(
-                canvas = canvas,
+            val fillBmp = buildStrokeFillBitmap(
                 mask = strokeBmp,
                 w = w,
                 h = h,
                 scale = scale,
                 fillType = style.strokeFillType,
                 color = style.strokeColor,
-                opacity = style.strokeOpacity,
                 gradientColors = style.strokeGradientColors,
                 gradientStops = style.strokeGradientStops,
                 gradientOpacityStops = style.strokeGradientOpacityStops,
                 gradientAngleDeg = style.strokeGradientAngleDeg,
                 gradientReverse = style.strokeGradientReverse,
                 patternKind = style.strokePatternKind,
-                patternId = null
+                patternId = null,
+                gradientInterpolation = style.strokeGradientInterpolation
             )
+            maskAndBlend(result, fillBmp, layerBitmap, style.strokeOpacity, style.strokeBlend)
+            fillBmp.recycle()
             strokeBmp.recycle()
         }
         for (ex in style.extraStrokes) {
             if (ex.position != StrokePosition.INSIDE || ex.opacity <= 0.005f) continue
             val sw = (ex.widthPx * scale).coerceAtLeast(1f)
             val strokeBmp = buildInnerEdgeBitmap(layerBitmap, Color.WHITE, 0f, 0f, sw * 0.7f, 0.9f)
-            applyStrokeFillToMask(
-                canvas = canvas,
+            val fillBmp = buildStrokeFillBitmap(
                 mask = strokeBmp,
                 w = w,
                 h = h,
                 scale = scale,
                 fillType = ex.fillType,
                 color = ex.color,
-                opacity = ex.opacity,
                 gradientColors = ex.gradientColors,
                 gradientStops = ex.gradientStops,
                 gradientOpacityStops = ex.gradientOpacityStops,
                 gradientAngleDeg = ex.gradientAngleDeg,
                 gradientReverse = ex.gradientReverse,
                 patternKind = style.strokePatternKind,
-                patternId = null
+                patternId = null,
+                gradientInterpolation = ex.gradientInterpolation
             )
+            maskAndBlend(result, fillBmp, layerBitmap, ex.opacity, ex.blend)
+            fillBmp.recycle()
             strokeBmp.recycle()
         }
 
@@ -588,7 +685,7 @@ object LayerStyleRenderer {
         return out
     }
 
-    fun renderStyledGradientBitmap(w: Int, h: Int, style: LayerStyleSpec): Bitmap =
+    fun renderStyledGradientBitmap(w: Int, h: Int, style: LayerStyleSpec, layerBounds: FloatArray? = null): Bitmap =
         renderGradientOverlayBitmap(
             w = w,
             h = h,
@@ -599,7 +696,10 @@ object LayerStyleRenderer {
             angleDeg = style.gradientOverlayAngleDeg,
             scaleFactor = style.gradientOverlayScale,
             reverse = style.gradientOverlayReverse,
-            dither = style.gradientOverlayDither
+            dither = style.gradientOverlayDither,
+            interpolation = style.gradientOverlayInterpolation,
+            alignWithLayer = style.gradientOverlayAlignWithLayer,
+            layerBounds = layerBounds
         )
 
     private fun renderGradientOverlayBitmap(
@@ -612,25 +712,43 @@ object LayerStyleRenderer {
         angleDeg: Float,
         scaleFactor: Float,
         reverse: Boolean,
-        dither: Boolean
+        dither: Boolean,
+        interpolation: GradientInterpolation = GradientInterpolation.CLASSIC,
+        alignWithLayer: Boolean = false,
+        layerBounds: FloatArray? = null
     ): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val (colors, positions) = resolveGradientStops(rawColors, rawStops, reverse, rawOpacityStops)
+        val (resolvedColors, resolvedPositions) = resolveGradientStops(rawColors, rawStops, reverse, rawOpacityStops)
+        val (colors, positions) = applyGradientInterpolation(resolvedColors, resolvedPositions, interpolation)
 
-        val cx = w * 0.5f
-        val cy = h * 0.5f
+        val rect = if (alignWithLayer && layerBounds != null && layerBounds.size >= 4) layerBounds
+            else floatArrayOf(0f, 0f, w.toFloat(), h.toFloat())
+        val left = rect[0].coerceIn(0f, w.toFloat())
+        val top = rect[1].coerceIn(0f, h.toFloat())
+        val right = rect[2].coerceIn(0f, w.toFloat())
+        val bottom = rect[3].coerceIn(0f, h.toFloat())
+        val halfW = ((right - left) * 0.5f).coerceAtLeast(0.5f)
+        val halfH = ((bottom - top) * 0.5f).coerceAtLeast(0.5f)
+        val cx = (left + right) * 0.5f
+        val cy = (top + bottom) * 0.5f
         val rad = angleDeg * PI / 180.0
         val safeScale = if (scaleFactor.isFinite()) scaleFactor.coerceIn(0.1f, 3f) else 1f
-        val len = sqrt((w * w + h * h).toDouble()).toFloat() * 0.5f * safeScale
-        val dx = finiteOrZero((cos(rad) * len).toFloat())
-        val dy = finiteOrZero((sin(rad) * len).toFloat())
+        val ux = cos(rad).toFloat()
+        val uy = sin(rad).toFloat()
+        // Project the layer rectangle onto the gradient axis so the gradient covers it exactly.
+        val halfSpan = (kotlin.math.abs(ux) * halfW + kotlin.math.abs(uy) * halfH).coerceAtLeast(1f) * safeScale
+        val len = sqrt((halfW * halfW + halfH * halfH).toDouble()).toFloat() * safeScale
+        val dx = finiteOrZero(ux * halfSpan)
+        val dy = finiteOrZero(uy * halfSpan)
+        val rdx = finiteOrZero((ux * len).toFloat())
+        val rdy = finiteOrZero((uy * len).toFloat())
 
         val shader: Shader = when (gradStyle) {
             GradientOverlayStyle.LINEAR -> LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, positions, Shader.TileMode.CLAMP)
             GradientOverlayStyle.RADIAL -> RadialGradient(cx, cy, len.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP)
             GradientOverlayStyle.ANGLE -> SweepGradient(cx, cy, colors, positions)
-            GradientOverlayStyle.REFLECTED -> LinearGradient(cx, cy, cx + dx, cy + dy, colors, positions, Shader.TileMode.MIRROR)
+            GradientOverlayStyle.REFLECTED -> LinearGradient(cx, cy, cx + rdx, cy + rdy, colors, positions, Shader.TileMode.MIRROR)
             GradientOverlayStyle.DIAMOND -> RadialGradient(cx, cy, len.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP).apply {
                 val m = Matrix()
                 m.setRotate(45f, cx, cy)
@@ -642,6 +760,99 @@ object LayerStyleRenderer {
         }
         c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         return bmp
+    }
+
+    /**
+     * Expands gradient stops when Photoshop's non-classic interpolation is used.
+     * SMOOTH blends in linear light RGB; PERCEPTUAL blends in OKLab.
+     */
+    internal fun applyGradientInterpolation(
+        colors: IntArray,
+        positions: FloatArray?,
+        interpolation: GradientInterpolation
+    ): Pair<IntArray, FloatArray?> {
+        if (interpolation == GradientInterpolation.CLASSIC || colors.size < 2) return colors to positions
+        val pos = if (positions != null && positions.size == colors.size) positions
+            else FloatArray(colors.size) { it.toFloat() / (colors.size - 1) }
+        val outColors = ArrayList<Int>(colors.size * 8)
+        val outPos = ArrayList<Float>(colors.size * 8)
+        fun emit(p: Float, c: Int) {
+            if (outPos.isNotEmpty() && p <= outPos.last() + 0.0001f) return
+            outPos.add(p)
+            outColors.add(c)
+        }
+        emit(pos[0].coerceIn(0f, 1f), colors[0])
+        for (i in 0 until colors.size - 1) {
+            val p0 = pos[i].coerceIn(0f, 1f)
+            val p1 = pos[i + 1].coerceIn(0f, 1f)
+            val steps = 16
+            for (s in 1..steps) {
+                val t = s.toFloat() / steps
+                emit(p0 + (p1 - p0) * t, blendGradientColor(colors[i], colors[i + 1], t, interpolation))
+            }
+        }
+        return outColors.toIntArray() to outPos.toFloatArray()
+    }
+
+    private fun blendGradientColor(a: Int, b: Int, t: Float, interpolation: GradientInterpolation): Int {
+        val aa = ((a ushr 24) and 0xFF) / 255f
+        val ba = ((b ushr 24) and 0xFF) / 255f
+        val alpha = aa + (ba - aa) * t
+        val ar = ((a ushr 16) and 0xFF) / 255f
+        val ag = ((a ushr 8) and 0xFF) / 255f
+        val ab = (a and 0xFF) / 255f
+        val br = ((b ushr 16) and 0xFF) / 255f
+        val bg = ((b ushr 8) and 0xFF) / 255f
+        val bb = (b and 0xFF) / 255f
+        val (r, g, bl) = if (interpolation == GradientInterpolation.PERCEPTUAL) {
+            val la = srgbToOklab(ar, ag, ab)
+            val lb = srgbToOklab(br, bg, bb)
+            oklabToSrgb(
+                la[0] + (lb[0] - la[0]) * t,
+                la[1] + (lb[1] - la[1]) * t,
+                la[2] + (lb[2] - la[2]) * t
+            )
+        } else {
+            val lr = srgbToLinear(ar) + (srgbToLinear(br) - srgbToLinear(ar)) * t
+            val lg = srgbToLinear(ag) + (srgbToLinear(bg) - srgbToLinear(ag)) * t
+            val lb = srgbToLinear(ab) + (srgbToLinear(bb) - srgbToLinear(ab)) * t
+            Triple(linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb))
+        }
+        return (clampByte(alpha) shl 24) or (clampByte(r) shl 16) or (clampByte(g) shl 8) or clampByte(bl)
+    }
+
+    private fun clampByte(v: Float): Int = (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+
+    private fun srgbToLinear(c: Float): Float =
+        if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+
+    private fun linearToSrgb(c: Float): Float =
+        if (c <= 0.0031308f) c * 12.92f else (1.055f * Math.pow(c.coerceAtLeast(0f).toDouble(), 1.0 / 2.4) - 0.055f).toFloat()
+
+    private fun srgbToOklab(r: Float, g: Float, b: Float): FloatArray {
+        val lr = srgbToLinear(r); val lg = srgbToLinear(g); val lb = srgbToLinear(b)
+        val l = 0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb
+        val m = 0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb
+        val s = 0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb
+        val l_ = Math.cbrt(l.toDouble()).toFloat()
+        val m_ = Math.cbrt(m.toDouble()).toFloat()
+        val s_ = Math.cbrt(s.toDouble()).toFloat()
+        return floatArrayOf(
+            0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_,
+            1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_,
+            0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_
+        )
+    }
+
+    private fun oklabToSrgb(L: Float, a: Float, b: Float): Triple<Float, Float, Float> {
+        val l_ = L + 0.3963377774f * a + 0.2158037573f * b
+        val m_ = L - 0.1055613458f * a - 0.0638541728f * b
+        val s_ = L - 0.0894841775f * a - 1.2914855480f * b
+        val l = l_ * l_ * l_; val m = m_ * m_ * m_; val s = s_ * s_ * s_
+        val lr = 4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s
+        val lg = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s
+        val lb = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s
+        return Triple(linearToSrgb(lr).coerceIn(0f, 1f), linearToSrgb(lg).coerceIn(0f, 1f), linearToSrgb(lb).coerceIn(0f, 1f))
     }
 
     private fun resolveGradientStops(
@@ -852,30 +1063,30 @@ object LayerStyleRenderer {
         return out
     }
 
-    private fun applyStrokeFillToMask(
-        canvas: Canvas,
+    private fun buildStrokeFillBitmap(
         mask: Bitmap,
         w: Int,
         h: Int,
         scale: Float,
         fillType: StrokeFillType,
         color: Int,
-        opacity: Float,
         gradientColors: IntArray,
         gradientStops: List<GradientColorStop>,
         gradientAngleDeg: Float,
         gradientReverse: Boolean,
         patternKind: PatternStyleKind,
         patternId: String?,
-        gradientOpacityStops: List<GradientOpacityStop> = emptyList()
-    ) {
+        gradientOpacityStops: List<GradientOpacityStop> = emptyList(),
+        gradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC
+    ): Bitmap {
         val fillBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val fc = Canvas(fillBmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         when (fillType) {
             StrokeFillType.COLOR -> fc.drawColor(color)
             StrokeFillType.GRADIENT -> {
-                val (cols, pos) = resolveGradientStops(gradientColors, gradientStops, gradientReverse, gradientOpacityStops)
+                val (rawCols, rawPos) = resolveGradientStops(gradientColors, gradientStops, gradientReverse, gradientOpacityStops)
+                val (cols, pos) = applyGradientInterpolation(rawCols, rawPos, gradientInterpolation)
                 val cx = w * 0.5f
                 val cy = h * 0.5f
                 val rad = (if (gradientAngleDeg.isFinite()) gradientAngleDeg else 90f) * PI / 180.0
@@ -893,6 +1104,31 @@ object LayerStyleRenderer {
         }
         val maskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
         fc.drawBitmap(mask, 0f, 0f, maskP)
+        return fillBmp
+    }
+
+    private fun applyStrokeFillToMask(
+        canvas: Canvas,
+        mask: Bitmap,
+        w: Int,
+        h: Int,
+        scale: Float,
+        fillType: StrokeFillType,
+        color: Int,
+        opacity: Float,
+        gradientColors: IntArray,
+        gradientStops: List<GradientColorStop>,
+        gradientAngleDeg: Float,
+        gradientReverse: Boolean,
+        patternKind: PatternStyleKind,
+        patternId: String?,
+        gradientOpacityStops: List<GradientOpacityStop> = emptyList(),
+        gradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC
+    ) {
+        val fillBmp = buildStrokeFillBitmap(
+            mask, w, h, scale, fillType, color, gradientColors, gradientStops,
+            gradientAngleDeg, gradientReverse, patternKind, patternId, gradientOpacityStops, gradientInterpolation
+        )
         val outP = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (opacity * 255f).toInt().coerceIn(0, 255) }
         canvas.drawBitmap(fillBmp, 0f, 0f, outP)
         fillBmp.recycle()

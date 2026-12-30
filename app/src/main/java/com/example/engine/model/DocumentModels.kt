@@ -133,6 +133,7 @@ data class LayerStyleSpec(
     val outerGlowColor: Int = 0xFFD99B26.toInt(),
     val outerGlowUseGradient: Boolean = false,
     val outerGlowGradientColors: IntArray = intArrayOf(0xFFD99B26.toInt(), 0xFFFFF3C4.toInt()),
+    val outerGlowGradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC,
     val outerGlowOpacity: Float = 0.45f,
     val outerGlowBlend: BlendMode = BlendMode.SCREEN,
     val outerGlowTechnique: GlowTechnique = GlowTechnique.SOFTER,
@@ -184,6 +185,9 @@ data class LayerStyleSpec(
     val gradientOverlayReverse: Boolean = false,
     val gradientOverlayDither: Boolean = true,
     val gradientOverlayBlend: BlendMode = BlendMode.OVERLAY,
+    val gradientOverlayInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC,
+    /** Layer Fill Opacity stored in an ASL preset (0..1); null keeps the layer's current fill. */
+    val fillOpacity: Float? = null,
 
     // --- Pattern Overlay ---
     val patternOverlayEnabled: Boolean = false,
@@ -219,6 +223,7 @@ data class LayerStyleSpec(
     val strokeGradientOpacityStops: List<GradientOpacityStop> = emptyList(),
     val strokeGradientAngleDeg: Float = 90f,
     val strokeGradientReverse: Boolean = false,
+    val strokeGradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC,
     val strokePatternKind: PatternStyleKind = PatternStyleKind.HALFTONE,
 
     // --- Bevel & Emboss ---
@@ -338,18 +343,22 @@ data class ExtraStroke(
     val gradientStops: List<GradientColorStop> = emptyList(),
     val gradientOpacityStops: List<GradientOpacityStop> = emptyList(),
     val gradientAngleDeg: Float = 90f,
-    val gradientReverse: Boolean = false
+    val gradientReverse: Boolean = false,
+    val gradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC
 )
 
 data class ExtraGradientOverlay(
     val colors: IntArray = intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt()),
     val colorStops: List<GradientColorStop> = emptyList(),
+    val opacityStops: List<GradientOpacityStop> = emptyList(),
     val style: GradientOverlayStyle = GradientOverlayStyle.LINEAR,
     val opacity: Float = 1f,
     val angleDeg: Float = 90f,
     val scale: Float = 1f,
     val reverse: Boolean = false,
-    val blend: BlendMode = BlendMode.NORMAL
+    val blend: BlendMode = BlendMode.NORMAL,
+    val alignWithLayer: Boolean = true,
+    val interpolation: GradientInterpolation = GradientInterpolation.CLASSIC
 )
 
 data class ImportedLayerStyle(

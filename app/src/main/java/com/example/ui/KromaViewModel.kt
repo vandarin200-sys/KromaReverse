@@ -2020,6 +2020,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         if (l.id == targetId) {
                             l.copy(
                                 style = preset.spec,
+                                fill = preset.spec.fillOpacity ?: l.fill,
                                 appliedStyleId = preset.id,
                                 appliedStyleName = preset.name,
                                 stylesExpanded = true,
@@ -7233,7 +7234,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val preset = ImportedLayerStyle(
             name = name.trim().ifBlank { "Style ${_uiState.value.importedStyles.size + 1}" },
             sourceFile = "User",
-            spec = target.style,
+            spec = target.style.copy(fillOpacity = target.fill),
             category = LibrarySourceCategory.USER,
             createdAtMs = System.currentTimeMillis()
         )

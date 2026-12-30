@@ -149,6 +149,37 @@ object CompositorEngine {
             }
         }
 
+        /** Blends each under-layer effect (shadow, glow, outer stroke) with its own blend mode. */
+        fun blendUnderEffectsInto(
+            target: IntArray,
+            alphaSource: Bitmap,
+            style: LayerStyleSpec,
+            opacity: Float,
+            mask: FloatArray?
+        ) {
+            val layers = LayerStyleRenderer.renderUnderEffectsLayers(alphaSource, style, scale)
+            for (layer in layers) {
+                val bmp = layer.bitmap
+                val bw = bmp.width
+                val bh = bmp.height
+                val px = IntArray(w * h)
+                if (bw > 0 && bh > 0) {
+                    val region = IntArray(bw * bh)
+                    bmp.getPixels(region, 0, bw, 0, 0, bw, bh)
+                    val copyW = minOf(bw, w - layer.left)
+                    if (copyW > 0) {
+                        for (y in 0 until bh) {
+                            val ty = y + layer.top
+                            if (ty < 0 || ty >= h) continue
+                            System.arraycopy(region, y * bw, px, ty * w + layer.left, copyW)
+                        }
+                    }
+                }
+                bmp.recycle()
+                blendBuffer(target, px, opacity, layer.blend, mask)
+            }
+        }
+
         fun bufferFromBitmap(src: Bitmap, layer: LayerNode, unit: Float): IntArray {
             val out = IntArray(w * h)
             val ox = (layer.offsetX * scale).toInt()
@@ -280,16 +311,10 @@ object CompositorEngine {
             val style = layer.style
             val bmp = Bitmap.createBitmap(content, w, h, Bitmap.Config.ARGB_8888)
             try {
-                LayerStyleRenderer.renderUnderEffects(bmp, style, scale)?.let { under ->
-                    val underPx = IntArray(w * h)
-                    under.getPixels(underPx, 0, w, 0, 0, w, h)
-                    val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
-                    blendBuffer(
-                        target, underPx, layer.opacity.coerceIn(0f, 1f), underMode,
-                        combineMasks(mask, clipAlpha)
-                    )
-                    under.recycle()
-                }
+                blendUnderEffectsInto(
+                    target, bmp, style, layer.opacity.coerceIn(0f, 1f),
+                    combineMasks(mask, clipAlpha)
+                )
                 val overlay = LayerStyleRenderer.renderOverlayEffects(bmp, style, scale)
                 val mainPx = IntArray(w * h)
                 (overlay ?: bmp).getPixels(mainPx, 0, w, 0, 0, w, h)
@@ -343,32 +368,26 @@ object CompositorEngine {
                         compositeSiblings(children, isolatedContent)
                         val styleSource = Bitmap.createBitmap(isolatedContent, w, h, Bitmap.Config.ARGB_8888)
                         try {
-                            LayerStyleRenderer.renderUnderEffects(styleSource, style, scale)?.let { under ->
-                                val underPx = IntArray(w * h)
-                                under.getPixels(underPx, 0, w, 0, 0, w, h)
-                                val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
-                                // Under effects sit beneath the group content, so they never change the
-                                // backdrop that the children blend with. Show them only where content
-                                // does not fully cover the pixel.
-                                val underBase = before.copyOf()
-                                blendBuffer(underBase, underPx, 1f, underMode, combineMasks(mask, clipAlpha))
-                                val coverage = alphaOf(isolatedContent, mask)
-                                for (px in work.indices) {
-                                    val c = coverage[px]
-                                    if (c >= 0.999f) continue
-                                    if (c <= 0.001f) {
-                                        work[px] = underBase[px]
-                                    } else {
-                                        val a = underBase[px]
-                                        val b = work[px]
-                                        val ar = ((a ushr 16) and 0xFF) * (1f - c) + ((b ushr 16) and 0xFF) * c
-                                        val ag = ((a ushr 8) and 0xFF) * (1f - c) + ((b ushr 8) and 0xFF) * c
-                                        val ab = (a and 0xFF) * (1f - c) + (b and 0xFF) * c
-                                        val aa = ((a ushr 24) and 0xFF) * (1f - c) + ((b ushr 24) and 0xFF) * c
-                                        work[px] = packArgb(aa / 255f, ar / 255f, ag / 255f, ab / 255f)
-                                    }
+                            // Under effects sit beneath the group content, so they never change the
+                            // backdrop that the children blend with. Show them only where content
+                            // does not fully cover the pixel.
+                            val underBase = before.copyOf()
+                            blendUnderEffectsInto(underBase, styleSource, style, 1f, combineMasks(mask, clipAlpha))
+                            val coverage = alphaOf(isolatedContent, mask)
+                            for (px in work.indices) {
+                                val c = coverage[px]
+                                if (c >= 0.999f) continue
+                                if (c <= 0.001f) {
+                                    work[px] = underBase[px]
+                                } else {
+                                    val a = underBase[px]
+                                    val b = work[px]
+                                    val ar = ((a ushr 16) and 0xFF) * (1f - c) + ((b ushr 16) and 0xFF) * c
+                                    val ag = ((a ushr 8) and 0xFF) * (1f - c) + ((b ushr 8) and 0xFF) * c
+                                    val ab = (a and 0xFF) * (1f - c) + ((b and 0xFF)) * c
+                                    val aa = ((a ushr 24) and 0xFF) * (1f - c) + ((b ushr 24) and 0xFF) * c
+                                    work[px] = packArgb(aa / 255f, ar / 255f, ag / 255f, ab / 255f)
                                 }
-                                under.recycle()
                             }
                             LayerStyleRenderer.renderOverlayEffects(styleSource, style, scale)?.let { overlay ->
                                 val px = IntArray(w * h)

@@ -17,6 +17,7 @@ import com.example.engine.model.ExtraGradientOverlay
 import com.example.engine.model.ExtraStroke
 import com.example.engine.model.GlowTechnique
 import com.example.engine.model.GradientColorStop
+import com.example.engine.model.GradientInterpolation
 import com.example.engine.model.GradientOpacityStop
 import com.example.engine.model.GradientOverlayStyle
 import com.example.engine.model.ImportedLayerStyle
@@ -1188,6 +1189,9 @@ object AslParser {
     fun extractStyleFromDescriptor(desc: DescriptorValue.ObjVal, respectMasterSwitch: Boolean = false): LayerStyleSpec {
         val entries = desc.entries
         val globalLight = finiteFloat((entries["gagl"] as? DescriptorValue.DoubleVal)?.value, 120f)
+        val blendOpts = entries["blendOptions"] as? DescriptorValue.ObjVal
+        val fillOpacity = ((blendOpts?.entries?.get("fillOpacity") ?: entries["fillOpacity"]) as? DescriptorValue.DoubleVal)?.value
+            ?.let { (it / 100.0).toFloat().coerceIn(0f, 1f) }
         val masterFxOn = (entries["masterFXSwitch"] as? DescriptorValue.BoolVal)?.value ?: true
         if (respectMasterSwitch && !masterFxOn) return LayerStyleSpec(globalLightAngleDeg = globalLight)
 
@@ -1258,6 +1262,7 @@ object AslParser {
         var outerGlowColor = 0xFFD99B26.toInt()
         var outerGlowUseGrad = false
         var outerGlowGradCols = intArrayOf(0xFFD99B26.toInt(), 0xFFFFF3C4.toInt())
+        var outerGlowGradInterp = GradientInterpolation.CLASSIC
         var outerGlowOpacity = 0.45f
         var outerGlowBlend = BlendMode.SCREEN
         var outerGlowTech = GlowTechnique.SOFTER
@@ -1274,6 +1279,7 @@ object AslParser {
                 outerGlowUseGrad = true
                 outerGlowGradCols = gStops.map { it.color }.toIntArray()
             }
+            outerGlowGradInterp = GradientInterpolation.fromAdobeId((og.entries["gradientsInterpolationMethod"] as? DescriptorValue.EnumVal)?.valueId)
             outerGlowOpacity = ((og.entries.num("Opct") ?: 45.0) / 100.0).toFloat().coerceIn(0f, 1f)
             outerGlowBlend = adobeBlendModeFromEnum((og.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Scrn")
             outerGlowTech = if ((og.entries["GlwT"] as? DescriptorValue.EnumVal)?.valueId?.trim() == "PrBL") GlowTechnique.PRECISE else GlowTechnique.SOFTER
@@ -1355,19 +1361,41 @@ object AslParser {
         val gradStyle = parseGradientStyle((firstGr?.entries?.get("Type") as? DescriptorValue.EnumVal)?.valueId)
         val gradAlign = (firstGr?.entries?.get("Algn") as? DescriptorValue.BoolVal)?.value ?: true
         val gradBlend = firstGr?.let { adobeBlendModeFromEnum((it.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Ovrl") } ?: BlendMode.OVERLAY
+        fun findInterpolationEnum(v: DescriptorValue?, depth: Int = 0): String? {
+            if (v == null || depth > 6) return null
+            if (v is DescriptorValue.ObjVal) {
+                (v.entries["gradientsInterpolationMethod"] as? DescriptorValue.EnumVal)?.let { return it.valueId }
+                for (child in v.entries.values) {
+                    findInterpolationEnum(child, depth + 1)?.let { return it }
+                }
+            } else if (v is DescriptorValue.ListVal) {
+                for (child in v.items) {
+                    findInterpolationEnum(child, depth + 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        fun gradientInterpolation(obj: DescriptorValue.ObjVal?): GradientInterpolation =
+            GradientInterpolation.fromAdobeId(findInterpolationEnum(obj))
         val extraGradients = if (grList.size > 1) {
             grList.drop(1).map { gr ->
-                val (cs, _) = parseGradientStops(gr.entries["Grad"] as? DescriptorValue.ObjVal)
+                val (cs, cos) = parseGradientStops(gr.entries["Grad"] as? DescriptorValue.ObjVal)
                 val safeStops = if (cs.size >= 2) cs else gradStops
+                val safeOpStops = if (cos.size >= 2) cos else listOf(
+                    GradientOpacityStop(0f, 1f), GradientOpacityStop(1f, 1f)
+                )
                 ExtraGradientOverlay(
                     colors = safeStops.map { it.color }.toIntArray(),
                     colorStops = safeStops,
+                    opacityStops = safeOpStops,
                     style = parseGradientStyle((gr.entries["Type"] as? DescriptorValue.EnumVal)?.valueId),
                     opacity = ((gr.entries.num("Opct") ?: 100.0) / 100.0).toFloat().coerceIn(0f, 1f),
                     angleDeg = finiteFloat(gr.entries.num("Angl"), 90f),
                     scale = ((gr.entries.num("Scl ") ?: 100.0) / 100.0).toFloat().coerceIn(0.1f, 3f),
                     reverse = (gr.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false,
-                    blend = adobeBlendModeFromEnum((gr.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Nrml")
+                    blend = adobeBlendModeFromEnum((gr.entries["Md  "] as? DescriptorValue.EnumVal)?.valueId ?: "Nrml"),
+                    alignWithLayer = (gr.entries["Algn"] as? DescriptorValue.BoolVal)?.value ?: true,
+                    interpolation = gradientInterpolation(gr)
                 )
             }
         } else emptyList()
@@ -1438,6 +1466,7 @@ object AslParser {
         val strokeGradCols = if (stGStops.size >= 2) stGStops.map { it.color }.toIntArray() else intArrayOf(0xFFFFFFFF.toInt(), 0xFFD99B26.toInt())
         val strokeGradAngle = firstSt?.let { finiteFloat(it.entries.num("Angl"), 90f) } ?: 90f
         val strokeGradRev = firstSt?.let { (it.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false } ?: false
+        val strokeGradInterp = GradientInterpolation.fromAdobeId((firstSt?.entries?.get("gradientsInterpolationMethod") as? DescriptorValue.EnumVal)?.valueId)
         val extraStrokes = if (stList.size > 1) {
             stList.drop(1).map { st ->
                 val (scs, scOps) = parseGradientStops(st.entries["Grad"] as? DescriptorValue.ObjVal)
@@ -1457,7 +1486,8 @@ object AslParser {
                     gradientStops = scs,
                     gradientOpacityStops = scOps,
                     gradientAngleDeg = finiteFloat(st.entries.num("Angl"), 90f),
-                    gradientReverse = (st.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false
+                    gradientReverse = (st.entries["Rvrs"] as? DescriptorValue.BoolVal)?.value ?: false,
+                    gradientInterpolation = GradientInterpolation.fromAdobeId((st.entries["gradientsInterpolationMethod"] as? DescriptorValue.EnumVal)?.valueId)
                 )
             }
         } else emptyList()
@@ -1539,6 +1569,7 @@ object AslParser {
             outerGlowColor = outerGlowColor,
             outerGlowUseGradient = outerGlowUseGrad,
             outerGlowGradientColors = outerGlowGradCols,
+            outerGlowGradientInterpolation = outerGlowGradInterp,
             outerGlowOpacity = outerGlowOpacity,
             outerGlowBlend = outerGlowBlend,
             outerGlowTechnique = outerGlowTech,
@@ -1575,6 +1606,8 @@ object AslParser {
             gradientOverlayAlignWithLayer = gradAlign,
             gradientOverlayReverse = gradReverse,
             gradientOverlayBlend = gradBlend,
+            gradientOverlayInterpolation = gradientInterpolation(firstGr),
+            fillOpacity = fillOpacity,
             patternOverlayEnabled = patEnabled,
             patternOverlayId = patId,
             patternOverlayName = patName,
@@ -1602,6 +1635,7 @@ object AslParser {
             strokeGradientOpacityStops = stGOStops,
             strokeGradientAngleDeg = strokeGradAngle,
             strokeGradientReverse = strokeGradRev,
+            strokeGradientInterpolation = strokeGradInterp,
             bevelEmbossDeclared = bevelEnabled,
             bevelStyle = bevelStyle,
             bevelTechnique = bevelTech,
