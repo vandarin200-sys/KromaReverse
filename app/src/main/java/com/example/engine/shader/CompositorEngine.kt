@@ -52,146 +52,383 @@ object CompositorEngine {
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 
-        val pixelCount = w * h
-        val accum = com.example.engine.core.BufferPool.acquireInt(pixelCount, zeroFill = true)
+        val accum = IntArray(w * h)
         val fallbackOverlays = mutableListOf<Pair<LayerNode, RectF>>()
-        val layerById = doc.layers.associateBy { it.id }
-
-        try {
-
-        fun isEffectivelyVisible(layer: LayerNode): Boolean {
-            if (layer.id in excludedLayerIds) return false
-            var cur: LayerNode? = layer
-            var guard = 0
-            while (cur != null && guard < 16) {
-                if (!cur.visible) return false
-                cur = cur.parentId?.let { layerById[it] }
-                guard++
-            }
-            return true
+        val validGroupIds = doc.layers.filter { it.kind == LayerKind.GROUP }.map { it.id }.toSet()
+        val childrenByParent: Map<String?, List<LayerNode>> = run {
+            val top = doc.layers.filter { layer -> layer.parentId == null || layer.parentId !in validGroupIds }
+            val nested = doc.layers.filter { it.parentId != null && it.parentId in validGroupIds }
+                .groupBy { it.parentId }
+            val map = HashMap<String?, List<LayerNode>>()
+            map[null] = top
+            for ((k, v) in nested) map[k] = v
+            map
         }
 
-        for (index in doc.layers.indices) {
-            val layer = doc.layers[index]
-            if (layer.kind == LayerKind.GROUP) continue
-            if (!isEffectivelyVisible(layer) || layer.opacity <= 0.001f) continue
+        fun maskFor(layer: LayerNode): FloatArray? = extractMaskPixels(layer.mask, w, h)
 
+        fun combineMasks(a: FloatArray?, b: FloatArray?): FloatArray? = when {
+            a == null -> b
+            b == null -> a
+            else -> FloatArray(a.size) { i -> a[i] * b[i] }
+        }
+
+        fun alphaOf(buf: IntArray, mask: FloatArray? = null): FloatArray =
+            FloatArray(w * h) { i ->
+                val a = ((buf[i] ushr 24) and 0xFF) / 255f
+                if (mask != null) a * mask[i] else a
+            }
+
+        fun blendBuffer(
+            target: IntArray,
+            src: IntArray,
+            opacity: Float,
+            mode: BlendMode,
+            mask: FloatArray?,
+            blendIfStyle: LayerStyleSpec? = null
+        ) {
+            if (opacity <= 0.001f) return
+            if (NativePixelEngine.blendBitmap(
+                    accum = target,
+                    w = w,
+                    h = h,
+                    src = src,
+                    srcW = w,
+                    srcH = h,
+                    ox = 0,
+                    oy = 0,
+                    opacity = opacity,
+                    mode = mode,
+                    mask = mask,
+                    clippedToBelow = false,
+                    blendIfStyle = blendIfStyle
+                )
+            ) return
+            val isNormal = mode == BlendMode.NORMAL || mode == BlendMode.PASS_THROUGH
+            val n = w * h
+            for (i in 0 until n) {
+                val fg = src[i]
+                val fgA = ((fg ushr 24) and 0xFF) / 255f
+                if (fgA <= 0.001f) continue
+                val m = if (mask != null) mask[i] else 1f
+                val bg = target[i]
+                val ba = ((bg ushr 24) and 0xFF) / 255f
+                val sr = ((fg ushr 16) and 0xFF) / 255f
+                val sg = ((fg ushr 8) and 0xFF) / 255f
+                val sb = (fg and 0xFF) / 255f
+                val br = ((bg ushr 16) and 0xFF) / 255f
+                val bgr = ((bg ushr 8) and 0xFF) / 255f
+                val bb = (bg and 0xFF) / 255f
+
+                val blendIfA = if (blendIfStyle != null) {
+                    val srcLum = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+                    val dstLum = 0.2126f * br + 0.7152f * bgr + 0.0722f * bb
+                    LayerStyleRenderer.computeBlendIfAlpha(srcLum, dstLum, blendIfStyle)
+                } else 1f
+
+                val a = (fgA * opacity * m * blendIfA).coerceIn(0f, 1f)
+                if (a <= 0.001f) continue
+                if (ba <= 0.001f) {
+                    target[i] = packArgb(a, sr, sg, sb)
+                    continue
+                }
+                val (or, og, ob) = if (isNormal) {
+                    Triple(sr, sg, sb)
+                } else {
+                    applyBlend(br, bgr, bb, sr, sg, sb, mode, i)
+                }
+                val ao = a + ba * (1f - a)
+                if (ao <= 0.001f) continue
+                val wSrc = a * (1f - ba)
+                val wBlend = a * ba
+                val wBg = (1f - a) * ba
+                val outR = (wSrc * sr + wBlend * or + wBg * br) / ao
+                val outG = (wSrc * sg + wBlend * og + wBg * bgr) / ao
+                val outB = (wSrc * sb + wBlend * ob + wBg * bb) / ao
+                target[i] = packArgb(ao, outR, outG, outB)
+            }
+        }
+
+        fun bufferFromBitmap(src: Bitmap, layer: LayerNode, unit: Float): IntArray {
+            val out = IntArray(w * h)
+            val ox = (layer.offsetX * scale).toInt()
+            val oy = (layer.offsetY * scale).toInt()
+            val centerX = ox + src.width * unit * 0.5f
+            val centerY = oy + src.height * unit * 0.5f
+            val hasTransform = abs(layer.scaleX - 1f) > 0.005f ||
+                abs(layer.scaleY - 1f) > 0.005f ||
+                abs(layer.rotationDeg) > 0.25f
+            val identityPlacement = !hasTransform &&
+                abs(centerX - src.width * unit * 0.5f) < 0.01f &&
+                abs(centerY - src.height * unit * 0.5f) < 0.01f &&
+                abs(src.width * unit - w) < 0.01f && abs(src.height * unit - h) < 0.01f
+            if (identityPlacement && src.width == w && src.height == h) {
+                src.getPixels(out, 0, w, 0, 0, w, h)
+                return out
+            }
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val m = Matrix().apply {
+                postTranslate(-src.width * 0.5f, -src.height * 0.5f)
+                postScale(layer.scaleX * unit, layer.scaleY * unit)
+                postRotate(layer.rotationDeg)
+                postTranslate(centerX, centerY)
+            }
+            Canvas(bmp).drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            bmp.getPixels(out, 0, w, 0, 0, w, h)
+            bmp.recycle()
+            return out
+        }
+
+        fun textContent(layer: LayerNode, ts: com.example.engine.model.TextBoxState, includeBg: Boolean, includeGlyphs: Boolean): IntArray? {
+            if (!ts.visible || ts.text.isEmpty()) return null
+            val bmp = TextRenderer.renderLayerBitmap(
+                w, h, ts,
+                includeBackground = includeBg,
+                includeGlyphs = includeGlyphs
+            )
+            return try {
+                bufferFromBitmap(bmp, layer, unit = 1f)
+            } finally {
+                bmp.recycle()
+            }
+        }
+
+        fun buildContent(layer: LayerNode): IntArray? = when (layer.kind) {
+            LayerKind.SOLID_COLOR -> IntArray(w * h) { (0xFF shl 24) or (layer.solidColor and 0x00FFFFFF) }
+            LayerKind.GRADIENT_FILL -> {
+                val bmp = renderGradientLayer(w, h, layer.gradientColors, layer.gradientAngleDeg)
+                val px = IntArray(w * h)
+                bmp.getPixels(px, 0, w, 0, 0, w, h)
+                bmp.recycle()
+                px
+            }
+            LayerKind.RASTER, LayerKind.SMART_OBJECT, LayerKind.TYPE_LAYER -> {
+                val ts = layer.textState
+                if (layer.kind == LayerKind.TYPE_LAYER && ts != null) {
+                    textContent(layer, ts, includeBg = true, includeGlyphs = true)
+                } else {
+                    val src = layer.bitmap?.takeIf { !it.isRecycled } ?: return null
+                    bufferFromBitmap(src, layer, unit = scale)
+                }
+            }
+            else -> null
+        }
+
+        fun applyStyleToBuffer(content: IntArray, style: LayerStyleSpec): IntArray {
+            val styled = IntArray(w * h)
+            val bmp = Bitmap.createBitmap(content, w, h, Bitmap.Config.ARGB_8888)
+            try {
+                LayerStyleRenderer.renderUnderEffects(bmp, style, scale)?.let { under ->
+                    val underPx = IntArray(w * h)
+                    under.getPixels(underPx, 0, w, 0, 0, w, h)
+                    val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
+                    blendBuffer(styled, underPx, 1f, underMode, null)
+                    under.recycle()
+                }
+                val overlay = LayerStyleRenderer.renderOverlayEffects(bmp, style, scale)
+                val mainPx = IntArray(w * h)
+                (overlay ?: bmp).getPixels(mainPx, 0, w, 0, 0, w, h)
+                val mainMode = if (style.generalBlendMode != BlendMode.NORMAL) style.generalBlendMode else BlendMode.NORMAL
+                blendBuffer(styled, mainPx, 1f, mainMode, null)
+                overlay?.recycle()
+            } finally {
+                bmp.recycle()
+            }
+            return styled
+        }
+
+        fun blendStyledLayer(
+            target: IntArray,
+            layer: LayerNode,
+            content: IntArray,
+            clipAlpha: FloatArray?
+        ) {
+            val mask = maskFor(layer)
+            val usesStyle = layer.effectsVisible && layer.style.hasAnyActive()
+            if (!usesStyle) {
+                val opacity = (layer.opacity * layer.fill).coerceIn(0f, 1f)
+                blendBuffer(target, content, opacity, layer.blendMode, combineMasks(mask, clipAlpha))
+                return
+            }
+            val style = layer.style
+            val bmp = Bitmap.createBitmap(content, w, h, Bitmap.Config.ARGB_8888)
+            try {
+                LayerStyleRenderer.renderUnderEffects(bmp, style, scale)?.let { under ->
+                    val underPx = IntArray(w * h)
+                    under.getPixels(underPx, 0, w, 0, 0, w, h)
+                    val underMode = if (style.dropShadowEnabled) style.dropShadowBlend else style.outerGlowBlend
+                    blendBuffer(
+                        target, underPx, layer.opacity.coerceIn(0f, 1f), underMode,
+                        combineMasks(mask, clipAlpha)
+                    )
+                    under.recycle()
+                }
+                val overlay = LayerStyleRenderer.renderOverlayEffects(bmp, style, scale)
+                val mainPx = IntArray(w * h)
+                (overlay ?: bmp).getPixels(mainPx, 0, w, 0, 0, w, h)
+                val effMode = if (layer.blendMode == BlendMode.NORMAL && style.generalBlendMode != BlendMode.NORMAL) {
+                    style.generalBlendMode
+                } else layer.blendMode
+                val effAlpha = (layer.opacity * layer.fill *
+                    (if (layer.effectsVisible) style.advancedBlendOpacity else 1f)).coerceIn(0f, 1f)
+                blendBuffer(
+                    target, mainPx, effAlpha, effMode,
+                    combineMasks(mask, clipAlpha),
+                    blendIfStyle = if (layer.effectsVisible && style.hasBlendIfActive()) style else null
+                )
+                overlay?.recycle()
+            } finally {
+                bmp.recycle()
+            }
+        }
+
+        fun applyAdjustmentLayer(layer: LayerNode, target: IntArray, clipAlpha: FloatArray?) {
+            if (layer.id in excludedLayerIds || !layer.visible) return
+            val adj = layer.adjustment ?: return
+            if (adj.isIdentity()) return
             val effAlpha = (layer.opacity * layer.fill).coerceIn(0f, 1f)
+            if (effAlpha <= 0.001f) return
+            val mask = combineMasks(maskFor(layer), clipAlpha)
+            applyAdjustment(target, w, h, adj, effAlpha, lutCatalog, mask)
+        }
 
-            when (layer.kind) {
-                LayerKind.ADJUSTMENT -> {
-                    val adj = layer.adjustment ?: continue
-                    if (adj.isIdentity()) continue
-                    applyAdjustment(accum, w, h, adj, effAlpha, lutCatalog, layer.mask)
-                }
+        lateinit var compositeSiblings: (List<LayerNode>, IntArray) -> Unit
+        lateinit var renderGroup: (LayerNode, IntArray, FloatArray?, Boolean) -> FloatArray?
 
-                LayerKind.SOLID_COLOR -> {
-                    val sr = Color.red(layer.solidColor) / 255f
-                    val sg = Color.green(layer.solidColor) / 255f
-                    val sb = Color.blue(layer.solidColor) / 255f
-                    blendConstant(accum, w, h, sr, sg, sb, effAlpha, layer.blendMode, layer.mask)
-                }
-
-                LayerKind.GRADIENT_FILL -> {
-                    val gradBmp = renderGradientLayer(w, h, layer.gradientColors, layer.gradientAngleDeg)
-                    blendBitmap(accum, w, h, gradBmp, 0, 0, effAlpha, layer.blendMode, layer.mask, layer.clippedToBelow)
-                    gradBmp.recycle()
-                }
-
-                LayerKind.RASTER, LayerKind.SMART_OBJECT, LayerKind.TYPE_LAYER, LayerKind.GROUP -> {
-                    val textState = layer.textState
-                    val needsStyle = layer.effectsVisible && layer.style.hasAnyActive()
-                    val isStyledTextWithBg = layer.kind == LayerKind.TYPE_LAYER && textState != null &&
-                        textState.visible && textState.text.isNotEmpty() && textState.bgEnabled && needsStyle
-                    if (isStyledTextWithBg && textState != null) {
-                        // Draw text background box unstyled FIRST so layer styles hit only the exact text glyphs
-                        val bgBmp = TextRenderer.renderLayerBitmap(
-                            w, h, textState,
-                            includeBackground = true,
-                            includeGlyphs = false
-                        )
-                        blendBitmap(accum, w, h, bgBmp, 0, 0, effAlpha, layer.blendMode, layer.mask, layer.clippedToBelow)
-                        bgBmp.recycle()
+        renderGroup = { group, into, clipAlpha, needAlpha ->
+            if (group.id in excludedLayerIds || !group.visible || group.opacity <= 0.001f) {
+                null
+            } else {
+                val children = childrenByParent[group.id].orEmpty()
+                val mask = maskFor(group)
+                val kOpacity = (group.opacity * group.fill).coerceIn(0f, 1f)
+                val style = if (group.effectsVisible && group.style.hasAnyActive()) group.style else null
+                if (group.blendMode == BlendMode.PASS_THROUGH && style == null) {
+                    val before = into.copyOf()
+                    val work = into.copyOf()
+                    compositeSiblings(children, work)
+                    val effective = if (clipAlpha == null && mask == null && kOpacity >= 0.999f) {
+                        null
+                    } else {
+                        FloatArray(w * h) { i ->
+                            val m = if (mask != null) mask[i] else 1f
+                            val c = if (clipAlpha != null) clipAlpha[i] else 1f
+                            (kOpacity * m * c).coerceIn(0f, 1f)
+                        }
                     }
-                    val dynamicTextBmp = if (layer.kind == LayerKind.TYPE_LAYER && textState != null) {
-                        if (!textState.visible || textState.text.isEmpty()) null
-                        else TextRenderer.renderLayerBitmap(
-                            w, h, textState,
-                            includeBackground = !isStyledTextWithBg,
-                            includeGlyphs = true
-                        )
+                    if (effective == null) {
+                        System.arraycopy(work, 0, into, 0, work.size)
+                    } else {
+                        for (i in into.indices) {
+                            val k = effective[i]
+                            val a = before[i]
+                            val b = work[i]
+                            if (k <= 0.001f) {
+                                into[i] = a
+                            } else if (k >= 0.999f) {
+                                into[i] = b
+                            } else {
+                                val ar = ((a ushr 16) and 0xFF) * (1f - k) + ((b ushr 16) and 0xFF) * k
+                                val ag = ((a ushr 8) and 0xFF) * (1f - k) + ((b ushr 8) and 0xFF) * k
+                                val ab = (a and 0xFF) * (1f - k) + (b and 0xFF) * k
+                                val aa = ((a ushr 24) and 0xFF) * (1f - k) + ((b ushr 24) and 0xFF) * k
+                                into[i] = packArgb(aa / 255f, ar / 255f, ag / 255f, ab / 255f)
+                            }
+                        }
+                    }
+                    if (needAlpha) {
+                        val isolated = IntArray(w * h)
+                        compositeSiblings(children, isolated)
+                        alphaOf(isolated, mask)
                     } else null
-                    val src = dynamicTextBmp ?: layer.bitmap
-                    if (src != null && !src.isRecycled) {
-                        val ox = (layer.offsetX * scale).toInt()
-                        val oy = (layer.offsetY * scale).toInt()
-                        val hasTransform = abs(layer.scaleX - 1f) > 0.005f ||
-                            abs(layer.scaleY - 1f) > 0.005f ||
-                            abs(layer.rotationDeg) > 0.25f
-
-                        // Layer bitmap is a crop at document resolution, placed at (offsetX, offsetY).
-                        // Never stretch it to the document size; only apply the preview scale.
-                        val isFullPreviewText = dynamicTextBmp != null
-                        val unit = if (isFullPreviewText) 1f else scale
-                        val layerCenterX = ox + src.width * unit * 0.5f
-                        val layerCenterY = oy + src.height * unit * 0.5f
-                        val identityPlacement = !hasTransform &&
-                            abs(layerCenterX - src.width * unit * 0.5f) < 0.01f &&
-                            abs(layerCenterY - src.height * unit * 0.5f) < 0.01f &&
-                            abs(src.width * unit - w) < 0.01f && abs(src.height * unit - h) < 0.01f
-
-                        // Materialize positioned/scaled layer into document-sized canvas for silhouette-accurate FX
-                        val workingBmp: Bitmap
-                        val ownsWorking: Boolean
-                        if (!identityPlacement || needsStyle) {
-                            workingBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            val tc = Canvas(workingBmp)
-                            val m = Matrix().apply {
-                                postTranslate(-src.width * 0.5f, -src.height * 0.5f)
-                                postScale(layer.scaleX * unit, layer.scaleY * unit)
-                                postRotate(layer.rotationDeg)
-                                postTranslate(layerCenterX, layerCenterY)
-                            }
-                            tc.drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                            ownsWorking = true
-                        } else {
-                            workingBmp = src
-                            ownsWorking = false
+                } else {
+                    val raw = IntArray(w * h)
+                    compositeSiblings(children, raw)
+                    val styled = if (style != null) applyStyleToBuffer(raw, style) else raw
+                    if (mask != null) {
+                        for (i in styled.indices) {
+                            val a = ((styled[i] ushr 24) and 0xFF) * mask[i]
+                            styled[i] = (styled[i] and 0x00FFFFFF) or (a.toInt().coerceIn(0, 255) shl 24)
                         }
-
-                        // 1. Under-layer silhouette effects (Drop Shadow, Outer Glow, Outside/Center Stroke)
-                        if (needsStyle) {
-                            LayerStyleRenderer.renderUnderEffects(workingBmp, layer.style, scale)?.let { under ->
-                                val underMode = if (layer.style.dropShadowEnabled) layer.style.dropShadowBlend else layer.style.outerGlowBlend
-                                blendBitmap(accum, w, h, under, 0, 0, layer.opacity.coerceIn(0f, 1f), underMode, layer.mask, layer.clippedToBelow)
-                                under.recycle()
-                            }
-                        }
-
-                        // 2. Main layer + Interior silhouette effects (Overlays, Pattern, Satin, Inner Shadow/Glow, Bevel, Inside Stroke)
-                        val styledMain = if (needsStyle) LayerStyleRenderer.renderOverlayEffects(workingBmp, layer.style, scale) else null
-                        val mainToBlend = styledMain ?: workingBmp
-                        val effMode = if (layer.blendMode == BlendMode.NORMAL && layer.style.generalBlendMode != BlendMode.NORMAL) {
-                            layer.style.generalBlendMode
-                        } else layer.blendMode
-                        val effStyleAlpha = (effAlpha * (if (layer.effectsVisible) layer.style.advancedBlendOpacity else 1f)).coerceIn(0f, 1f)
-                        blendBitmap(
-                            accum, w, h, mainToBlend,
-                            0,
-                            0,
-                            effStyleAlpha, effMode, layer.mask, layer.clippedToBelow,
-                            blendIfStyle = if (layer.effectsVisible && layer.style.hasBlendIfActive()) layer.style else null
-                        )
-                        styledMain?.recycle()
-                        if (ownsWorking) workingBmp.recycle()
-                        dynamicTextBmp?.recycle()
                     }
-                    if (showFallbackWireframe && (layer.kind == LayerKind.SMART_OBJECT || (layer.kind == LayerKind.TYPE_LAYER && layer.textState == null))) {
-                        fallbackOverlays.add(layer to RectF(w * 0.08f, h * 0.08f, w * 0.92f, h * 0.92f))
-                    }
+                    val baseAlpha = if (needAlpha) alphaOf(styled) else null
+                    blendBuffer(
+                        into, styled, kOpacity, group.blendMode, clipAlpha,
+                        blendIfStyle = if (style != null && style.hasBlendIfActive()) style else null
+                    )
+                    baseAlpha
                 }
             }
         }
+
+        compositeSiblings = { siblings, target ->
+            var i = 0
+            while (i < siblings.size) {
+                val base = siblings[i]
+                var chainEnd = i + 1
+                while (chainEnd < siblings.size && siblings[chainEnd].clippedToBelow) chainEnd++
+                val chain = siblings.subList(i + 1, chainEnd)
+                val baseVisible = base.id !in excludedLayerIds && (base.kind == LayerKind.GROUP || base.visible)
+                if (!baseVisible) {
+                    i = chainEnd
+                    continue
+                }
+                var baseAlpha: FloatArray? = null
+                when {
+                    base.kind == LayerKind.ADJUSTMENT -> applyAdjustmentLayer(base, target, null)
+                    base.kind == LayerKind.GROUP -> {
+                        baseAlpha = renderGroup(base, target, null, chain.isNotEmpty())
+                    }
+                    else -> {
+                        if (base.opacity > 0.001f) {
+                            val ts = base.textState
+                            val styledTextWithBg = base.kind == LayerKind.TYPE_LAYER && ts != null &&
+                                ts.visible && ts.text.isNotEmpty() && ts.bgEnabled &&
+                                base.effectsVisible && base.style.hasAnyActive()
+                            if (styledTextWithBg && ts != null) {
+                                textContent(base, ts, includeBg = true, includeGlyphs = false)?.let { bg ->
+                                    blendStyledLayer(target, base.copy(style = LayerStyleSpec()), bg, null)
+                                }
+                                val glyph = textContent(base, ts, includeBg = false, includeGlyphs = true)
+                                if (glyph != null) {
+                                    if (chain.isNotEmpty()) baseAlpha = alphaOf(glyph, maskFor(base))
+                                    blendStyledLayer(target, base, glyph, null)
+                                }
+                            } else {
+                                val content = buildContent(base)
+                                if (content != null) {
+                                    if (chain.isNotEmpty()) baseAlpha = alphaOf(content, maskFor(base))
+                                    blendStyledLayer(target, base, content, null)
+                                }
+                            }
+                        }
+                    }
+                }
+                for (clipped in chain) {
+                    if (clipped.id in excludedLayerIds || !clipped.visible || clipped.opacity <= 0.001f) continue
+                    when (clipped.kind) {
+                        LayerKind.ADJUSTMENT -> applyAdjustmentLayer(clipped, target, baseAlpha)
+                        LayerKind.GROUP -> renderGroup(clipped, target, baseAlpha, false)
+                        else -> {
+                            val content = buildContent(clipped) ?: continue
+                            blendStyledLayer(target, clipped, content, baseAlpha)
+                        }
+                    }
+                }
+                if (showFallbackWireframe) {
+                    for (l in siblings.subList(i, chainEnd)) {
+                        if (l.visible && l.id !in excludedLayerIds &&
+                            (l.kind == LayerKind.SMART_OBJECT || (l.kind == LayerKind.TYPE_LAYER && l.textState == null))
+                        ) {
+                            fallbackOverlays.add(l to RectF(w * 0.08f, h * 0.08f, w * 0.92f, h * 0.92f))
+                        }
+                    }
+                }
+                i = chainEnd
+            }
+        }
+
+        compositeSiblings(childrenByParent[null].orEmpty(), accum)
 
         val out = Bitmap.createBitmap(accum, 0, w, w, h, Bitmap.Config.ARGB_8888)
         if (fallbackOverlays.isEmpty()) return out
@@ -222,9 +459,6 @@ object CompositorEngine {
             canvas.drawText(label, rect.left + 8f, rect.top + txtPaint.textSize + 4f, txtPaint)
         }
         return mutable
-        } finally {
-            com.example.engine.core.BufferPool.releaseInt(accum)
-        }
     }
 
     internal fun renderGradientLayer(w: Int, h: Int, colors: IntArray, angleDeg: Float): Bitmap {
@@ -418,7 +652,7 @@ object CompositorEngine {
         adj: AdjustmentParams,
         layerOpacity: Float,
         lutCatalog: Map<String, Lut3D>,
-        mask: com.example.engine.model.LayerMask?
+        maskPixels: FloatArray?
     ) {
         val rgbLut = buildCurveLut256(adj.rgbCurve)
         val rLut = buildCurveLut256(adj.redCurve)
@@ -427,8 +661,6 @@ object CompositorEngine {
         val activeLut = adj.lutId?.let { lutCatalog[it] }
         val expGain = 2f.pow(adj.exposure)
         val contrastFactor = 1f + adj.contrast * 0.9f
-        val maskPixels = extractMaskPixels(mask, w, h)
-        try {
         if (NativePixelEngine.applyAdjustment(
                 accum = accum,
                 w = w,
@@ -529,9 +761,6 @@ object CompositorEngine {
                 val outB = origB + (b - origB) * eff
                 accum[i] = packArgb(a, outR, outG, outB)
             }
-        }
-        } finally {
-            com.example.engine.core.BufferPool.releaseFloat(maskPixels)
         }
     }
 
