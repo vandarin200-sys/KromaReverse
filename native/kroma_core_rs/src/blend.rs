@@ -292,16 +292,22 @@ pub fn blend_constant(
         let br = ((bg >> 16) & 0xFF) as f32 * inv255;
         let bgr = ((bg >> 8) & 0xFF) as f32 * inv255;
         let bb = (bg & 0xFF) as f32 * inv255;
-        let (or, og, ob) = if ba <= 0.001 || is_normal {
+        let (or, og, ob) = if is_normal || ba <= 0.001 {
             (sr, sg, sb)
         } else {
             apply_blend(br, bgr, bb, sr, sg, sb, mode, i as i32)
         };
-        let rr = br + (or - br) * a;
-        let rg = bgr + (og - bgr) * a;
-        let rb = bb + (ob - bb) * a;
-        let ra = ba.max(a);
-        *px = pack_argb(ra, rr, rg, rb);
+        let ao = a + ba * (1.0 - a);
+        if ao <= 0.001 {
+            continue;
+        }
+        let w_src = a * (1.0 - ba);
+        let w_blend = a * ba;
+        let w_bg = (1.0 - a) * ba;
+        let rr = (w_src * sr + w_blend * or + w_bg * br) / ao;
+        let rg = (w_src * sg + w_blend * og + w_bg * bgr) / ao;
+        let rb = (w_src * sb + w_blend * ob + w_bg * bb) / ao;
+        *px = pack_argb(ao, rr, rg, rb);
     }
 }
 
@@ -393,10 +399,16 @@ pub fn blend_bitmap(
             } else {
                 apply_blend(br, bgr, bb, sr, sg, sb, mode, i as i32)
             };
-            let out_r = br + (or - br) * a;
-            let out_g = bgr + (og - bgr) * a;
-            let out_b = bb + (ob - bb) * a;
-            let out_a = ba + a * (1.0 - ba);
+            let out_a = a + ba * (1.0 - a);
+            if out_a <= 0.001 {
+                continue;
+            }
+            let w_src = a * (1.0 - ba);
+            let w_blend = a * ba;
+            let w_bg = (1.0 - a) * ba;
+            let out_r = (w_src * sr + w_blend * or + w_bg * br) / out_a;
+            let out_g = (w_src * sg + w_blend * og + w_bg * bgr) / out_a;
+            let out_b = (w_src * sb + w_blend * ob + w_bg * bb) / out_a;
             accum[i] = pack_argb(out_a, out_r, out_g, out_b);
         }
     }
@@ -415,6 +427,62 @@ mod tests {
 
         let (sr, _, _) = apply_blend(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 9, 0);
         assert!((sr - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn semi_transparent_compositing_uses_exact_alpha_formula() {
+        // White 50% over black 50%: ao = 0.75, Co = 2/3.
+        let mut accum = vec![pack_argb(0.5, 0.0, 0.0, 0.0)];
+        blend_constant(&mut accum, 1.0, 1.0, 1.0, 0.5, 1, None);
+        let out = accum[0] as u32;
+        let a = ((out >> 24) & 0xFF) as i32;
+        let r = ((out >> 16) & 0xFF) as i32;
+        assert!((a - 191).abs() <= 1, "a={a}");
+        assert!((r - 170).abs() <= 1, "r={r}");
+
+        // Multiply 50% over 50% to check non-normal blend with partial backdrop alpha.
+        let bg = pack_argb(0.5, 200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0);
+        let src = pack_argb(1.0, 1.0, 128.0 / 255.0, 64.0 / 255.0);
+        let mut bitmap_accum = vec![bg];
+        blend_bitmap(
+            &mut bitmap_accum,
+            1,
+            1,
+            &[src],
+            1,
+            1,
+            0,
+            0,
+            0.5,
+            4,
+            None,
+            false,
+            false,
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            0.08,
+        );
+        let out2 = bitmap_accum[0] as u32;
+        let ab = 0.5_f32;
+        let asrc = 0.5_f32;
+        let ao = asrc + ab * (1.0 - asrc);
+        let cs = [1.0_f32, 128.0 / 255.0, 64.0 / 255.0];
+        let cb = [200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0];
+        let expected: Vec<i32> = (0..3)
+            .map(|i| {
+                let b = cb[i] * cs[i];
+                let co = (asrc * (1.0 - ab) * cs[i] + asrc * ab * b + (1.0 - asrc) * ab * cb[i]) / ao;
+                (co * 255.0) as i32
+            })
+            .collect();
+        let r2 = ((out2 >> 16) & 0xFF) as i32;
+        let g2 = ((out2 >> 8) & 0xFF) as i32;
+        let b2 = (out2 & 0xFF) as i32;
+        assert!((r2 - expected[0]).abs() <= 1, "r={r2} exp={}", expected[0]);
+        assert!((g2 - expected[1]).abs() <= 1, "g={g2} exp={}", expected[1]);
+        assert!((b2 - expected[2]).abs() <= 1, "b={b2} exp={}", expected[2]);
     }
 
     #[test]

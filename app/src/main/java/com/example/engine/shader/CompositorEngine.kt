@@ -275,11 +275,15 @@ object CompositorEngine {
             val bb = (bg and 0xFF) / 255f
 
             val (or, og, ob) = if (ba <= 0.001f) Triple(sr, sg, sb) else applyBlend(br, bgr, bb, sr, sg, sb, mode, i)
-            val rr = br + (or - br) * a
-            val rg = bgr + (og - bgr) * a
-            val rb = bb + (ob - bb) * a
-            val ra = max(ba, a)
-            accum[i] = packArgb(ra, rr, rg, rb)
+            val ao = a + ba * (1f - a)
+            if (ao <= 0.001f) continue
+            val wSrc = a * (1f - ba)
+            val wBlend = a * ba
+            val wBg = (1f - a) * ba
+            val rr = (wSrc * sr + wBlend * or + wBg * br) / ao
+            val rg = (wSrc * sg + wBlend * og + wBg * bgr) / ao
+            val rb = (wSrc * sb + wBlend * ob + wBg * bb) / ao
+            accum[i] = packArgb(ao, rr, rg, rb)
         }
     }
 
@@ -362,11 +366,19 @@ object CompositorEngine {
                     accum[i] = packArgb(a, sr, sg, sb)
                     continue
                 }
-                val (or, og, ob) = applyBlend(br, bgr, bb, sr, sg, sb, mode, i)
-                val outR = br + (or - br) * a
-                val outG = bgr + (og - bgr) * a
-                val outB = bb + (ob - bb) * a
-                val outA = ba + a * (1f - ba)
+                val (or, og, ob) = if (mode == BlendMode.NORMAL || mode == BlendMode.PASS_THROUGH) {
+                    Triple(sr, sg, sb)
+                } else {
+                    applyBlend(br, bgr, bb, sr, sg, sb, mode, i)
+                }
+                val outA = a + ba * (1f - a)
+                if (outA <= 0.001f) continue
+                val wSrc = a * (1f - ba)
+                val wBlend = a * ba
+                val wBg = (1f - a) * ba
+                val outR = (wSrc * sr + wBlend * or + wBg * br) / outA
+                val outG = (wSrc * sg + wBlend * og + wBg * bgr) / outA
+                val outB = (wSrc * sb + wBlend * ob + wBg * bb) / outA
                 accum[i] = packArgb(outA, outR, outG, outB)
             }
         }
