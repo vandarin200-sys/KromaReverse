@@ -534,7 +534,21 @@ object ActionRunner {
                 val idx = resolveTargetIndex(doc, step, activeLayerId)
                 if (idx < 0) return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
                 val layers = doc.layers.mapIndexed { i, l ->
-                    if (i != idx) l else l.copy(
+                    if (i != idx) l
+                    else if (l.kind == LayerKind.TYPE_LAYER && l.textState != null) {
+                        val ts = l.textState
+                        val docW = doc.width.toFloat().coerceAtLeast(1f)
+                        val docH = doc.height.toFloat().coerceAtLeast(1f)
+                        l.copy(
+                            textState = ts.copy(
+                                centerNormX = (0.5f + op.offsetX / docW).coerceIn(0.02f, 0.98f),
+                                centerNormY = (0.5f + op.offsetY / docH).coerceIn(0.02f, 0.98f),
+                                scaleX = op.scaleX.coerceIn(0.05f, 8f),
+                                scaleY = op.scaleY.coerceIn(0.05f, 8f),
+                                rotationDeg = op.rotationDeg
+                            )
+                        )
+                    } else l.copy(
                         offsetX = op.offsetX,
                         offsetY = op.offsetY,
                         scaleX = op.scaleX.coerceIn(0.05f, 8f),

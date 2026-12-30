@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -557,6 +558,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Crossfade(targetState = state.currentScreen, label = "screenTransition") { screen ->
         when (screen) {
             AppScreen.HOME -> LandingScreen(
@@ -673,6 +675,12 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 )
             }
         }
+    }
+    if (state.isReturningHome) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = AccentIvory)
+        }
+    }
     }
 
     // Optional quick-import presets dialog on image import (keeps Home screen & PSD/PSB flow uncluttered)
@@ -2307,6 +2315,8 @@ private fun KromaStudioScreen(
         if (targetLayer != null) {
             TransformLayerDialog(
                 layer = targetLayer,
+                docWidth = state.document?.width ?: 1,
+                docHeight = state.document?.height ?: 1,
                 onFlipH = vm::flipSelectedLayerHorizontal,
                 onFlipV = vm::flipSelectedLayerVertical,
                 onOpenPerspectiveTransform = vm::startQuadTransform,

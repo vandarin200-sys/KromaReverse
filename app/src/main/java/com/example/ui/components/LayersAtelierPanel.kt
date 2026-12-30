@@ -1127,15 +1127,16 @@ private fun AtelierLayerRow(
         } else if (layer.kind == LayerKind.GROUP) {
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onToggleGroupExpanded),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (layer.expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
-                    contentDescription = if (layer.expanded) "Tutup grup" else "Buka grup",
-                    tint = InkSecondary,
-                    modifier = Modifier.size(16.dp)
+                    contentDescription = if (layer.expanded) "Tutup sub-layer" else "Buka sub-layer",
+                    tint = AccentIvory,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

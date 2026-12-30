@@ -135,6 +135,7 @@ import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
 import com.example.engine.retouch.FloodFillEngine
 import com.example.engine.retouch.ImageImportPreset
+import com.example.engine.retouch.ImageDecoderService
 import com.example.engine.retouch.ImageImportProcessor
 import com.example.engine.retouch.SelectionEngine
 import com.example.ui.components.CropEdge
@@ -240,6 +241,7 @@ data class KromaUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isRendering: Boolean = false,
+    val isReturningHome: Boolean = false,
     val lastRenderMs: Long = 0L,
     val hudMessage: String? = null,
     val loupe: LoupeState = LoupeState(),
@@ -977,6 +979,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val dirtyDocs = state.openDocuments.filter { state.dirtyFlags[it.id] == true || it.id == activeDoc?.id }
         dirtyDocs.forEach { sessionDocCache[it.id] = it }
 
+        // Show a simple loading overlay while saving, then return home.
+        _uiState.update { it.copy(isReturningHome = true) }
         viewModelScope.launch {
             var latestProjects = state.recentProjects
             val cleared = mutableMapOf<String, Boolean>()
@@ -995,7 +999,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     recentProjects = latestProjects,
                     dirtyFlags = it.dirtyFlags + cleared,
                     loupe = it.loupe.copy(active = false),
-                    removeMaskPoints = emptyList()
+                    removeMaskPoints = emptyList(),
+                    isReturningHome = false
                 )
             }
         }
@@ -1738,6 +1743,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val doc = state.document ?: return
         val targetId = state.selectedLayerId ?: doc.layers.lastOrNull()?.id ?: return
         val target = doc.layers.firstOrNull { it.id == targetId } ?: return
+        if (target.kind == LayerKind.TYPE_LAYER && target.textState != null) {
+            mutateDocument(recordUndo = true, immediate = true) { d ->
+                d.copy(layers = d.layers.map { l ->
+                    if (l.id != targetId) l
+                    else l.copy(textState = l.textState?.copy(
+                        scaleX = (l.textState.scaleX * if (horizontal) -1f else 1f),
+                        scaleY = (l.textState.scaleY * if (horizontal) 1f else -1f)
+                    ))
+                })
+            }
+            showHud(if (horizontal) "Teks dibalik horizontal" else "Teks dibalik vertikal")
+            return
+        }
         val src = target.bitmap?.takeIf { !it.isRecycled } ?: run {
             showHud("Pilih layer gambar untuk flip")
             return
@@ -4964,13 +4982,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val processed = withContext(Dispatchers.IO) {
                 runCatching {
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                        inScaled = false
-                    }
-                    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, decodeOpts)
-                    } ?: return@runCatching null
+                    val decoded = ImageDecoderService.decodeUri(context, uri) ?: return@runCatching null
                     val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
                     if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
                     val presetOut = ImageImportProcessor.applyPreset(bounded, preset)
@@ -5001,7 +5013,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         opacity = 1f
                     )
                 ),
-                referenceComposite = processed.copy(Bitmap.Config.ARGB_8888, false)
+                referenceComposite = processed
             )
             activateDocument(doc, markDirty = true, resetHistory = true)
             showHud(
@@ -5096,13 +5108,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         var count = 0
         uris.forEachIndexed { idx, uri ->
             val processed = runCatching {
-                val decodeOpts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                    inScaled = false
-                }
-                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
-                } ?: return@runCatching null
+                val decoded = ImageDecoderService.decodeUri(context, uri) ?: return@runCatching null
                 val bounded = ImageImportProcessor.boundBitmapPreservingAspect(decoded)
                 if (bounded !== decoded && !decoded.isRecycled) decoded.recycle()
                 bounded
@@ -5110,7 +5116,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
             val rawName = queryDisplayName(context, uri) ?: "gambar_${(idx + 1).toString().padStart(2, '0')}.jpg"
             val docId = java.util.UUID.randomUUID().toString()
-            val refBmp = processed.copy(Bitmap.Config.ARGB_8888, false)
+            val refBmp = processed
             val doc = KromaDocument(
                 id = docId,
                 name = rawName.take(32).ifBlank { "gambar_${(idx + 1).toString().padStart(2, '0')}.jpg" },
@@ -5380,13 +5386,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val currentDoc = state.document ?: return@launch
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                        inScaled = false
-                    }
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, decodeOpts)
-                    }
+                    ImageDecoderService.decodeUri(context, uri)
                 }.getOrNull()
             } ?: run {
                 showHud("Gagal membuka gambar")
@@ -5642,17 +5642,24 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Attaches installed fonts to imported PSD text; only exact family and style matches. */
     private fun matchPsdFonts(context: Context, doc: KromaDocument): KromaDocument {
         val fonts = FontRepository.loadAndRegister(context)
-        val matched = HashSet<String>()
+        val matchedFonts = HashSet<String>()
         val layers = doc.layers.map { layer ->
             val state = layer.textState
             val wanted = state?.customFontName
             if (state == null || wanted == null || state.customFontId != null) return@map layer
-            val font = fonts.getOrNull(NativeRustCore.psdMatchFont(wanted, fonts.map { it.name }))
-                ?: return@map layer
-            matched.add("Font belum dicocokkan: $wanted")
+            val index = NativeRustCore.psdMatchFont(wanted, fonts.map { it.name })
+            if (index < 0) return@map layer
+            val font = fonts.getOrNull(index) ?: return@map layer
+            matchedFonts.add(wanted)
             layer.copy(textState = state.copy(customFontId = font.id))
         }
-        return doc.copy(layers = layers, fallbackNotices = doc.fallbackNotices.filter { it.title !in matched })
+        // Drop the "font not available" notice once the requested font has been matched
+        // to an installed font, so the user is not told a fallback is in use.
+        val matchedNoticeTitles = matchedFonts.map { "Font tidak tersedia: $it" }.toSet()
+        return doc.copy(
+            layers = layers,
+            fallbackNotices = doc.fallbackNotices.filter { it.title !in matchedNoticeTitles }
+        )
     }
 
     fun showHud(message: String) {
@@ -6657,7 +6664,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (recordUndo) pushHistory(doc, "Transform layer")
         val next = doc.copy(layers = doc.layers.map { l ->
-            if (l.id != layerId) l else l.copy(
+            if (l.id != layerId) l
+            else if (l.kind == LayerKind.TYPE_LAYER && l.textState != null) {
+                val ts = l.textState
+                val docW = doc.width.toFloat().coerceAtLeast(1f)
+                val docH = doc.height.toFloat().coerceAtLeast(1f)
+                l.copy(
+                    textState = ts.copy(
+                        centerNormX = (0.5f + offsetX / docW).coerceIn(0.02f, 0.98f),
+                        centerNormY = (0.5f + offsetY / docH).coerceIn(0.02f, 0.98f),
+                        scaleX = scaleX.coerceIn(0.05f, 8f),
+                        scaleY = scaleY.coerceIn(0.05f, 8f),
+                        rotationDeg = rotationDeg
+                    )
+                )
+            } else l.copy(
                 offsetX = offsetX,
                 offsetY = offsetY,
                 scaleX = scaleX.coerceIn(0.05f, 8f),

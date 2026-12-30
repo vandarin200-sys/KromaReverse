@@ -321,7 +321,7 @@ fun FreeTransformOverlay(
                 .background(StudioSheet.copy(alpha = 0.94f))
                 .testTag("free_transform_panel")
         ) {
-            Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onCancel, enabled = !session.busy, modifier = Modifier.testTag("free_transform_cancel")) {
                     Icon(Icons.Rounded.Close, contentDescription = "Batal", tint = InkSecondary)
                 }
@@ -336,8 +336,8 @@ fun FreeTransformOverlay(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val tint = if (tab == item) AccentCoral else InkPrimary
-                        Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                        Text(item.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = tint, maxLines = 1)
+                        Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                        Text(item.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = tint, maxLines = 1)
                     }
                 }
                 IconButton(onClick = { expanded = !expanded }) {
@@ -356,9 +356,9 @@ fun FreeTransformOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 250.dp)
+                        .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     when (tab) {

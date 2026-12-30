@@ -297,35 +297,51 @@ fun HistorySheet(
 @Composable
 fun TransformLayerDialog(
     layer: LayerNode,
+    docWidth: Int = 1,
+    docHeight: Int = 1,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     onOpenPerspectiveTransform: (() -> Unit)? = null,
     onApply: (offsetX: Int, offsetY: Int, scaleX: Float, scaleY: Float, rotationDeg: Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var posX by remember(layer.id) { mutableStateOf(layer.offsetX.toString()) }
-    var posY by remember(layer.id) { mutableStateOf(layer.offsetY.toString()) }
-    var scaleX by remember(layer.id) { mutableFloatStateOf(layer.scaleX) }
-    var scaleY by remember(layer.id) { mutableFloatStateOf(layer.scaleY) }
+    val textState = layer.textState
+    val isTextLayer = layer.kind == LayerKind.TYPE_LAYER && textState != null
+    val initialOffsetX = if (isTextLayer && textState != null) {
+        ((textState.centerNormX - 0.5f) * docWidth.coerceAtLeast(1)).roundToInt()
+    } else layer.offsetX
+    val initialOffsetY = if (isTextLayer && textState != null) {
+        ((textState.centerNormY - 0.5f) * docHeight.coerceAtLeast(1)).roundToInt()
+    } else layer.offsetY
+    val initialScaleX = if (isTextLayer && textState != null) textState.scaleX else layer.scaleX
+    val initialScaleY = if (isTextLayer && textState != null) textState.scaleY else layer.scaleY
+    val initialRotation = if (isTextLayer && textState != null) textState.rotationDeg else layer.rotationDeg
+    var posX by remember(layer.id) { mutableStateOf(initialOffsetX.toString()) }
+    var posY by remember(layer.id) { mutableStateOf(initialOffsetY.toString()) }
+    var scaleX by remember(layer.id) { mutableFloatStateOf(initialScaleX) }
+    var scaleY by remember(layer.id) { mutableFloatStateOf(initialScaleY) }
     var lockAspect by remember { mutableStateOf(true) }
-    var rotation by remember(layer.id) { mutableFloatStateOf(layer.rotationDeg) }
+    var rotation by remember(layer.id) { mutableFloatStateOf(initialRotation) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(StudioSheet)
-                .border(1.dp, StudioDivider, RoundedCornerShape(16.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .border(1.dp, StudioDivider, RoundedCornerShape(20.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Transformasi · ${layer.name}", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Transformasi · ${layer.name}", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+
+            // Posisi
+            Text("Posisi", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = posX,
                     onValueChange = { posX = it.filter { ch -> ch.isDigit() || ch == '-' } },
-                    label = { Text("Posisi X") },
+                    label = { Text("X (px)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
@@ -333,39 +349,58 @@ fun TransformLayerDialog(
                 OutlinedTextField(
                     value = posY,
                     onValueChange = { posY = it.filter { ch -> ch.isDigit() || ch == '-' } },
-                    label = { Text("Posisi Y") },
+                    label = { Text("Y (px)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
             }
-            SettingToggleRow("Kunci Rasio Aspek", lockAspect) { lockAspect = it }
-            Text("Skala X: ${(scaleX * 100).roundToInt()}%", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary)
-            Slider(
-                value = scaleX,
-                onValueChange = { v ->
-                    scaleX = v
-                    if (lockAspect) scaleY = v
-                },
-                valueRange = 0.1f..4f,
-                colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider)
-            )
-            if (!lockAspect) {
-                Text("Skala Y: ${(scaleY * 100).roundToInt()}%", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary)
+
+            // Skala
+            Text("Skala", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+            SettingToggleRow("Kunci rasio aspek", lockAspect) { lockAspect = it }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("X", style = MaterialTheme.typography.labelMedium, color = InkPrimary, modifier = Modifier.width(16.dp))
                 Slider(
-                    value = scaleY,
-                    onValueChange = { scaleY = it },
+                    value = scaleX,
+                    onValueChange = { v ->
+                        scaleX = v
+                        if (lockAspect) scaleY = v
+                    },
                     valueRange = 0.1f..4f,
-                    colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider)
+                    colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
+                    modifier = Modifier.weight(1f)
                 )
+                Text("${(scaleX * 100).roundToInt()}%", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary, modifier = Modifier.width(44.dp))
             }
-            Text("Rotasi: ${rotation.roundToInt()}°", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary)
-            Slider(
-                value = rotation,
-                onValueChange = { rotation = it },
-                valueRange = -180f..180f,
-                colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider)
-            )
+            if (!lockAspect) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Y", style = MaterialTheme.typography.labelMedium, color = InkPrimary, modifier = Modifier.width(16.dp))
+                    Slider(
+                        value = scaleY,
+                        onValueChange = { scaleY = it },
+                        valueRange = 0.1f..4f,
+                        colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("${(scaleY * 100).roundToInt()}%", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary, modifier = Modifier.width(44.dp))
+                }
+            }
+
+            // Rotasi
+            Text("Rotasi", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Slider(
+                    value = rotation,
+                    onValueChange = { rotation = it },
+                    valueRange = -180f..180f,
+                    colors = SliderDefaults.colors(thumbColor = AccentIvory, activeTrackColor = AccentIvory, inactiveTrackColor = StudioDivider),
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${rotation.roundToInt()}°", style = NumericReadoutStyle.copy(fontSize = 11.sp), color = InkSecondary, modifier = Modifier.width(44.dp))
+            }
+
+            // Flip / Reset
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 StudioPillButton("Flip H", false, onFlipH, "tr_flip_h", modifier = Modifier.weight(1f))
                 StudioPillButton("Flip V", false, onFlipV, "tr_flip_v", modifier = Modifier.weight(1f))

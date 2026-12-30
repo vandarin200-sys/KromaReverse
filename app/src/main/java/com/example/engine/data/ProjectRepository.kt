@@ -67,17 +67,42 @@ object ProjectRepository {
     private fun manifestFile(dir: File, docId: String): File =
         File(dir, "${docId}_manifest.json")
 
-    private fun layerPngFile(dir: File, docId: String, layerId: String): File =
-        File(dir, "${docId}_layer_${layerId}.png")
+    private fun layerBitmapFile(dir: File, docId: String, layerId: String, bitmap: Bitmap?): File {
+        val ext = when {
+            bitmap == null || !bitmap.hasAlpha() -> "jpg"
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R -> "webp"
+            else -> "png"
+        }
+        return File(dir, "${docId}_layer_${layerId}.$ext")
+    }
 
     private fun sourcePsdFile(dir: File, docId: String) = File(dir, "${docId}_source.psd")
 
-    private fun maskPngFile(dir: File, docId: String, layerId: String): File =
-        File(dir, "${docId}_mask_${layerId}.png")
+    private fun maskBitmapFile(dir: File, docId: String, layerId: String, bitmap: Bitmap?): File {
+        val ext = when {
+            bitmap == null -> "png"
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R -> "webp"
+            else -> "png"
+        }
+        return File(dir, "${docId}_mask_${layerId}.$ext")
+    }
 
     private fun encodeBitmapFile(file: File, bitmap: Bitmap?) {
         if (bitmap == null || bitmap.isRecycled) return
-        writeFileAtomically(file) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val ext = file.extension.lowercase()
+        val format = when (ext) {
+            "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
+            "webp" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                if (bitmap.hasAlpha()) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
+            } else Bitmap.CompressFormat.WEBP
+            else -> Bitmap.CompressFormat.PNG
+        }
+        val quality = when (format) {
+            Bitmap.CompressFormat.JPEG -> 92
+            Bitmap.CompressFormat.WEBP_LOSSY -> 90
+            else -> 100
+        }
+        writeFileAtomically(file) { bitmap.compress(format, quality, it) }
     }
 
     private fun decodeBitmapFile(file: File): Bitmap? {
@@ -444,18 +469,14 @@ object ProjectRepository {
     ): List<ProjectRecord> = synchronized(saveLock) {
         val dir = projectDir(context)
         val thumbFile = File(dir, "${doc.id}_thumb.jpg")
-        val imageFile = File(dir, "${doc.id}_image.png")
 
         if (renderedPreview != null && !renderedPreview.isRecycled) {
             saveThumbnail(renderedPreview, thumbFile)
-            runCatching {
-                writeFileAtomically(imageFile) { renderedPreview.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            }
         }
 
         // Persist non-destructive layer manifest + raster layer PNGs
         runCatching {
-            val activePngNames = mutableSetOf<String>()
+            val activeBitmapNames = mutableSetOf<String>()
             val layersArr = JSONArray()
             doc.layers.forEach { layer ->
                 val obj = JSONObject().apply {
@@ -490,17 +511,19 @@ object ProjectRepository {
                     if (layer.textState != null) {
                         put("textState", textStateToJson(layer.textState))
                     } else {
-                        val f = layerPngFile(dir, doc.id, layer.id)
                         val bitmap = layer.bitmap?.takeIf { !it.isRecycled }
+                        val f = layerBitmapFile(dir, doc.id, layer.id, bitmap)
                         if (bitmap != null) encodeBitmapFile(f, bitmap)
                         // A layer whose pixels are unavailable right now keeps its last saved file.
                         if (f.exists()) {
                             put("bitmapFile", f.name)
-                            activePngNames.add(f.name)
+                            put("bitmapFormat", f.extension.uppercase())
+                            put("compressionMode", if (bitmap != null && bitmap.hasAlpha()) "LOSSLESS" else "LOSSY")
+                            activeBitmapNames.add(f.name)
                         }
                     }
-                    val mf = maskPngFile(dir, doc.id, layer.id)
                     val maskBitmap = layer.mask?.bitmap?.takeIf { !it.isRecycled }
+                    val mf = maskBitmapFile(dir, doc.id, layer.id, maskBitmap)
                     if (maskBitmap != null) encodeBitmapFile(mf, maskBitmap)
                     if (layer.mask != null || mf.exists()) {
                         val mask = layer.mask
@@ -509,7 +532,7 @@ object ProjectRepository {
                         put("maskFeatherPx", (mask?.featherPx ?: 0f).toDouble())
                         if (mf.exists()) {
                             put("maskBitmapFile", mf.name)
-                            activePngNames.add(mf.name)
+                            activeBitmapNames.add(mf.name)
                         }
                     }
                     put("style", ActionStyleLibraryRepository.styleSpecToJson(layer.style))
@@ -521,7 +544,7 @@ object ProjectRepository {
             val prefix = "${doc.id}_layer_"
             val maskPrefix = "${doc.id}_mask_"
             dir.listFiles()?.forEach { f ->
-                if ((f.name.startsWith(prefix) || f.name.startsWith(maskPrefix)) && f.name !in activePngNames) f.delete()
+                if ((f.name.startsWith(prefix) || f.name.startsWith(maskPrefix)) && f.name !in activeBitmapNames) f.delete()
             }
 
             val root = JSONObject().apply {
@@ -725,7 +748,7 @@ object ProjectRepository {
             val tw = (source.width * scale).toInt().coerceAtLeast(1)
             val th = (source.height * scale).toInt().coerceAtLeast(1)
             val thumb = if (scale < 0.99f) Bitmap.createScaledBitmap(source, tw, th, true) else source
-            writeFileAtomically(outFile) { thumb.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            writeFileAtomically(outFile) { thumb.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             if (thumb !== source) thumb.recycle()
         }
     }
