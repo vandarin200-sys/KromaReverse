@@ -357,7 +357,7 @@ object ActionRunner {
             if (byCtx >= 0 && (!preferRaster || doc.layers[byCtx].kind == LayerKind.RASTER)) return byCtx
         }
         if (activeLayerId != null) {
-            val byId = doc.layers.indexOfFirst { it.id == activeLayerId && (!preferRaster || it.kind == LayerKind.RASTER) }
+            val byId = doc.layers.indexOfLast { it.id == activeLayerId && (!preferRaster || it.kind == LayerKind.RASTER) }
             if (byId >= 0) return byId
         }
         return if (preferRaster) doc.layers.indexOfLast { it.kind == LayerKind.RASTER }
@@ -566,6 +566,8 @@ object ActionRunner {
                 if (layer == null || src == null) return errorResult(doc, step, startNs, "Layer target tidak memiliki bitmap untuk di-flip.")
                 val m = Matrix().apply { if (op.horizontal) preScale(-1f, 1f) else preScale(1f, -1f) }
                 val flipped = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+                val oldBmp = doc.layers.getOrNull(idx)?.bitmap
+                if (oldBmp != null && oldBmp !== flipped && !oldBmp.isRecycled) oldBmp.recycle()
                 val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = flipped) else l })
                 StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -598,6 +600,7 @@ object ActionRunner {
                         if (i == selectedIndices.last()) nextList.add(mergedNode)
                         else if (i !in selectedSet) nextList.add(doc.layers[i])
                     }
+                    selectedIndices.forEach { i -> doc.layers.getOrNull(i)?.bitmap?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() } }
                     ctx.activeLayerName = mergedNode.name
                     ctx.selectedLayerNames.clear()
                     ctx.selectedLayerNames.add(mergedNode.name)
@@ -616,6 +619,8 @@ object ActionRunner {
                         alpha = ((top.opacity * top.fill).coerceIn(0f, 1f) * 255f).toInt()
                     }
                     c.drawBitmap(tb, null, rect, p)
+                    if (!tb.isRecycled) tb.recycle()
+                    if (!bb.isRecycled) bb.recycle()
                     val list = doc.layers.dropLast(2) + bottom.copy(bitmap = merged)
                     ctx.activeLayerName = bottom.name
                     StepExecutionResult(doc.copy(layers = list), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
@@ -632,9 +637,12 @@ object ActionRunner {
                         val canvasBmp = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
                         val c = Canvas(canvasBmp)
                         c.drawBitmap(src, (nw - src.width) * 0.5f, (nh - src.height) * 0.5f, null)
+                        if (!src.isRecycled) src.recycle()
                         l.copy(bitmap = canvasBmp)
                     } else {
-                        l.copy(bitmap = Bitmap.createScaledBitmap(src, nw, nh, true))
+                        val scaled = Bitmap.createScaledBitmap(src, nw, nh, true)
+                        if (!src.isRecycled) src.recycle()
+                        l.copy(bitmap = scaled)
                     }
                 }
                 StepExecutionResult(doc.copy(width = nw, height = nh, layers = nextLayers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
@@ -655,7 +663,9 @@ object ActionRunner {
                     val sy = (y0 * src.height / doc.height.coerceAtLeast(1)).coerceIn(0, src.height - 1)
                     val sw = ((r - l) * src.width).toInt().coerceIn(1, src.width - sx)
                     val sh = ((b - t) * src.height).toInt().coerceIn(1, src.height - sy)
-                    layer.copy(bitmap = Bitmap.createBitmap(src, sx, sy, sw, sh))
+                    val cropped = Bitmap.createBitmap(src, sx, sy, sw, sh)
+                    if (!src.isRecycled) src.recycle()
+                    layer.copy(bitmap = cropped)
                 }
                 StepExecutionResult(doc.copy(width = newW, height = newH, layers = nextLayers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -667,7 +677,9 @@ object ActionRunner {
                 val nextLayers = doc.layers.map { layer ->
                     val src = layer.bitmap?.takeIf { !it.isRecycled } ?: return@map layer
                     val m = Matrix().apply { postRotate(op.angleDeg) }
-                    layer.copy(bitmap = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true))
+                    val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+                    if (!src.isRecycled) src.recycle()
+                    layer.copy(bitmap = rotated)
                 }
                 StepExecutionResult(doc.copy(width = nextW, height = nextH, layers = nextLayers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -683,6 +695,8 @@ object ActionRunner {
                     maskFilter = BlurMaskFilter(op.radiusPx.coerceIn(1f, 60f), BlurMaskFilter.Blur.NORMAL)
                 }
                 c.drawBitmap(src, 0f, 0f, p)
+                val oldBmp = doc.layers.getOrNull(idx)?.bitmap
+                if (oldBmp != null && oldBmp !== blurred && !oldBmp.isRecycled) oldBmp.recycle()
                 val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = blurred) else l })
                 StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -739,6 +753,7 @@ object ActionRunner {
                     }
                     c.drawRect(0f, 0f, copy.width.toFloat(), copy.height.toFloat(), p)
                 }
+                if (!src.isRecycled) src.recycle()
                 val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = copy) else l })
                 StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -913,6 +928,7 @@ object ActionRunner {
                         }
                         copy.setPixels(px, 0, w, 0, y0, w, rows)
                     }
+                    if (!src.isRecycled) src.recycle()
                     val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = copy) else l })
                     StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
                 } else {
@@ -976,6 +992,7 @@ object ActionRunner {
                         val result = src.copy(Bitmap.Config.ARGB_8888, true)
                         Canvas(result).drawBitmap(up, 0f, 0f, null)
                         up.recycle()
+                        if (!src.isRecycled) src.recycle()
                         val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = result) else l })
                         return StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null))
                     }
@@ -990,6 +1007,7 @@ object ActionRunner {
                     contextReference = ctxRef
                 )
                 ctxRef?.recycle()
+                if (!src.isRecycled) src.recycle()
                 val nextDoc = doc.copy(layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(bitmap = out.bitmap) else l })
                 StepExecutionResult(nextDoc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -1005,6 +1023,7 @@ object ActionRunner {
                         c.drawColor(op.extensionColor)
                     }
                     c.drawBitmap(src, (newW - src.width) * 0.5f, (newH - src.height) * 0.5f, null)
+                    if (!src.isRecycled) src.recycle()
                     l.copy(bitmap = canvasBmp)
                 }
                 if (newW != doc.width || newH != doc.height) {
@@ -1204,9 +1223,11 @@ object ActionRunner {
     private inline fun processRowsChunked(w: Int, h: Int, block: (y0: Int, rows: Int, px: IntArray) -> Unit) {
         if (w <= 0 || h <= 0) return
         val rowsPerChunk = (262_144 / w).coerceIn(1, h)
+        if (cancelRequested) throw kotlinx.coroutines.CancellationException()
         val px = IntArray(w * rowsPerChunk)
         var y = 0
         while (y < h) {
+            if (cancelRequested) throw kotlinx.coroutines.CancellationException()
             val rows = minOf(rowsPerChunk, h - y)
             block(y, rows, px)
             y += rows
