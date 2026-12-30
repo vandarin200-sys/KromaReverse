@@ -491,7 +491,15 @@ object PsdExporter {
             }
             LayerKind.RASTER, LayerKind.SMART_OBJECT -> {
                 val bmp = layer.bitmap?.takeIf { !it.isRecycled } ?: return null
-                trimBitmap(bmp, layer.offsetX, layer.offsetY)
+                val transformed = layer.scaleX != 1f || layer.scaleY != 1f || layer.rotationDeg != 0f
+                if (transformed) {
+                    val full = com.example.engine.retouch.FreeTransformRenderer.materialize(layer, bmp, docW, docH)
+                    val trimmed = trimBitmap(full, 0, 0)
+                    if (full !== bmp) full.recycle()
+                    trimmed
+                } else {
+                    trimBitmap(bmp, layer.offsetX, layer.offsetY)
+                }
             }
         }
     }

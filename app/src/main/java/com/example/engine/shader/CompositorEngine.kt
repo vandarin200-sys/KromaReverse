@@ -129,27 +129,34 @@ object CompositorEngine {
                             abs(layer.scaleY - 1f) > 0.005f ||
                             abs(layer.rotationDeg) > 0.25f
 
+                        // Layer bitmap is a crop at document resolution, placed at (offsetX, offsetY).
+                        // Never stretch it to the document size; only apply the preview scale.
+                        val isFullPreviewText = dynamicTextBmp != null
+                        val unit = if (isFullPreviewText) 1f else scale
+                        val layerCenterX = ox + src.width * unit * 0.5f
+                        val layerCenterY = oy + src.height * unit * 0.5f
+                        val identityPlacement = !hasTransform &&
+                            abs(layerCenterX - src.width * unit * 0.5f) < 0.01f &&
+                            abs(layerCenterY - src.height * unit * 0.5f) < 0.01f &&
+                            abs(src.width * unit - w) < 0.01f && abs(src.height * unit - h) < 0.01f
+
                         // Materialize positioned/scaled layer into document-sized canvas for silhouette-accurate FX
                         val workingBmp: Bitmap
                         val ownsWorking: Boolean
-                        if (hasTransform || needsStyle) {
+                        if (!identityPlacement || needsStyle) {
                             workingBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             val tc = Canvas(workingBmp)
                             val m = Matrix().apply {
-                                val sx = (w.toFloat() / src.width.coerceAtLeast(1)) * layer.scaleX
-                                val sy = (h.toFloat() / src.height.coerceAtLeast(1)) * layer.scaleY
                                 postTranslate(-src.width * 0.5f, -src.height * 0.5f)
-                                postScale(sx, sy)
+                                postScale(layer.scaleX * unit, layer.scaleY * unit)
                                 postRotate(layer.rotationDeg)
-                                postTranslate(w * 0.5f + ox, h * 0.5f + oy)
+                                postTranslate(layerCenterX, layerCenterY)
                             }
                             tc.drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                             ownsWorking = true
                         } else {
-                            workingBmp = if (src.width != w || src.height != h) {
-                                Bitmap.createScaledBitmap(src, w, h, true)
-                            } else src
-                            ownsWorking = workingBmp !== src
+                            workingBmp = src
+                            ownsWorking = false
                         }
 
                         // 1. Under-layer silhouette effects (Drop Shadow, Outer Glow, Outside/Center Stroke)
@@ -170,8 +177,8 @@ object CompositorEngine {
                         val effStyleAlpha = (effAlpha * (if (layer.effectsVisible) layer.style.advancedBlendOpacity else 1f)).coerceIn(0f, 1f)
                         blendBitmap(
                             accum, w, h, mainToBlend,
-                            if (hasTransform || needsStyle) 0 else ox,
-                            if (hasTransform || needsStyle) 0 else oy,
+                            0,
+                            0,
                             effStyleAlpha, effMode, layer.mask, layer.clippedToBelow,
                             blendIfStyle = if (layer.effectsVisible && layer.style.hasBlendIfActive()) layer.style else null
                         )

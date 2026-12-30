@@ -22,17 +22,23 @@ data class FreeTransformSession(
 object FreeTransformRenderer {
     const val STEPS = 48
 
-    /** Menempatkan bitmap layer ke ukuran dokumen dengan offset, skala, dan putarannya. */
+    /**
+     * Menempatkan bitmap layer pada offset aslinya dengan skala dan putarannya.
+     * Bitmap layer adalah potongan seukuran isi layer (bukan seukuran dokumen), sehingga
+     * tidak boleh diregangkan ke ukuran dokumen. Titik putar berada di tengah isi layer.
+     */
     fun materialize(layer: LayerNode, src: Bitmap, docW: Int, docH: Int): Bitmap {
         val plain = layer.offsetX == 0 && layer.offsetY == 0 && layer.scaleX == 1f &&
             layer.scaleY == 1f && layer.rotationDeg == 0f && src.width == docW && src.height == docH
         if (plain) return src
         val out = Bitmap.createBitmap(docW, docH, Bitmap.Config.ARGB_8888)
+        val centerX = layer.offsetX + src.width * 0.5f
+        val centerY = layer.offsetY + src.height * 0.5f
         val m = Matrix().apply {
             postTranslate(-src.width * 0.5f, -src.height * 0.5f)
-            postScale(docW.toFloat() / src.width * layer.scaleX, docH.toFloat() / src.height * layer.scaleY)
+            postScale(layer.scaleX, layer.scaleY)
             postRotate(layer.rotationDeg)
-            postTranslate(docW * 0.5f + layer.offsetX, docH * 0.5f + layer.offsetY)
+            postTranslate(centerX, centerY)
         }
         Canvas(out).drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         return out
