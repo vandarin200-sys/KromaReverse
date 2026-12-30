@@ -221,7 +221,10 @@ object CompositorEngine {
                 includeGlyphs = includeGlyphs
             )
             return try {
-                bufferFromBitmap(bmp, layer, unit = 1f)
+                // Text position is already encoded in renderState (centerNormX/Y and its own
+                // transform). Do not apply layer.offsetX/Y or layer transform again here,
+                // otherwise PSD-imported text (and other text layers) shift on re-render.
+                IntArray(w * h).also { out -> bmp.getPixels(out, 0, w, 0, 0, w, h) }
             } finally {
                 bmp.recycle()
             }

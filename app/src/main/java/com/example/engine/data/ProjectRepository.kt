@@ -566,12 +566,22 @@ object ProjectRepository {
             val restored = runCatching {
                 val root = JSONObject(manifest.readText())
                 val arr = root.getJSONArray("layers")
+                val docW = root.optInt("width", record.width).coerceAtLeast(1)
+                val docH = root.optInt("height", record.height).coerceAtLeast(1)
                 val layers = buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         val id = o.optString("id", java.util.UUID.randomUUID().toString())
                         val kind = runCatching { LayerKind.valueOf(o.optString("kind", "RASTER")) }.getOrDefault(LayerKind.RASTER)
+                        val rawOffsetX = o.optInt("offsetX", 0)
+                        val rawOffsetY = o.optInt("offsetY", 0)
                         val ts = o.optJSONObject("textState")?.let { textStateFromJson(it).copy(editingLayerId = id) }
+                        val migratedTextState = if (kind == LayerKind.TYPE_LAYER && ts != null && (rawOffsetX != 0 || rawOffsetY != 0)) {
+                            ts.copy(
+                                centerNormX = ((ts.centerNormX * docW) + rawOffsetX) / docW.toFloat(),
+                                centerNormY = ((ts.centerNormY * docH) + rawOffsetY) / docH.toFloat()
+                            )
+                        } else ts
                         val bmp = o.optString("bitmapFile", "").takeIf { it.isNotBlank() }?.let { fname ->
                             val f = File(dir, fname)
                             if (f.exists()) {
@@ -610,8 +620,8 @@ object ProjectRepository {
                                 blendMode = runCatching { BlendMode.valueOf(o.optString("blendMode", "NORMAL")) }.getOrDefault(BlendMode.NORMAL),
                                 clippedToBelow = o.optBoolean("clippedToBelow", false),
                                 alphaLock = o.optBoolean("alphaLock", false),
-                                offsetX = o.optInt("offsetX", 0),
-                                offsetY = o.optInt("offsetY", 0),
+                                offsetX = if (kind == LayerKind.TYPE_LAYER && ts != null && (rawOffsetX != 0 || rawOffsetY != 0)) 0 else rawOffsetX,
+                                offsetY = if (kind == LayerKind.TYPE_LAYER && ts != null && (rawOffsetX != 0 || rawOffsetY != 0)) 0 else rawOffsetY,
                                 scaleX = o.optDouble("scaleX", 1.0).toFloat(),
                                 scaleY = o.optDouble("scaleY", 1.0).toFloat(),
                                 rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
@@ -628,7 +638,7 @@ object ProjectRepository {
                                 parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
                                 bitmap = bmp,
                                 mask = mask,
-                                textState = ts,
+                                textState = migratedTextState,
                                 style = style,
                                 psdLayerId = if (o.has("psdLayerId")) o.getInt("psdLayerId") else null,
                                 psdAdjustmentKey = o.optString("psdAdjustmentKey", "").takeIf { it.isNotBlank() }

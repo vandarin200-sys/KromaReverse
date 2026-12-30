@@ -494,8 +494,8 @@ object PsdParser {
                                 id = "font_$i",
                                 sourceFormat = "PSD/TySh",
                                 featureTag = "Font",
-                                title = "Font belum dicocokkan: $font",
-                                detail = "Teks ditampilkan dengan font pengganti. Nama font asli tetap disimpan untuk ekspor.",
+                                title = "Font tidak tersedia: $font",
+                                detail = "Teks ditampilkan dengan font pengganti (Sans-serif). Nama font asli tetap disimpan untuk ekspor.",
                                 tier = CompatibilityTier.EMULATED
                             )
                         )
@@ -721,8 +721,8 @@ object PsdParser {
                                 blendMode = rec.blendMode,
                                 clippedToBelow = rec.clipped,
                                 alphaLock = rec.alphaLock,
-                                offsetX = (rec.left * scale).toInt(),
-                                offsetY = (rec.top * scale).toInt(),
+                                offsetX = if (rec.textState != null) 0 else (rec.left * scale).toInt(),
+                                offsetY = if (rec.textState != null) 0 else (rec.top * scale).toInt(),
                                 solidColor = rec.solidColor,
                                 gradientColors = rec.gradientColors,
                                 gradientAngleDeg = rec.gradientAngleDeg,
