@@ -1,5 +1,7 @@
 package com.example.engine.export
 
+import com.example.engine.retouch.textFreeformFromJson
+import com.example.engine.retouch.toTextJson
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -946,6 +948,7 @@ object PsdExporter {
         put("scaleY", ts.scaleY.toDouble())
         put("skewX", ts.skewX.toDouble())
         put("skewY", ts.skewY.toDouble())
+        ts.freeform?.let { put("freeform", it.toTextJson()) }
         put("lockAspectRatio", ts.lockAspectRatio)
         put("opacity", ts.opacity.toDouble())
         put("visible", ts.visible)
@@ -1007,6 +1010,7 @@ object PsdExporter {
         scaleY = obj.optDouble("scaleY", 1.0).toFloat(),
         skewX = obj.optDouble("skewX", 0.0).toFloat(),
         skewY = obj.optDouble("skewY", 0.0).toFloat(),
+        freeform = textFreeformFromJson(obj.optJSONObject("freeform")),
         lockAspectRatio = obj.optBoolean("lockAspectRatio", true),
         opacity = obj.optDouble("opacity", 1.0).toFloat(),
         visible = obj.optBoolean("visible", true),

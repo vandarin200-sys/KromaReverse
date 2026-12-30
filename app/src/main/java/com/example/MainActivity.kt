@@ -1145,6 +1145,7 @@ private fun KromaStudioScreen(
                                             )
                                         } else if (
                                             state.placementState == null &&
+                                            state.freeTransform == null &&
                                             (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                         ) {
                                             val selTextLayer = if (state.textSelectionDetached) {
@@ -1484,6 +1485,7 @@ private fun KromaStudioScreen(
                                         )
                                     } else if (
                                         state.placementState == null &&
+                                        state.freeTransform == null &&
                                         (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                     ) {
                                         val selTextLayer = if (state.textSelectionDetached) {
@@ -2445,6 +2447,7 @@ private fun DrawerContent(
                     onClearLayer = vm::clearLayer,
                     onSearchChange = vm::updateLayerSearchQuery,
                     onOpenTransform = { vm.toggleTransformDialog(true) },
+                    onFreeTransform = { vm.pickTool(CanvasTool.PAN) },
                     onSelectAll = vm::selectAll,
                     onDeselect = vm::deselect,
                     onInvertSelection = vm::invertSelection,
