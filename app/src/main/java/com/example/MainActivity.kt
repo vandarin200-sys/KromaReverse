@@ -864,7 +864,9 @@ private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
         layer.offsetY == 0 &&
         layer.scaleX == 1f &&
         layer.scaleY == 1f &&
-        layer.rotationDeg == 0f
+        layer.rotationDeg == 0f &&
+        bmp.width == doc.width &&
+        bmp.height == doc.height
     return if (unmodified) bmp else null
 }
 
