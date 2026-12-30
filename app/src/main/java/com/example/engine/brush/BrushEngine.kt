@@ -36,6 +36,20 @@ object BrushEngine {
      * [widthFactor] smoothly scales the nib thickness (used for start/end tapering in previews
      * and dynamic fast/slow strokes).
      */
+    class BrushContext {
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val path = Path()
+        val rect = RectF()
+        var blurMaskFilter: BlurMaskFilter? = null
+        fun reset() {
+            basePaint.reset()
+            basePaint.isAntiAlias = true
+            path.reset()
+            rect.setEmpty()
+            blurMaskFilter = null
+        }
+    }
+
     fun drawSegment(
         canvas: Canvas,
         preset: BrushTipPreset,
@@ -52,15 +66,19 @@ object BrushEngine {
         widthFactor: Float = 1f,
         isEraser: Boolean = false,
         alphaLock: Boolean = false,
-        seedOffset: Double = 0.0
+        seedOffset: Double = 0.0,
+        context: BrushContext = BrushContext()
     ) {
+        context.reset()
         val w = (strokeWidth * widthFactor).coerceAtLeast(1.0f)
         val alphaInt = (opacity.coerceIn(0.02f, 1f) * 255f).toInt().coerceIn(4, 255)
         val r = Color.red(colorArgb)
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
 
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val basePaint = context.basePaint.apply {
+            reset()
+            isAntiAlias = true
                     if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
             isDither = true
             strokeCap = Paint.Cap.ROUND

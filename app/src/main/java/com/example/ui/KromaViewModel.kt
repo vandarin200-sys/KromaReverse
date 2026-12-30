@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.engine.brush.BrushEngine
+import com.example.engine.brush.EraserEngine
 import com.example.engine.brush.BrushStabilizer
 import com.example.engine.brush.BrushStabilizerConfig
 import com.example.engine.core.AdaptiveResourceManager
@@ -379,6 +380,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val adaptiveBudget = AdaptiveResourceManager.resolveBudget(application)
     private val brushStrokeDispatcher = kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)
     private var brushPaintJob: kotlinx.coroutines.Job? = null
+    private data class StrokeInput(val x: Float, val y: Float, val pressure: Float = 1f)
+    private var strokeInputChannel: kotlinx.coroutines.channels.Channel<StrokeInput>? = null
+    private var strokeWorkerJob: kotlinx.coroutines.Job? = null
+    private var lastEnqueuedStrokeNorm: Pair<Float, Float>? = null
+    private var strokePreviewJob: kotlinx.coroutines.Job? = null
+    private var lastLivePreviewMs: Long = 0L
+    private var strokePreviewPendingDoc: KromaDocument? = null
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val redoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
     private val textQueueUndoMeta = mutableMapOf<String, ArrayDeque<Int?>>()
@@ -2500,16 +2508,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Starts a real smooth brush/eraser/smudge stroke (or mask stroke when Mask mode is enabled). */
-    fun beginBrushStroke(normX: Float, normY: Float) {
+    fun beginBrushStroke(normX: Float, normY: Float, pressure: Float = 1f) {
         val state = _uiState.value
         val doc = state.document ?: return
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
+        val p = pressure.coerceIn(0.05f, 1f)
         if (state.activeTool == CanvasTool.BRUSH && !state.brushPaintMaskMode && !state.selectionLayerSelected) {
             rememberUsedColor(state.activeBrushColor)
         }
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
+        lastEnqueuedStrokeNorm = sx to sy
         strokeUndoRecorded = false
         brushStabilizerEngine.reset(sx, sy)
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
@@ -2532,13 +2542,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 bmp.getPixel(px, py)
             } else Color.TRANSPARENT
         }
-        brushPaintJob = viewModelScope.launch(brushStrokeDispatcher) {
-            paintLayerSegment(sx, sy, sx, sy, isFirstDab = true)
+        // Start one stroke worker that lives for the whole gesture (bounded channel, single consumer).
+        strokeInputChannel?.close()
+        strokeWorkerJob?.cancel()
+        val channel = kotlinx.coroutines.channels.Channel<StrokeInput>(capacity = 128)
+        strokeInputChannel = channel
+        strokeWorkerJob = viewModelScope.launch(brushStrokeDispatcher) {
+            runStrokeWorker(channel)
         }
+        channel.trySend(StrokeInput(sx, sy, p))
     }
 
     /** Continues the active stroke smoothly from the previous normalized point. */
-    fun continueBrushStroke(normX: Float, normY: Float) {
+    fun continueBrushStroke(normX: Float, normY: Float, pressure: Float = 1f) {
         val state = _uiState.value
         val doc = state.document ?: return
         val prev = lastStrokeNorm ?: (normX to normY)
@@ -2569,23 +2585,46 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             paintMaskSegment(prev.first, prev.second, cx, cy)
             return
         }
-        brushPaintJob = viewModelScope.launch(brushStrokeDispatcher) {
-            paintLayerSegment(prev.first, prev.second, cx, cy, isFirstDab = false)
+        // Adaptive coalescing: skip points that are too close to the last enqueued point.
+        val lastEnq = lastEnqueuedStrokeNorm ?: prev
+        val minDistPx = (state.activeBrushSizePx * 0.25f).coerceAtLeast(0.5f)
+        val dxPx = (cx - lastEnq.first) * doc.width
+        val dyPx = (cy - lastEnq.second) * doc.height
+        val distPx = kotlin.math.hypot(dxPx.toDouble(), dyPx.toDouble()).toFloat()
+        if (distPx >= minDistPx || distPx < 0.0001f) {
+            val channel = strokeInputChannel
+            if (channel != null) {
+                val sent = channel.trySend(StrokeInput(cx, cy, pressure.coerceIn(0.05f, 1f)))
+                if (sent.isSuccess) lastEnqueuedStrokeNorm = cx to cy
+            }
         }
     }
 
     /** Finalizes the active stroke and triggers a crisp immediate composite refresh. */
     fun endBrushStroke() {
-        val job = brushPaintJob
-        brushPaintJob = null
+        // Ensure the final point is enqueued before closing the channel.
+        val last = lastStrokeNorm
+        val lastEnq = lastEnqueuedStrokeNorm
+        if (last != null && last != lastEnq) {
+            strokeInputChannel?.trySend(StrokeInput(last.first, last.second, 1f))
+        }
+        val channel = strokeInputChannel
+        strokeInputChannel = null
+        channel?.close()
+        val job = strokeWorkerJob
+        strokeWorkerJob = null
         lastStrokeNorm = null
+        lastEnqueuedStrokeNorm = null
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
         brushStabilizerEngine.clear()
         viewModelScope.launch {
             job?.join()
-            _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+            _uiState.value.document?.let { doc ->
+                scheduleRender(doc, immediate = true)
+                scheduleProjectAutosave(doc.id, immediate = false)
+            }
         }
     }
 
@@ -2594,11 +2633,42 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * to trigger the long-press Pipet (Eyedropper), leaving zero dot and clean history.
      */
     fun cancelBrushStrokeForLoupe() {
-        brushPaintJob?.cancel()
-        brushPaintJob = null
+        strokeInputChannel?.close()
+        strokeInputChannel = null
+        strokeWorkerJob?.cancel()
+        strokeWorkerJob = null
         val doc = _uiState.value.document
         val shouldRollback = strokeUndoRecorded && doc != null
         lastStrokeNorm = null
+        lastEnqueuedStrokeNorm = null
+        strokeAnchorNorm = null
+        strokeUndoRecorded = false
+        smudgeSampleColor = Color.TRANSPARENT
+        brushStabilizerEngine.clear()
+        if (shouldRollback && doc != null) {
+            val stack = undoStackFor(doc.id)
+            if (stack.isNotEmpty()) {
+                val prev = stack.removeLast()
+                val labels = historyLabelsFor(doc.id)
+                if (labels.size > 1) labels.removeAt(labels.lastIndex)
+                syncDocInState(prev, markDirty = stack.isNotEmpty())
+                scheduleRender(prev, immediate = true)
+            }
+        }
+    }
+
+    /** Cancels the active stroke and rolls back any partially applied pixels. */
+    fun cancelBrushStroke() {
+        strokeInputChannel?.close()
+        strokeInputChannel = null
+        strokeWorkerJob?.cancel()
+        strokeWorkerJob = null
+        strokePreviewJob?.cancel()
+        strokePreviewJob = null
+        val doc = _uiState.value.document
+        val shouldRollback = strokeUndoRecorded && doc != null
+        lastStrokeNorm = null
+        lastEnqueuedStrokeNorm = null
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
@@ -2636,12 +2706,58 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         return nextDoc
     }
 
+    private suspend fun runStrokeWorker(channel: kotlinx.coroutines.channels.Channel<StrokeInput>) {
+        var prev: Pair<Float, Float>? = null
+        var isFirst = true
+        try {
+            for (input in channel) {
+                val cur = input.x to input.y
+                val start = prev ?: cur
+                paintLayerSegment(
+                    x0Norm = start.first,
+                    y0Norm = start.second,
+                    x1Norm = cur.first,
+                    y1Norm = cur.second,
+                    isFirstDab = isFirst && prev == null,
+                    pressure = input.pressure
+                )
+                prev = cur
+                isFirst = false
+                requestLivePreviewCoalesced()
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            throw kotlinx.coroutines.CancellationException()
+        }
+    }
+
+    private fun requestLivePreviewCoalesced() {
+        val doc = _uiState.value.document ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastLivePreviewMs >= 16L) {
+            lastLivePreviewMs = now
+            scheduleRenderLive(doc)
+            return
+        }
+        strokePreviewPendingDoc = doc
+        if (strokePreviewJob?.isActive != true) {
+            strokePreviewJob = viewModelScope.launch {
+                val wait = (16L - (System.currentTimeMillis() - lastLivePreviewMs)).coerceAtLeast(1L)
+                kotlinx.coroutines.delay(wait)
+                lastLivePreviewMs = System.currentTimeMillis()
+                val queued = strokePreviewPendingDoc ?: _uiState.value.document
+                strokePreviewPendingDoc = null
+                queued?.let { scheduleRenderLive(it) }
+            }
+        }
+    }
+
     private fun paintLayerSegment(
         x0Norm: Float,
         y0Norm: Float,
         x1Norm: Float,
         y1Norm: Float,
-        isFirstDab: Boolean
+        isFirstDab: Boolean,
+        pressure: Float = 1f
     ) {
         val state = _uiState.value
         val doc = state.document ?: return
@@ -2668,8 +2784,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val fadeFactor = if (state.brushStabilizer.forceFadeEnabled) {
             BrushStabilizer.startFadeFactor(brushStabilizerEngine.currentTraveledNorm, state.brushStabilizer)
         } else 1f
-        val strokeWidth = (state.activeBrushSizePx * fadeFactor).coerceIn(1.2f, 260f)
-        val opacity = (state.activeBrushOpacity * (0.35f + 0.65f * fadeFactor)).coerceIn(0.04f, 1f)
+        val pressureFactor = pressure.coerceIn(0.05f, 1f)
+        val strokeWidth = (state.activeBrushSizePx * fadeFactor * (0.35f + 0.65f * pressureFactor)).coerceIn(1.2f, 260f)
+        val opacity = (state.activeBrushOpacity * (0.35f + 0.65f * fadeFactor) * (0.5f + 0.5f * pressureFactor)).coerceIn(0.04f, 1f)
         val x0 = x0Norm * workBmp.width
         val y0 = y0Norm * workBmp.height
         val x1 = x1Norm * workBmp.width
@@ -2709,25 +2826,49 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             val isEraser = state.activeTool == CanvasTool.ERASER
-            segments.forEachIndexed { idx, seg ->
-                BrushEngine.drawSegment(
-                    canvas = canvas,
-                    preset = brushPreset,
-                    colorArgb = state.activeBrushColor,
-                    opacity = opacity,
-                    hardness = hardness,
-                    spacing = state.brushSpacing,
-                    scatter = scatter,
-                    strokeWidth = strokeWidth,
-                    x0 = seg[0],
-                    y0 = seg[1],
-                    x1 = seg[2],
-                    y1 = seg[3],
-                    widthFactor = 1f,
-                    isEraser = isEraser,
-                    alphaLock = layer.alphaLock,
-                    seedOffset = idx * 31.7 + (x1 + y1) * 0.03
-                )
+            if (isEraser) {
+                segments.forEachIndexed { idx, seg ->
+                    EraserEngine.drawSegment(
+                        canvas = canvas,
+                        preset = brushPreset,
+                        colorArgb = state.activeBrushColor,
+                        opacity = opacity,
+                        hardness = hardness,
+                        spacing = state.brushSpacing,
+                        scatter = scatter,
+                        strokeWidth = strokeWidth,
+                        x0 = seg[0],
+                        y0 = seg[1],
+                        x1 = seg[2],
+                        y1 = seg[3],
+                        widthFactor = 1f,
+                        alphaLock = layer.alphaLock,
+                        seedOffset = idx * 31.7 + (x1 + y1) * 0.03
+                    )
+                }
+            } else {
+                val brushContext = BrushEngine.BrushContext()
+                segments.forEachIndexed { idx, seg ->
+                    BrushEngine.drawSegment(
+                        canvas = canvas,
+                        preset = brushPreset,
+                        colorArgb = state.activeBrushColor,
+                        opacity = opacity,
+                        hardness = hardness,
+                        spacing = state.brushSpacing,
+                        scatter = scatter,
+                        strokeWidth = strokeWidth,
+                        x0 = seg[0],
+                        y0 = seg[1],
+                        x1 = seg[2],
+                        y1 = seg[3],
+                        widthFactor = 1f,
+                        isEraser = false,
+                        alphaLock = layer.alphaLock,
+                        seedOffset = idx * 31.7 + (x1 + y1) * 0.03,
+                        context = brushContext
+                    )
+                }
             }
         }
 
@@ -2735,7 +2876,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         updatedLayers[targetIdx] = layer.copy(bitmap = workBmp)
         val updatedDoc = doc.copy(layers = updatedLayers)
         syncDocInState(updatedDoc, markDirty = true)
-        scheduleRenderLive(updatedDoc)
+        // Live preview is frame-coalesced by the stroke worker to avoid one full composite per segment.
     }
 
     /** Paints a soft interpolated stroke onto the selected layer's mask bitmap. */

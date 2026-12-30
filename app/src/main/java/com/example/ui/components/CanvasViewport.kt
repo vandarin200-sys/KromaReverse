@@ -177,8 +177,8 @@ fun CanvasViewport(
     onOpenCanvasSettings: () -> Unit = {},
     onViewportTransformChange: (zoom: Float, pan: Offset) -> Unit = { _, _ -> },
     onViewportTransform: (CanvasViewportTransform) -> Unit = {},
-    onStrokeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
-    onStrokeMove: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onStrokeStart: (normX: Float, normY: Float, pressure: Float) -> Unit = { _, _, _ -> },
+    onStrokeMove: (normX: Float, normY: Float, pressure: Float) -> Unit = { _, _, _ -> },
     onStrokeEnd: () -> Unit = {},
     onCancelStrokeForLoupe: () -> Unit = {},
     onBeginRemoveStroke: () -> Unit = {},
@@ -596,7 +596,7 @@ fun CanvasViewport(
                         activeCursorScreen = down.position
                         if (!supportsLongPressLoupe && downInsideDoc && downNorm != null) {
                             strokeStarted = true
-                            latestOnStrokeStart(downNorm.first, downNorm.second)
+                            latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                         }
                     } else if (!downConsumedByOverlay && !isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
                         // Defer Remove mask dot until single-finger intent is confirmed so 2-finger
@@ -663,7 +663,7 @@ fun CanvasViewport(
                                     waiting = false
                                     releasedEarly = true
                                     if (isStrokeTool && downNorm != null) {
-                                        latestOnStrokeStart(downNorm.first, downNorm.second)
+                                        latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                                         latestOnStrokeEnd()
                                     }
                                 }
@@ -683,9 +683,9 @@ fun CanvasViewport(
                                         if (isStrokeTool && downNorm != null) {
                                             activeCursorScreen = ch.position
                                             strokeStarted = true
-                                            latestOnStrokeStart(downNorm.first, downNorm.second)
+                                            latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                                             screenToNorm(ch.position)?.let { (nx, ny) ->
-                                                latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+                                                latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f), ch.pressure.takeIf { it > 0f } ?: 1f)
                                             }
                                         } else if (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND) {
                                             applyZoomAndPan(zoom, panOffset + (ch.position - downPos))
@@ -833,14 +833,27 @@ fun CanvasViewport(
                                     CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE -> {
                                         ch.consume()
                                         activeCursorScreen = ch.position
+                                        // Use historical samples so fast stylus motion is not lost between MotionEvent batches.
+                                        for (hist in ch.historical) {
+                                            screenToNorm(hist.position)?.let { (nx, ny) ->
+                                                val hx = nx.coerceIn(0f, 1f)
+                                                val hy = ny.coerceIn(0f, 1f)
+                                                if (!strokeStarted) {
+                                                    strokeStarted = true
+                                                    latestOnStrokeStart(hx, hy, 1f)
+                                                } else {
+                                                    latestOnStrokeMove(hx, hy, 1f)
+                                                }
+                                            }
+                                        }
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
                                             val cx = nx.coerceIn(0f, 1f)
                                             val cy = ny.coerceIn(0f, 1f)
                                             if (!strokeStarted) {
                                                 strokeStarted = true
-                                                latestOnStrokeStart(cx, cy)
+                                                latestOnStrokeStart(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                             } else {
-                                                latestOnStrokeMove(cx, cy)
+                                                latestOnStrokeMove(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                             }
                                         }
                                     }
