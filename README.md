@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/v/release/vandarin200-sys/KromaReverse?label=rileks&color=2196F3" alt="Rilis terbaru" />
+  <img src="https://img.shields.io/github/v/release/vandarin200-sys/KromaReverse?label=rilis&color=2196F3" alt="Rilis terbaru" />
   <img src="https://img.shields.io/badge/platform-Android-3F51B5" alt="Platform Android" />
   <img src="https://img.shields.io/badge/engine-Rust-orange" alt="Mesin Rust" />
   <img src="https://img.shields.io/badge/license-belum%20ditentukan-lightgrey" alt="Lisensi belum ditentukan" />
