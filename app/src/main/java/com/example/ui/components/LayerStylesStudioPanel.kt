@@ -2,6 +2,15 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import kotlin.math.hypot
+import kotlin.math.abs
+import com.example.engine.retouch.FreeTransformRenderer
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import com.example.engine.shader.TextRenderer
 import com.example.engine.model.LayerNode
 import androidx.compose.ui.window.DialogProperties
@@ -26,8 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -112,7 +119,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private const val STYLE_PREVIEW_THUMB_PX = 76
+private const val STYLE_PREVIEW_THUMB_PX = 144
 private const val STYLE_PREVIEW_CACHE_BYTES = 6 * 1024 * 1024
 
 /**
@@ -273,24 +280,24 @@ fun LayerStylesStudioPanel(
 
             // Preview on the left, three actions on the right
             Row(
-                modifier = Modifier.fillMaxWidth().weight(0.36f),
+                modifier = Modifier.fillMaxWidth().height(190.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 StyleLivePreview(
                     layer = layer,
                     docWidth = doc?.width ?: 0,
                     docHeight = doc?.height ?: 0,
-                    modifier = Modifier.weight(1.5f).fillMaxHeight()
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.width(112.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StyleActionButton(if (editingEffects) "Daftar Style" else "Atur Efek", "style_edit_effects_btn", Modifier.weight(1f)) {
+                    StyleActionButton(if (editingEffects) "Daftar Style" else "Atur Efek", "style_edit_effects_btn", Modifier.height(40.dp)) {
                         editingEffects = !editingEffects
                     }
-                    StyleActionButton("Simpan Style", "style_save_btn", Modifier.weight(1f)) { saveDialogOpen = true }
-                    StyleActionButton("Rasterize", "style_rasterize_btn", Modifier.weight(1f), onRasterize)
+                    StyleActionButton("Simpan Style", "style_save_btn", Modifier.height(40.dp)) { saveDialogOpen = true }
+                    StyleActionButton("Rasterize", "style_rasterize_btn", Modifier.height(40.dp), onRasterize)
                 }
             }
 
@@ -298,7 +305,7 @@ fun LayerStylesStudioPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.64f)
+                    .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(StudioCard)
                     .padding(8.dp),
@@ -613,8 +620,10 @@ fun LayerStylesStudioPanel(
                             )
                         }
                     }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("style_preset_vertical_list"),
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(6),
+                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("style_preset_grid"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(
@@ -622,7 +631,7 @@ fun LayerStylesStudioPanel(
                             key = { index, preset -> "${preset.id}:$index" },
                             contentType = { _, _ -> "style_preset" }
                         ) { _, preset ->
-                            StylePresetCard(
+                            StylePresetTile(
                                 preset = preset,
                                 isActive = preset.id == layer?.appliedStyleId,
                                 onApply = { onApplyImportedStyle(preset) },
@@ -633,16 +642,9 @@ fun LayerStylesStudioPanel(
                                 onExportSingle = { onExportAsl(preset.id) }
                             )
                         }
-                        if (filteredStyles.isEmpty()) {
-                            item(key = "style_preset_empty") {
-                                Text(
-                                    "Tidak ada style yang cocok.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkMuted,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
+                    }
+                    if (filteredStyles.isEmpty()) {
+                        Text("Tidak ada style yang cocok.", style = MaterialTheme.typography.labelSmall, color = InkMuted)
                     }
                 }
             }
@@ -709,7 +711,7 @@ private fun StyleActionButton(text: String, tag: String, modifier: Modifier, onC
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = InkPrimary)
     }
 }
 
@@ -742,19 +744,43 @@ private fun StyleLivePreview(layer: LayerNode?, docWidth: Int, docHeight: Int, m
 }
 
 private const val STYLE_LIVE_PREVIEW_PX = 960
+private const val STYLE_LIVE_PREVIEW_MAX_PX = 2048
+private const val STYLE_LIVE_PREVIEW_PAD_PX = 96
 
 private fun renderLayerStylePreview(layer: LayerNode?, docWidth: Int, docHeight: Int): Bitmap? {
     if (layer == null || docWidth <= 0 || docHeight <= 0) return null
-    val scale = minOf(1f, STYLE_LIVE_PREVIEW_PX.toFloat() / maxOf(docWidth, docHeight))
-    val w = (docWidth * scale).toInt().coerceAtLeast(1)
-    val h = (docHeight * scale).toInt().coerceAtLeast(1)
     val text = layer.textState
     val source = layer.bitmap?.takeIf { !it.isRecycled }
-    val base = when {
-        text != null -> TextRenderer.renderLayerBitmap(w, h, text)
-        source != null -> Bitmap.createScaledBitmap(source, w, h, true)
-        else -> return null
+    val base: Bitmap
+    val scale: Float
+    if (text != null) {
+        // Teks dirender ulang sebesar pratinjau, bukan diperkecil bersama seluruh halaman.
+        val box = TextRenderer.measure(text, docWidth.toFloat(), fallbackPlaceholder = "")
+        val extent = hypot(box.widthPx * abs(text.scaleX), box.heightPx * abs(text.scaleY)).coerceAtLeast(1f)
+        scale = minOf(STYLE_LIVE_PREVIEW_PX / extent, STYLE_LIVE_PREVIEW_MAX_PX.toFloat() / docWidth)
+        val width = (docWidth * scale).toInt().coerceAtLeast(1)
+        val height = (extent * scale + STYLE_LIVE_PREVIEW_PAD_PX * 2)
+            .toInt().coerceIn(1, STYLE_LIVE_PREVIEW_MAX_PX)
+        base = TextRenderer.renderLayerBitmap(width, height, text.copy(centerNormX = 0.5f, centerNormY = 0.5f))
+    } else {
+        if (source == null) return null
+        val bounds = FreeTransformRenderer.contentBounds(source) ?: return null
+        val content = Bitmap.createBitmap(source, bounds.left, bounds.top, bounds.width(), bounds.height())
+        scale = minOf(1f, STYLE_LIVE_PREVIEW_PX.toFloat() / maxOf(bounds.width(), bounds.height()))
+        val width = (bounds.width() * scale).toInt().coerceAtLeast(1)
+        val height = (bounds.height() * scale).toInt().coerceAtLeast(1)
+        base = Bitmap.createBitmap(
+            width + STYLE_LIVE_PREVIEW_PAD_PX * 2,
+            height + STYLE_LIVE_PREVIEW_PAD_PX * 2,
+            Bitmap.Config.ARGB_8888
+        )
+        Canvas(base).drawBitmap(
+            Bitmap.createScaledBitmap(content, width, height, true),
+            STYLE_LIVE_PREVIEW_PAD_PX.toFloat(), STYLE_LIVE_PREVIEW_PAD_PX.toFloat(), null
+        )
     }
+    val w = base.width
+    val h = base.height
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
     val style = layer.style
@@ -785,8 +811,9 @@ private fun renderLayerStylePreview(layer: LayerNode?, docWidth: Int, docHeight:
     return Bitmap.createBitmap(out, left, top, right - left + 1, bottom - top + 1)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StylePresetCard(
+private fun StylePresetTile(
     preset: ImportedLayerStyle,
     isActive: Boolean,
     onApply: () -> Unit,
@@ -808,133 +835,60 @@ private fun StylePresetCard(
         }
     }
     var menuOpen by remember { mutableStateOf(false) }
-    val summary = remember(preset.spec) { preset.spec.summaryLabels().joinToString(" · ").ifBlank { "Tanpa efek" } }
-    val dots = remember(preset.spec) {
-        preset.spec.activeEffectItems().mapNotNull { it.colorArgb }.distinct().take(4)
-    }
-    val categoryLabel = when (preset.category) {
-        LibrarySourceCategory.IMPORTED -> "Impor"
-        LibrarySourceCategory.USER -> "User"
-        LibrarySourceCategory.BUILT_IN -> "Bawaan"
-    }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isActive) StudioCardElevated else StudioBackdrop)
-            .border(
-                width = if (isActive) 1.5.dp else 1.dp,
-                color = if (isActive) AccentIvory else StudioDivider,
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(onClick = onApply)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("style_preset_row_${preset.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF1F2229))
-                .border(0.75.dp, if (isActive) AccentIvory.copy(alpha = 0.7f) else StudioDivider, RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            val thumbBitmap = thumb
-            if (thumbBitmap != null) {
-                Image(bitmap = thumbBitmap, contentDescription = preset.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Text("fx", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
-            }
-        }
-
+    Box {
         Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onApply, onLongClick = { menuOpen = true })
+                .testTag("style_preset_row_${preset.id}"),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = preset.name,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = InkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(StudioCard)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = categoryLabel,
-                        style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
-                        color = if (preset.category == LibrarySourceCategory.IMPORTED) AccentIvory else InkMuted
-                    )
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                dots.forEach { argb ->
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.4f), CircleShape)
-                    )
-                }
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = InkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        if (isActive) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "Aktif",
-                tint = AccentIvory,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).clickable(onClick = onToggleFavorite),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (preset.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                contentDescription = "Favorit",
-                tint = if (preset.favorite) AccentIvory else InkMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        Box {
             Box(
-                modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).clickable { menuOpen = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1F2229))
+                    .border(
+                        if (isActive) 2.dp else 1.dp,
+                        if (isActive) AccentIvory else StudioDivider,
+                        RoundedCornerShape(8.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Menu preset", tint = InkMuted, modifier = Modifier.size(16.dp))
+                val bitmap = thumb
+                if (bitmap != null) {
+                    Image(bitmap = bitmap, contentDescription = preset.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Text("fx", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                }
+                if (preset.favorite) {
+                    Icon(
+                        Icons.Rounded.Star,
+                        contentDescription = "Favorit",
+                        tint = AccentCoral,
+                        modifier = Modifier.align(Alignment.TopEnd).size(12.dp)
+                    )
+                }
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.background(StudioCardElevated)) {
-                DropdownMenuItem(text = { Text("Ganti nama", color = InkPrimary) }, onClick = { menuOpen = false; onRename() })
-                DropdownMenuItem(text = { Text("Duplikat", color = InkPrimary) }, onClick = { menuOpen = false; onDuplicate() })
-                DropdownMenuItem(text = { Text("Ekspor .asl", color = InkPrimary) }, onClick = { menuOpen = false; onExportSingle() })
-                DropdownMenuItem(text = { Text("Hapus", color = AccentCoral) }, onClick = { menuOpen = false; onDelete() })
-            }
+            Text(
+                preset.name,
+                style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
+                color = InkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (preset.favorite) "Hapus dari favorit" else "Jadikan favorit") },
+                onClick = { menuOpen = false; onToggleFavorite() }
+            )
+            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menuOpen = false; onRename() })
+            DropdownMenuItem(text = { Text("Duplikat") }, onClick = { menuOpen = false; onDuplicate() })
+            DropdownMenuItem(text = { Text("Ekspor .asl") }, onClick = { menuOpen = false; onExportSingle() })
+            DropdownMenuItem(text = { Text("Hapus") }, onClick = { menuOpen = false; onDelete() })
         }
     }
 }
