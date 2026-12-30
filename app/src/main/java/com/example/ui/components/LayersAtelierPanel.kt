@@ -173,6 +173,7 @@ fun LayersAtelierPanel(
     onClearLayer: (String) -> Unit = {},
     onSearchChange: (String) -> Unit = {},
     onOpenTransform: () -> Unit = {},
+    onFreeTransform: () -> Unit = {},
     onSelectAll: () -> Unit = {},
     onDeselect: () -> Unit = {},
     onInvertSelection: () -> Unit = {},
@@ -552,9 +553,9 @@ fun LayersAtelierPanel(
                 )
                 StripActionIcon(
                     icon = Icons.Rounded.OpenWith,
-                    cd = "Transformasi numerik",
-                    tint = if (state.showTransformDialog || state.activeTool == CanvasTool.PAN) AccentIvory else InkSecondary,
-                    onClick = onOpenTransform,
+                    cd = "Alat Transformasi",
+                    tint = if (state.activeTool == CanvasTool.PAN) AccentIvory else InkSecondary,
+                    onClick = onFreeTransform,
                     tag = "strip_transform"
                 )
                 StripActionIcon(

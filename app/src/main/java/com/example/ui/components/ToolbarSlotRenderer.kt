@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -124,6 +125,7 @@ data class ToolbarCallbacks(
     val onToggleHand: () -> Unit = {},
     val onToggleShape: () -> Unit = {},
     val onOpenRuler: () -> Unit = {},
+    val onOpenStyles: () -> Unit = {},
     val onOpenGroupGallery: () -> Unit = {},
     val onOpenOverflow: () -> Unit = {},
     val onToggleToolPopover: () -> Unit = {},
@@ -145,6 +147,7 @@ fun iconForToolbarEntry(entry: ToolbarEntry): ImageVector = when (entry) {
         ToolbarSlot.HAND -> Icons.Rounded.BackHand
         ToolbarSlot.SHAPE -> Icons.Rounded.Category
         ToolbarSlot.RULER -> Icons.Rounded.Straighten
+        ToolbarSlot.STYLE -> Icons.Rounded.Style
         ToolbarSlot.GROUP_GALLERY -> Icons.Rounded.PhotoLibrary
         ToolbarSlot.DOCUMENTS -> Icons.Rounded.MoreHoriz
         ToolbarSlot.TOOL_GRID -> Icons.Rounded.GridView
@@ -410,6 +413,28 @@ private fun ToolbarEntryCell(
             ) { tint ->
                 Icon(
                     imageVector = Icons.Rounded.Straighten,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            ToolbarSlot.STYLE -> ToolbarIconButton(
+                enabled = true,
+                active = false,
+                isTopBar = isTopBar,
+                isEdgeFloating = isEdgeFloating,
+                isLeftEdge = isLeftEdge,
+                contentDescription = "Style & efek layer",
+                testTag = "header_style_button",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    callbacks.onOpenStyles()
+                },
+                modifier = modifier
+            ) { tint ->
+                Icon(
+                    imageVector = Icons.Rounded.Style,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(19.dp)

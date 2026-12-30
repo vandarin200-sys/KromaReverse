@@ -1046,65 +1046,29 @@ object LayerStyleRenderer {
 
     private fun drawSilhouetteStroke(src: Bitmap, strokeWidthPx: Float, outsideOnly: Boolean): Bitmap {
         val safeWidth = if (strokeWidthPx.isFinite()) strokeWidthPx.coerceIn(0.5f, 160f) else 1f
-        val alphaOnly = src.extractAlpha()
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        val samples = 8
-        for (i in 0 until samples) {
-            val ang = (i.toDouble() / samples) * PI * 2.0
-            c.drawBitmap(alphaOnly, (cos(ang) * safeWidth).toFloat(), (sin(ang) * safeWidth).toFloat(), p)
-        }
-        if (outsideOnly) {
-            val clearP = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
-            c.drawBitmap(alphaOnly, 0f, 0f, clearP)
-        }
-        alphaOnly.recycle()
-        return out
-    }
+        // Hanya daerah berisi piksel (plus lebar stroke) yang dihitung.
+        val bounds = opaqueBounds(src) ?: return out
+        val pad = safeWidth.toInt() + 2
+        val left = (bounds[0].toInt() - pad).coerceAtLeast(0)
+        val top = (bounds[1].toInt() - pad).coerceAtLeast(0)
+        val right = (bounds[2].toInt() + pad + 1).coerceAtMost(src.width)
+        val bottom = (bounds[3].toInt() + pad + 1).coerceAtMost(src.height)
+        val w = right - left
+        val h = bottom - top
+        if (w <= 0 || h <= 0) return out
 
-    private fun buildStrokeFillBitmap(
-        mask: Bitmap,
-        w: Int,
-        h: Int,
-        scale: Float,
-        fillType: StrokeFillType,
-        color: Int,
-        gradientColors: IntArray,
-        gradientStops: List<GradientColorStop>,
-        gradientAngleDeg: Float,
-        gradientReverse: Boolean,
-        patternKind: PatternStyleKind,
-        patternId: String?,
-        gradientOpacityStops: List<GradientOpacityStop> = emptyList(),
-        gradientInterpolation: GradientInterpolation = GradientInterpolation.CLASSIC
-    ): Bitmap {
-        val fillBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val fc = Canvas(fillBmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        when (fillType) {
-            StrokeFillType.COLOR -> fc.drawColor(color)
-            StrokeFillType.GRADIENT -> {
-                val (rawCols, rawPos) = resolveGradientStops(gradientColors, gradientStops, gradientReverse, gradientOpacityStops)
-                val (cols, pos) = applyGradientInterpolation(rawCols, rawPos, gradientInterpolation)
-                val cx = w * 0.5f
-                val cy = h * 0.5f
-                val rad = (if (gradientAngleDeg.isFinite()) gradientAngleDeg else 90f) * PI / 180.0
-                val len = sqrt((w * w + h * h).toDouble()).toFloat() * 0.5f
-                val dx = finiteOrZero((cos(rad) * len).toFloat())
-                val dy = finiteOrZero((sin(rad) * len).toFloat())
-                p.shader = LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, cols, pos, Shader.TileMode.CLAMP)
-                fc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-            }
-            StrokeFillType.PATTERN -> {
-                val tile = getEmbeddedPattern(patternId) ?: getOrCreatePatternTile(patternKind, scale.coerceAtLeast(0.5f))
-                p.shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-                fc.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-            }
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, left, top, w, h)
+        val alpha = ByteArray(w * h) { (pixels[it] ushr 24).toByte() }
+        val grown = StrokeDilation.dilate(alpha, w, h, safeWidth)
+        for (k in pixels.indices) {
+            var a = grown[k].toInt() and 0xFF
+            if (outsideOnly) a = a * (255 - (alpha[k].toInt() and 0xFF)) / 255
+            pixels[k] = (a shl 24) or 0x00FFFFFF
         }
-        val maskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
-        fc.drawBitmap(mask, 0f, 0f, maskP)
-        return fillBmp
+        out.setPixels(pixels, 0, w, left, top, w, h)
+        return out
     }
 
     private fun applyStrokeFillToMask(

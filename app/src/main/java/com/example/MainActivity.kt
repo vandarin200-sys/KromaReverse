@@ -983,6 +983,7 @@ private fun KromaStudioScreen(
             vm.selectTool(next)
         },
         onOpenRuler = { vm.toggleRulerPopover() },
+        onOpenStyles = { vm.selectTab(DrawerTab.STYLES) },
         onOpenGroupGallery = { vm.toggleGroupGallery(true) },
         onOpenOverflow = { overflowSheetOpen = true },
         onToggleToolPopover = {
@@ -1146,6 +1147,7 @@ private fun KromaStudioScreen(
                                             )
                                         } else if (
                                             state.placementState == null &&
+                                            state.freeTransform == null &&
                                             (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                         ) {
                                             val selTextLayer = if (state.textSelectionDetached) {
@@ -1298,7 +1300,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 62.dp, start = 10.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.leftBarOrder,
                                         state = toolbarRenderState,
@@ -1309,7 +1311,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 56.dp, bottom = 8.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.rightBarOrder,
                                         state = toolbarRenderState,
@@ -1486,6 +1488,7 @@ private fun KromaStudioScreen(
                                         )
                                     } else if (
                                         state.placementState == null &&
+                                        state.freeTransform == null &&
                                         (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                     ) {
                                         val selTextLayer = if (state.textSelectionDetached) {
@@ -1638,7 +1641,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 62.dp, start = 10.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.leftBarOrder,
                                     state = toolbarRenderState,
@@ -1649,7 +1652,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 56.dp, bottom = 8.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.rightBarOrder,
                                     state = toolbarRenderState,
@@ -2447,6 +2450,7 @@ private fun DrawerContent(
                     onClearLayer = vm::clearLayer,
                     onSearchChange = vm::updateLayerSearchQuery,
                     onOpenTransform = { vm.toggleTransformDialog(true) },
+                    onFreeTransform = { vm.pickTool(CanvasTool.PAN) },
                     onSelectAll = vm::selectAll,
                     onDeselect = vm::deselect,
                     onInvertSelection = vm::invertSelection,
@@ -2474,7 +2478,7 @@ private fun DrawerContent(
                     onCancelFilter = vm::cancelStudioFilter,
                     onApplyFilter = vm::applyStudioFilter
                 )
-                DrawerTab.STYLES -> LayerStylesStudioPanel(
+                DrawerTab.STYLES -> if (state.drawerExpanded) LayerStylesStudioPanel(
                     state = state,
                     onStyleChange = vm::updateSelectedStyle,
                     onApplyImportedStyle = vm::applyImportedStyle,
@@ -2490,8 +2494,9 @@ private fun DrawerContent(
                     onSortChange = vm::updateStyleSortMode,
                     onImportAsl = onImportAsset,
                     onExportAsl = onExportAsl,
-                    onImportPattern = onImportPattern
-                )
+                    onImportPattern = onImportPattern,
+                    onClose = vm::toggleDrawerExpanded
+                ) else Unit
                 DrawerTab.ACTIONS -> ActionsStudioPanel(
                     state = state,
                     onSelectSet = vm::selectActionSet,

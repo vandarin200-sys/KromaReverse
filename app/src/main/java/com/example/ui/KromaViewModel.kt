@@ -6302,7 +6302,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val doc = state.document ?: return
         if (state.freeTransform != null || state.quadTransform.active) return
         val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: return
-        if (layer.kind == LayerKind.TYPE_LAYER) return // teks punya pegangan transformasinya sendiri
+        if (layer.kind == LayerKind.TYPE_LAYER) {
+            startTextFreeTransform(doc, layer)
+            return
+        }
         val src = layer.bitmap?.takeIf { !it.isRecycled }
         if (layer.kind != LayerKind.RASTER || src == null) {
             showHud("Pilih layer gambar untuk Transformasi")
@@ -6351,6 +6354,84 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startTextFreeTransform(doc: KromaDocument, layer: LayerNode) {
+        val ts = layer.textState?.takeIf { it.text.isNotEmpty() } ?: return
+        if (layer.locked || !layer.visible) {
+            showHud(if (layer.locked) "Layer terkunci" else "Layer disembunyikan")
+            return
+        }
+        viewModelScope.launch {
+            val prepared = try {
+                withContext(Dispatchers.Default) {
+                    val full = TextRenderer.renderLayerBitmap(
+                        doc.width, doc.height, ts.copy(freeform = null, opacity = 1f, visible = true)
+                    )
+                    FreeTransformRenderer.contentBounds(full)?.let { b ->
+                        Bitmap.createBitmap(full, b.left, b.top, b.width(), b.height()) to b
+                    }
+                }
+            } catch (e: OutOfMemoryError) {
+                showHud("Memori tidak cukup untuk Transformasi")
+                return@launch
+            }
+            if (prepared == null) {
+                showHud("Layer ini masih kosong")
+                return@launch
+            }
+            val current = _uiState.value
+            if (current.document?.id != doc.id || current.activeTool != CanvasTool.PAN || current.freeTransform != null) return@launch
+            val (content, b) = prepared
+            val left = b.left.toFloat()
+            val top = b.top.toFloat()
+            val width = b.width().toFloat()
+            val height = b.height().toFloat()
+            val geometry = ts.freeform?.copy(left = left, top = top, width = width, height = height)
+                ?: FreeTransformGeometry(left, top, width, height)
+            _uiState.update {
+                it.copy(
+                    drawerExpanded = false,
+                    activeInspector = ActiveInspector.NONE,
+                    toolPopoverOpen = false,
+                    activeTextTransform = null,
+                    transformingTextLayerId = null,
+                    freeTransform = FreeTransformSession(
+                        docId = doc.id,
+                        layerId = layer.id,
+                        sourceBitmap = content,
+                        content = content,
+                        geometry = geometry,
+                        opacity = layer.opacity * ts.opacity,
+                        textSource = ts
+                    )
+                )
+            }
+            current.document?.let { scheduleRender(it, immediate = true) }
+        }
+    }
+
+    private fun commitTextFreeTransform(session: FreeTransformSession, ts: TextBoxState) {
+        val doc = _uiState.value.document
+        val layer = doc?.layers?.firstOrNull { it.id == session.layerId }
+        if (doc == null || doc.id != session.docId || layer?.textState !== ts || session.geometry == session.startGeometry) {
+            cancelFreeTransform()
+            return
+        }
+        val g = session.geometry
+        // Pergeseran masuk ke posisi teks; sisanya disimpan agar bisa diubah lagi.
+        val shape = g.copy(moveX = 0f, moveY = 0f)
+        val nextText = ts.copy(
+            centerNormX = ts.centerNormX + g.moveX / doc.width,
+            centerNormY = ts.centerNormY + g.moveY / doc.height,
+            freeform = shape.takeUnless { it.isIdentity() }
+        )
+        pushHistory(doc, "Transformasi")
+        val next = doc.copy(layers = doc.layers.map { l ->
+            if (l.id != session.layerId) l else l.copy(textState = nextText)
+        })
+        syncDocInState(next, markDirty = true) { it.copy(freeTransform = null) }
+        scheduleRender(next, immediate = true)
+    }
+
     fun updateFreeTransform(geometry: FreeTransformGeometry) {
         _uiState.update { s ->
             val session = s.freeTransform?.takeIf { !it.busy } ?: return@update s
@@ -6371,6 +6452,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun commitFreeTransform() {
         val session = _uiState.value.freeTransform ?: return
         if (session.busy) return
+        session.textSource?.let {
+            commitTextFreeTransform(session, it)
+            return
+        }
         val doc = _uiState.value.document
         if (doc == null || doc.id != session.docId || session.geometry.isIdentity()) {
             cancelFreeTransform()

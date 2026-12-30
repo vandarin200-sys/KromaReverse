@@ -454,6 +454,7 @@ data class TextBoxState(
     val scaleY: Float = 1f,
     val skewX: Float = 0f,
     val skewY: Float = 0f,
+    val freeform: com.example.engine.retouch.FreeTransformGeometry? = null, // alat Transformasi
     val lockAspectRatio: Boolean = true,
     val opacity: Float = 1f,
     val visible: Boolean = true,

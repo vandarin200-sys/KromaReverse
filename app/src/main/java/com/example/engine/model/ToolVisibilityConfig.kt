@@ -26,6 +26,7 @@ enum class ToolbarSlot(
     HAND("Tangan", ToolbarBar.TOP, "Geser / zoom kanvas"),
     SHAPE("Bentuk", ToolbarBar.TOP, "Bentuk, isi & vektor"),
     RULER("Penggaris", ToolbarBar.TOP, "Penggaris & grid"),
+    STYLE("Style (FX)", ToolbarBar.TOP, "Layar penuh style & efek"),
     GROUP_GALLERY("Galeri Grup", ToolbarBar.TOP, "Daftar gambar dalam grup aktif"),
     DOCUMENTS("Dokumen", ToolbarBar.TOP, "Menu dokumen & ekspor"),
 

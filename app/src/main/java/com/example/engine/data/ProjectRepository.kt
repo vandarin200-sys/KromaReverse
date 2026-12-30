@@ -1,5 +1,7 @@
 package com.example.engine.data
 
+import com.example.engine.retouch.textFreeformFromJson
+import com.example.engine.retouch.toTextJson
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -353,6 +355,7 @@ object ProjectRepository {
         put("scaleY", ts.scaleY.toDouble())
         put("skewX", ts.skewX.toDouble())
         put("skewY", ts.skewY.toDouble())
+        ts.freeform?.let { put("freeform", it.toTextJson()) }
         put("lockAspectRatio", ts.lockAspectRatio)
         put("opacity", ts.opacity.toDouble())
         put("visible", ts.visible)
@@ -414,6 +417,7 @@ object ProjectRepository {
         scaleY = o.optDouble("scaleY", 1.0).toFloat(),
         skewX = o.optDouble("skewX", 0.0).toFloat(),
         skewY = o.optDouble("skewY", 0.0).toFloat(),
+        freeform = textFreeformFromJson(o.optJSONObject("freeform")),
         lockAspectRatio = o.optBoolean("lockAspectRatio", true),
         opacity = o.optDouble("opacity", 1.0).toFloat(),
         visible = o.optBoolean("visible", true),

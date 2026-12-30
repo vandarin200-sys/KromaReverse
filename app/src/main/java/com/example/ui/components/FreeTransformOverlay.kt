@@ -90,8 +90,8 @@ import kotlin.math.roundToInt
 
 private enum class FreeTransformTab(val label: String, val icon: ImageVector) {
     MOVE("Pindah/Skala", Icons.Rounded.OpenWith),
-    PERSPECTIVE("Distorsi Perspektif", Icons.Rounded.Transform),
-    MESH("Distorsi Jaring", Icons.Rounded.GridOn)
+    PERSPECTIVE("Perspektif", Icons.Rounded.Transform),
+    MESH("Jaring", Icons.Rounded.GridOn)
 }
 
 private sealed interface Grab {
@@ -368,8 +368,8 @@ fun FreeTransformOverlay(
                             StepSlider("Perbesar", g.scale * 100f, 5f..800f, 1f, "${(g.scale * 100).roundToInt()}%") { onChange(g.copy(scale = it / 100f)) }
                             StepSlider("Sudut", g.angleDeg, -180f..180f, 0.5f, String.format("%.1f°", g.angleDeg)) { onChange(g.copy(angleDeg = it)) }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onChange(g.copy(flipH = !g.flipH)) }) { Text("Balik ↔", color = AccentIvory) }
-                                TextButton(onClick = { onChange(g.copy(flipV = !g.flipV)) }) { Text("Balik ↕", color = AccentIvory) }
+                                TextButton(onClick = { onChange(g.copy(flipH = !g.flipH)) }) { Text("Balik Horizontal", color = AccentIvory) }
+                                TextButton(onClick = { onChange(g.copy(flipV = !g.flipV)) }) { Text("Balik Vertikal", color = AccentIvory) }
                             }
                         }
                         FreeTransformTab.PERSPECTIVE -> SwitchRow("Perspektif", g.perspective) { onChange(g.copy(perspective = it)) }

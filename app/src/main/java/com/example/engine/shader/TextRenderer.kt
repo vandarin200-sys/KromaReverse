@@ -17,6 +17,8 @@ import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import com.example.engine.model.TextAlignMode
 import com.example.engine.model.TextBoxState
+import com.example.engine.retouch.FreeTransformGeometry
+import com.example.engine.retouch.FreeTransformRenderer
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
 import kotlin.math.max
@@ -474,6 +476,10 @@ object TextRenderer {
         includeBackground: Boolean = true,
         includeGlyphs: Boolean = true
     ): Bitmap {
+        val freeform = state.freeform
+        if (freeform != null) {
+            return renderFreeform(docWidth, docHeight, state.copy(freeform = null), freeform, includeBackground, includeGlyphs)
+        }
         val out = Bitmap.createBitmap(docWidth.coerceAtLeast(1), docHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         if (!state.visible || state.text.isEmpty()) return out
         val canvas = Canvas(out)
@@ -488,6 +494,36 @@ object TextRenderer {
             fallbackPlaceholder = "",
             includeBackground = includeBackground,
             includeGlyphs = includeGlyphs
+        )
+        return out
+    }
+
+    private fun renderFreeform(
+        docWidth: Int,
+        docHeight: Int,
+        plain: TextBoxState,
+        freeform: FreeTransformGeometry,
+        includeBackground: Boolean,
+        includeGlyphs: Boolean
+    ): Bitmap {
+        // Kotak isi selalu dari teks lengkap agar latar dan huruf tetap sejajar.
+        val full = renderLayerBitmap(docWidth, docHeight, plain)
+        val bounds = FreeTransformRenderer.contentBounds(full) ?: return full
+        val source = if (includeBackground && includeGlyphs) full else {
+            renderLayerBitmap(docWidth, docHeight, plain, includeBackground, includeGlyphs)
+        }
+        val content = Bitmap.createBitmap(source, bounds.left, bounds.top, bounds.width(), bounds.height())
+        val geometry = freeform.copy(
+            left = bounds.left.toFloat(),
+            top = bounds.top.toFloat(),
+            width = bounds.width().toFloat(),
+            height = bounds.height().toFloat()
+        )
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val steps = FreeTransformRenderer.STEPS
+        Canvas(out).drawBitmapMesh(
+            content, steps, steps, geometry.vertices(steps), 0, null, 0,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         )
         return out
     }
