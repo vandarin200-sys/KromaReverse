@@ -6,6 +6,7 @@ import com.example.engine.model.LayerKind
 import com.example.engine.model.LayerNode
 import com.example.engine.shader.CompositorEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,10 +46,10 @@ class BlendCompositingTest {
         val px = out.getPixel(4, 4)
         // ao = 0.5 + 0.5*0.5 = 0.75
         // Co = [0.5*0.5*1 + 0.5*0.5*1 + 0.5*0.5*0] / 0.75 = 2/3
-        assertEquals(191, Color.alpha(px), 2)
-        assertEquals(170, Color.red(px), 2)
-        assertEquals(170, Color.green(px), 2)
-        assertEquals(170, Color.blue(px), 2)
+        assertNear(191, Color.alpha(px), 2)
+        assertNear(170, Color.red(px), 2)
+        assertNear(170, Color.green(px), 2)
+        assertNear(170, Color.blue(px), 2)
     }
 
     @Test
@@ -87,9 +88,13 @@ class BlendCompositingTest {
             val b = (cb[i] / 255f) * (cs[i] / 255f)
             (asrc * (1f - ab) * (cs[i] / 255f) + asrc * ab * b + (1f - asrc) * ab * (cb[i] / 255f)) / ao * 255f
         }
-        assertEquals((ao * 255f).toInt(), Color.alpha(px), 2)
-        assertEquals(expected[0].toInt(), Color.red(px), 2)
-        assertEquals(expected[1].toInt(), Color.green(px), 2)
-        assertEquals(expected[2].toInt(), Color.blue(px), 2)
+        assertNear((ao * 255f).toInt(), Color.alpha(px), 2)
+        assertNear(expected[0].toInt(), Color.red(px), 2)
+        assertNear(expected[1].toInt(), Color.green(px), 2)
+        assertNear(expected[2].toInt(), Color.blue(px), 2)
+    }
+
+    private fun assertNear(expected: Int, actual: Int, delta: Int = 2) {
+        assertTrue("expected $expected +/- $delta but was $actual", kotlin.math.abs(expected - actual) <= delta)
     }
 }
