@@ -111,7 +111,12 @@ object ProjectRepository {
             Bitmap.CompressFormat.WEBP_LOSSY -> 90
             else -> 100
         }
-        if (writeFileAtomically(file) { bitmap.compress(format, quality, it) }) {
+        var compressed = false
+        writeFileAtomically(file) {
+            compressed = bitmap.compress(format, quality, it)
+            compressed
+        }
+        if (compressed) {
             encodedBitmapCache[file.absolutePath] = sig
         }
     }
