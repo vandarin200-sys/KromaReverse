@@ -2,7 +2,7 @@ name: KromaReverse Core CI (Rust, Legacy C++20 & Shaders)
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, rebuild-kuas]
     paths:
       - "native/Cargo.toml"
       - "native/kroma_core_rs/**"
@@ -10,7 +10,7 @@ on:
       - "native/kroma_core/**"
       - ".github/workflows/core-ci.yml"
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, rebuild-kuas]
     paths:
       - "native/Cargo.toml"
       - "native/kroma_core_rs/**"
