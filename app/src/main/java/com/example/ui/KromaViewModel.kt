@@ -400,6 +400,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
     private var activeStroke: StrokeRun? = null
     private var strokeWorkerJob: kotlinx.coroutines.Job? = null
+    /** Short-horizon predictor for the active stroke. Preview-only; never committed. */
+    private var strokePredictor: com.example.engine.brush.MotionPredictor? = null
+
+    /** Preview-only prediction for the active stroke; never committed. */
+    fun predictActiveStroke(horizonMs: Long = com.example.engine.brush.MotionPredictor.MAX_HORIZON_MS): Pair<Float, Float>? =
+        strokePredictor?.predict(horizonMs)
+
+    val canPredictActiveStroke: Boolean get() = strokePredictor?.canPredict == true
     @Volatile private var strokeSeq: Int = 0
     private var committedStrokeSeq: Int = 0
     private var eraserRevealCache: Pair<List<Any?>, Bitmap>? = null
@@ -2593,6 +2601,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
         val p = pressure.coerceIn(0.05f, 1f)
+        strokePredictor = com.example.engine.brush.MotionPredictor()
+        strokePredictor?.reset()
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
@@ -2682,6 +2692,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 docH = doc.height
             )
             lastStrokeNorm = cx to cy
+            strokePredictor?.update(rawX, rawY, ts)
             paintMaskSegment(prev.first, prev.second, cx, cy)
             return
         }
@@ -2689,6 +2700,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val run = activeStroke ?: return
         val p = pressure.coerceIn(0.05f, 1f)
         run.ink?.add(rawX, rawY, p, ts)
+        strokePredictor?.update(rawX, rawY, ts)
         run.commands.trySend(StrokeCmd.Sample(rawX, rawY, p, ts))
     }
 
@@ -2705,6 +2717,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
         brushStabilizerEngine.clear()
+        strokePredictor?.invalidate()
+        strokePredictor = null
     }
 
     /** Membatalkan goresan yang sedang berjalan tanpa commit. */
@@ -2717,6 +2731,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         activeStroke = null
         pendingStrokeFrame.set(null)
         strokeFrame.value = null
+        strokePredictor?.invalidate()
+        strokePredictor = null
     }
 
     private fun rollbackInitialStroke() {
