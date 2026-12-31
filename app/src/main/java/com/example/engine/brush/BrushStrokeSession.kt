@@ -124,7 +124,7 @@ class BrushStrokeSession(
     }
 
     /** Starts the stroke at normalized document coordinates. */
-    fun begin(normX: Float, normY: Float, pressure: Float) {
+    fun begin(normX: Float, normY: Float, pressure: Float, timestampMs: Long = 0L) {
         if (started) return
         started = true
         ensureWorking()
@@ -132,7 +132,7 @@ class BrushStrokeSession(
         val sy = normY.coerceIn(0f, 1f)
         anchorNormX = sx
         anchorNormY = sy
-        stabilizer.reset(sx, sy)
+        stabilizer.reset(sx, sy, timestampMs)
         if (params.isSmudge) {
             val bmp = working
             smudgeColor = if (bmp != null) {
@@ -145,7 +145,7 @@ class BrushStrokeSession(
     }
 
     /** Adds a raw pointer sample in normalized document coordinates. */
-    fun add(normX: Float, normY: Float, pressure: Float) {
+    fun add(normX: Float, normY: Float, pressure: Float, timestampMs: Long = 0L) {
         if (!started || finished) return
         val rawX = normX.coerceIn(0f, 1f)
         val rawY = normY.coerceIn(0f, 1f)
@@ -153,7 +153,7 @@ class BrushStrokeSession(
         var inY = rawY
         val stab = params.stabilizer
         if (params.ruler.type == DrawingRulerType.OFF && (stab.isSmoothingActive || stab.forceFadeEnabled)) {
-            val advanced = stabilizer.advance(rawX, rawY, stab) ?: return
+            val advanced = stabilizer.advance(rawX, rawY, stab, timestampMs) ?: return
             inX = advanced.first
             inY = advanced.second
         }

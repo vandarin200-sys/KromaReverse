@@ -381,9 +381,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val adaptiveBudget = AdaptiveResourceManager.resolveBudget(application)
     private val brushStrokeDispatcher = kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)
 
-    /** Commands sent from the UI thread to the single stroke worker. Never dropped. */
+    /** Commands sent from the UI thread to the single stroke worker. Bounded ring buffer: oldest samples dropped under backpressure. */
     private sealed interface StrokeCmd {
-        data class Sample(val x: Float, val y: Float, val pressure: Float) : StrokeCmd
+        data class Sample(val x: Float, val y: Float, val pressure: Float, val timestampMs: Long = 0L) : StrokeCmd
         data object End : StrokeCmd
     }
     /** Satu goresan piksel. Goresan diproses berurutan agar tidak saling menimpa. */
@@ -2585,7 +2585,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Starts a real smooth brush/eraser/smudge stroke (or mask stroke when Mask mode is enabled). */
-    fun beginBrushStroke(normX: Float, normY: Float, pressure: Float = 1f) {
+    fun beginBrushStroke(normX: Float, normY: Float, pressure: Float = 1f, timestampMs: Long = 0L) {
+        val ts = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
         val state = _uiState.value
         if (state.isReturningHome) return
         val doc = state.document ?: return
@@ -2595,7 +2596,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
-        brushStabilizerEngine.reset(sx, sy)
+        brushStabilizerEngine.reset(sx, sy, ts)
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
             pushHistory(doc)
             strokeUndoRecorded = true
@@ -2634,18 +2635,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         var ink: com.example.engine.brush.LiveInkStroke? = null
         if (layer.visible && com.example.engine.brush.LiveInkStroke.supports(params)) {
             ink = com.example.engine.brush.LiveInkStroke(seq, targetDoc.id, params, layer.opacity * layer.fill)
-            ink.begin(sx, sy, p)
+            ink.begin(sx, sy, p, ts)
             if (params.isEraser) attachEraserReveal(ink, targetDoc, layer.id)
             liveInk.add(ink)
             strokeFrame.value = null
         }
         val run = StrokeRun(
             seq, targetDoc.id, layer.id, params,
-            kotlinx.coroutines.channels.Channel(capacity = kotlinx.coroutines.channels.Channel.UNLIMITED),
+            kotlinx.coroutines.channels.Channel(capacity = 128, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST),
             ink
         )
         activeStroke = run
-        run.commands.trySend(StrokeCmd.Sample(sx, sy, p))
+        run.commands.trySend(StrokeCmd.Sample(sx, sy, p, ts))
         val previous = strokeWorkerJob
         strokeWorkerJob = viewModelScope.launch(brushStrokeDispatcher) {
             previous?.join()
@@ -2654,7 +2655,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Continues the active stroke smoothly from the previous normalized point. */
-    fun continueBrushStroke(normX: Float, normY: Float, pressure: Float = 1f) {
+    fun continueBrushStroke(normX: Float, normY: Float, pressure: Float = 1f, timestampMs: Long = 0L) {
+        val ts = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
         val state = _uiState.value
         val doc = state.document ?: return
         val rawX = normX.coerceIn(0f, 1f)
@@ -2666,7 +2668,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val (inX, inY) = if (state.drawingRuler.type == DrawingRulerType.OFF &&
                 (stab.isSmoothingActive || stab.forceFadeEnabled)
             ) {
-                brushStabilizerEngine.advance(rawX, rawY, stab) ?: return
+                brushStabilizerEngine.advance(rawX, rawY, stab, ts) ?: return
             } else {
                 rawX to rawY
             }
@@ -2686,8 +2688,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         // Tinta diperbarui langsung; pengecatan bitmap berjalan di worker.
         val run = activeStroke ?: return
         val p = pressure.coerceIn(0.05f, 1f)
-        run.ink?.add(rawX, rawY, p)
-        run.commands.trySend(StrokeCmd.Sample(rawX, rawY, p))
+        run.ink?.add(rawX, rawY, p, ts)
+        run.commands.trySend(StrokeCmd.Sample(rawX, rawY, p, ts))
     }
 
     /** Menutup goresan; worker mengecat dan meng-commit di belakang. */
@@ -2816,10 +2818,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     when (cmd) {
                         is StrokeCmd.Sample -> {
                             if (!started) {
-                                session.begin(cmd.x, cmd.y, cmd.pressure)
+                                session.begin(cmd.x, cmd.y, cmd.pressure, cmd.timestampMs)
                                 started = true
                             } else {
-                                session.add(cmd.x, cmd.y, cmd.pressure)
+                                session.add(cmd.x, cmd.y, cmd.pressure, cmd.timestampMs)
                             }
                         }
                         StrokeCmd.End -> end = true

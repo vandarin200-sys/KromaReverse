@@ -84,10 +84,10 @@ class LiveInkStroke(
     private fun widthFor(pressure: Float): Float =
         (params.sizePx * (0.35f + 0.65f * pressure.coerceIn(0.02f, 1f))).coerceIn(1f, 420f)
 
-    fun begin(normX: Float, normY: Float, pressure: Float) {
+    fun begin(normX: Float, normY: Float, pressure: Float, timestampMs: Long = 0L) {
         anchorX = normX.coerceIn(0f, 1f)
         anchorY = normY.coerceIn(0f, 1f)
-        stabilizer.reset(anchorX, anchorY)
+        stabilizer.reset(anchorX, anchorY, timestampMs)
         tipX = anchorX * docWidth
         tipY = anchorY * docHeight
         tipWidth = widthFor(pressure)
@@ -95,12 +95,12 @@ class LiveInkStroke(
         version.value++
     }
 
-    fun add(normX: Float, normY: Float, pressure: Float) {
+    fun add(normX: Float, normY: Float, pressure: Float, timestampMs: Long = 0L) {
         var x = normX.coerceIn(0f, 1f)
         var y = normY.coerceIn(0f, 1f)
         val stab = params.stabilizer
         if (params.ruler.type == DrawingRulerType.OFF && stab.isSmoothingActive) {
-            val advanced = stabilizer.advance(x, y, stab) ?: return
+            val advanced = stabilizer.advance(x, y, stab, timestampMs) ?: return
             x = advanced.first
             y = advanced.second
         }

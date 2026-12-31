@@ -27,17 +27,27 @@ class BrushStabilizer {
     private var anchorY = 0f
     private var hasAnchor = false
     private var traveledDist = 0f
+    private var lastTimestampMs = 0L
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var hasLastRaw = false
 
-    fun reset(startX: Float, startY: Float) {
+    fun reset(startX: Float, startY: Float, timestampMs: Long = 0L) {
         anchorX = startX
         anchorY = startY
         hasAnchor = true
         traveledDist = 0f
+        lastTimestampMs = if (timestampMs > 0L) timestampMs else 0L
+        lastRawX = startX
+        lastRawY = startY
+        hasLastRaw = true
     }
 
     fun clear() {
         hasAnchor = false
         traveledDist = 0f
+        lastTimestampMs = 0L
+        hasLastRaw = false
     }
 
     val currentTraveledNorm: Float get() = traveledDist
@@ -46,24 +56,36 @@ class BrushStabilizer {
      * Advances the stabilizer toward [rawX], [rawY] in normalized [0..1] document coordinates.
      * Returns the stabilized point, or `null` if the pointer is still inside the lazy-string deadzone.
      */
+    /**
+     * Advances the stabilizer toward [rawX], [rawY] in normalized [0..1] document coordinates.
+     * [timestampMs] (epoch millis, 0 = unknown) enables velocity-aware adaptive smoothing:
+     * faster motion reduces smoothing so the stroke keeps up with the pen, slower motion keeps
+     * the configured smoothing for clean lines. When 0, behavior matches the fixed-strength path.
+     */
     fun advance(
         rawX: Float,
         rawY: Float,
-        config: BrushStabilizerConfig
+        config: BrushStabilizerConfig,
+        timestampMs: Long = 0L
     ): Pair<Float, Float>? {
         if (!hasAnchor) {
             reset(rawX, rawY)
+            if (timestampMs > 0L) lastTimestampMs = timestampMs
             return rawX to rawY
         }
 
+        // Adaptive smoothing: scale strength down for fast motion.
+        val adaptiveStrength = computeAdaptiveStrength(config, rawX, rawY, timestampMs)
+
         if (com.example.engine.core.NativeRustCore.isLoaded) {
             val res = com.example.engine.core.NativeRustCore.advanceStabilizer(
-                anchorX, anchorY, traveledDist, rawX, rawY, config.strength, config.lazyStringNorm
+                anchorX, anchorY, traveledDist, rawX, rawY, adaptiveStrength, config.lazyStringNorm
             ) ?: return null
             if (res.size >= 3) {
                 anchorX = res[0]
                 anchorY = res[1]
                 traveledDist = res[2]
+                updateTiming(rawX, rawY, timestampMs)
                 return anchorX to anchorY
             }
         }
@@ -79,6 +101,7 @@ class BrushStabilizer {
 
         if (maxStringRadius > 0.0005f) {
             if (dist <= maxStringRadius) {
+                updateTiming(rawX, rawY, timestampMs)
                 return null
             }
             val pull = (dist - maxStringRadius) / dist
@@ -87,18 +110,49 @@ class BrushStabilizer {
         }
 
         // Exponential smoothing (strength=0 -> immediate follow, strength=1 -> heavy silky lag)
-        val s = config.strength.coerceIn(0f, 0.96f)
+        val s = adaptiveStrength.coerceIn(0f, 0.96f)
         val alpha = (1f - s * 0.88f).coerceIn(0.10f, 1f)
         val nextX = anchorX + (targetX - anchorX) * alpha
         val nextY = anchorY + (targetY - anchorY) * alpha
 
         val step = hypot((nextX - anchorX).toDouble(), (nextY - anchorY).toDouble()).toFloat()
-        if (step < 0.00025f) return null
+        if (step < 0.00025f) {
+            updateTiming(rawX, rawY, timestampMs)
+            return null
+        }
 
         traveledDist += step
         anchorX = nextX
         anchorY = nextY
+        updateTiming(rawX, rawY, timestampMs)
         return nextX to nextY
+    }
+
+    /** Scales smoothing strength down for fast motion when timestamps are available. */
+    private fun computeAdaptiveStrength(
+        config: BrushStabilizerConfig,
+        rawX: Float,
+        rawY: Float,
+        timestampMs: Long
+    ): Float {
+        if (timestampMs <= 0L || lastTimestampMs <= 0L) return config.strength
+        val dtMs = timestampMs - lastTimestampMs
+        if (dtMs <= 0L) return config.strength
+        val dx = (rawX - lastRawX)
+        val dy = (rawY - lastRawY)
+        val distNorm = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        val speedNormPerSec = distNorm / (dtMs / 1000f)
+        // 0..1 speed factor: 0 at rest, ~1 at 5+ norm units/sec.
+        val speedFactor = (speedNormPerSec / 5f).coerceIn(0f, 1f)
+        // Faster motion -> up to 50% less smoothing strength.
+        return (config.strength * (1f - speedFactor * 0.5f)).coerceIn(0f, 0.96f)
+    }
+
+    private fun updateTiming(rawX: Float, rawY: Float, timestampMs: Long) {
+        if (timestampMs > 0L) lastTimestampMs = timestampMs
+        lastRawX = rawX
+        lastRawY = rawY
+        hasLastRaw = true
     }
 
     companion object {
