@@ -349,3 +349,36 @@ pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativeFindAnd
         .unwrap_or(ptr::null_mut())
 }
 
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_example_engine_core_NativeRustCore_nativePredictMotion(
+    env: JNIEnv,
+    _class: JClass,
+    last_x: jfloat,
+    last_y: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+    ax: jfloat,
+    ay: jfloat,
+    history_count: jint,
+    invalidated: jboolean,
+    horizon_ms: jlong,
+    max_horizon_ms: jlong,
+) -> jfloatArray {
+    match predict_motion(
+        last_x,
+        last_y,
+        vx,
+        vy,
+        ax,
+        ay,
+        history_count as usize,
+        invalidated != JNI_FALSE,
+        horizon_ms,
+        max_horizon_ms,
+    ) {
+        Some((px, py)) => make_float_array(&env, &[px, py]),
+        None => ptr::null_mut(),
+    }
+}

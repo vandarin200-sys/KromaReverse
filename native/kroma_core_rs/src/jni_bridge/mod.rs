@@ -15,6 +15,7 @@ use jni::JNIEnv;
 
 use crate::adjust::{apply_adjustment, compute_histogram, AdjustmentConfig};
 use crate::blend::{apply_blend as blend_pixel, blend_bitmap, blend_constant};
+use crate::motion_predictor::predict as predict_motion;
 use crate::brush::{advance_stabilizer, start_fade_factor, symmetric_fade_factor};
 use crate::engine_version;
 use crate::filters::apply_filter;

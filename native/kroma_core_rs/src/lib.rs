@@ -5,6 +5,7 @@
 
 pub mod adjust;
 pub mod blend;
+pub mod motion_predictor;
 pub mod brush;
 pub mod filters;
 pub mod gif_encode;

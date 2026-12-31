@@ -531,6 +531,25 @@ object NativeRustCore {
         }
     }
 
+    /** Preview-only motion prediction. Returns predicted (x,y) or null. */
+    fun predictMotion(
+        lastX: Float, lastY: Float,
+        vx: Float, vy: Float,
+        ax: Float, ay: Float,
+        historyCount: Int,
+        invalidated: Boolean,
+        horizonMs: Long,
+        maxHorizonMs: Long
+    ): Pair<Float, Float>? {
+        if (!isLoaded) return null
+        return try {
+            val out = nativePredictMotion(lastX, lastY, vx, vy, ax, ay, historyCount, invalidated, horizonMs, maxHorizonMs)
+            if (out == null || out.size < 2) null else out[0] to out[1]
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
     /** Index of the installed font with the same family and style, or -1. */
     fun psdMatchFont(wanted: String, installed: List<String>): Int {
         if (!isLoaded || installed.isEmpty()) return -1
@@ -594,6 +613,16 @@ object NativeRustCore {
         for (i in src.indices) out[i] = src[i].toInt() != 0
         return out
     }
+
+    private external fun nativePredictMotion(
+        lastX: Float, lastY: Float,
+        vx: Float, vy: Float,
+        ax: Float, ay: Float,
+        historyCount: Int,
+        invalidated: Boolean,
+        horizonMs: Long,
+        maxHorizonMs: Long
+    ): FloatArray?
 
     private external fun nativeCoreVersion(): String
 
