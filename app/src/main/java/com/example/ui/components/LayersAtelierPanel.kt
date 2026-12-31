@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -444,8 +445,7 @@ fun LayersAtelierPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                        .padding(vertical = 2.dp)
                 ) {
                     // Special "Lapisan Seleksi" row pinned at top of stack
                     item(key = "selection_layer_row") {
@@ -457,6 +457,7 @@ fun LayersAtelierPanel(
                                 onSelectSelectionLayer(!state.selectionLayerSelected)
                             }
                         )
+                        HorizontalDivider(color = LayerSeparator, thickness = 1.dp)
                     }
 
                     // Hierarchical Layer Stack (bottom layer = 1, top layer = N)
@@ -471,7 +472,7 @@ fun LayersAtelierPanel(
                             depth++
                             pId = layerMap[pId]?.parentId
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column {
                             AtelierLayerRow(
                                 number = layerNumber,
                                 layer = layer,
@@ -499,6 +500,7 @@ fun LayersAtelierPanel(
                                     onClearStyle = { onClearLayerStyle(layer.id) }
                                 )
                             }
+                            HorizontalDivider(color = LayerSeparator, thickness = 1.dp)
                         }
                     }
                 }
@@ -1289,6 +1291,10 @@ private fun AtelierLayerRow(
     }
 }
 
+// Pembatas antar layer dibuat lebih terang daripada pembatas antar sub-layer
+private val LayerSeparator = Color.White.copy(alpha = 0.18f)
+private val SubLayerSeparator = Color.White.copy(alpha = 0.10f)
+
 @Composable
 private fun LayerStyleChildrenBlock(
     layer: LayerNode,
@@ -1299,117 +1305,69 @@ private fun LayerStyleChildrenBlock(
     onClearStyle: () -> Unit
 ) {
     val effects = remember(layer.style) { layer.style.activeEffectItems() }
-    val indent = (depth * 14 + 16).dp
     val styleTitle = layer.appliedStyleName?.takeIf { it.isNotBlank() } ?: "Efek Layer"
+    val visible = layer.effectsVisible
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = indent, end = 4.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(StudioCard.copy(alpha = 0.72f))
-            .border(0.75.dp, if (layer.effectsVisible) AccentIvory.copy(alpha = 0.35f) else StudioDivider, RoundedCornerShape(6.dp))
-            .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+            .padding(start = (depth * 12 + 17).dp)
+            // Garis cabang di kiri menandai bahwa baris ini milik layer di atasnya
+            .drawBehind {
+                drawRect(LayerSeparator, size = Size(1.dp.toPx(), size.height))
+            }
     ) {
-        // Parent "fx <Style Name>" child row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenStyles)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .testTag("layer_fx_header_${layer.id}"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        HorizontalDivider(color = SubLayerSeparator, thickness = 1.dp)
+        SubLayerRow(
+            visible = visible,
+            eyeDescription = "Tampilkan semua style",
+            onToggleEye = onToggleAllEffects,
+            onClick = onOpenStyles,
+            tag = "layer_fx_header_${layer.id}"
         ) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(22.dp)
-                    .clickable(onClick = onToggleAllEffects),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (layer.effectsVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                    contentDescription = "Tampilkan semua style",
-                    tint = if (layer.effectsVisible) AccentIvory else InkMuted.copy(alpha = 0.45f),
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(if (layer.effectsVisible) AccentIvory.copy(alpha = 0.22f) else StudioBackdrop)
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = "fx",
-                    style = NumericReadoutStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                    color = if (layer.effectsVisible) AccentIvory else InkMuted
-                )
-            }
             Text(
                 text = styleTitle,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                color = if (layer.effectsVisible) InkPrimary else InkMuted,
+                color = if (visible) InkPrimary else InkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(22.dp)
+                    .size(width = 28.dp, height = 30.dp)
                     .clickable(onClick = onClearStyle),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Hapus style",
-                    tint = InkMuted,
-                    modifier = Modifier.size(12.dp)
-                )
+                Icon(Icons.Rounded.Close, "Hapus style", tint = InkMuted, modifier = Modifier.size(12.dp))
             }
         }
 
-        // Individual active effect sub-rows
         effects.forEach { fx: LayerEffectChild ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenStyles)
-                    .padding(start = 18.dp, end = 6.dp, top = 1.dp, bottom = 1.dp)
-                    .testTag("layer_fx_item_${layer.id}_${fx.key}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 8.dp),
+                color = SubLayerSeparator,
+                thickness = 1.dp
+            )
+            SubLayerRow(
+                visible = visible,
+                eyeDescription = "Toggle ${fx.label}",
+                onToggleEye = { onToggleSingleEffect(fx.key) },
+                onClick = onOpenStyles,
+                tag = "layer_fx_item_${layer.id}_${fx.key}"
             ) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(20.dp)
-                        .clickable { onToggleSingleEffect(fx.key) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (layer.effectsVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = "Toggle ${fx.label}",
-                        tint = if (layer.effectsVisible) InkSecondary else InkMuted.copy(alpha = 0.4f),
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
                 if (fx.colorArgb != null) {
                     Box(
                         modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
+                            .size(8.dp)
                             .background(Color(fx.colorArgb))
-                            .border(0.6.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.45f))
                     )
                 }
                 Text(
                     text = fx.label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = if (layer.effectsVisible) InkSecondary else InkMuted,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (visible) InkSecondary else InkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -1418,10 +1376,47 @@ private fun LayerStyleChildrenBlock(
                     text = fx.detail,
                     style = NumericReadoutStyle.copy(fontSize = 8.5.sp),
                     color = InkMuted,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 8.dp)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SubLayerRow(
+    visible: Boolean,
+    eyeDescription: String,
+    onToggleEye: () -> Unit,
+    onClick: () -> Unit,
+    tag: String,
+    content: @Composable RowScope.() -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .clickable(onClick = onClick)
+            .padding(start = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 24.dp, height = 30.dp)
+                .clickable(onClick = onToggleEye),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                contentDescription = eyeDescription,
+                tint = if (visible) InkSecondary else InkMuted.copy(alpha = 0.4f),
+                modifier = Modifier.size(12.dp)
+            )
+        }
+        content()
     }
 }
 
