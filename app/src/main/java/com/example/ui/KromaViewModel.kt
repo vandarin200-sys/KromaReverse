@@ -1359,12 +1359,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private fun mutateDocument(
         recordUndo: Boolean = true,
         immediate: Boolean = false,
+        invalidationType: com.example.engine.render.DocumentInvalidationManager.InvalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.DOCUMENT_STRUCTURE_DIRTY,
         transform: (KromaDocument) -> KromaDocument
     ) {
         val current = _uiState.value.document ?: return
         val next = transform(current)
         if (next === current) return
         if (recordUndo) pushHistory(current)
+        com.example.engine.render.DocumentInvalidationManager.submit(
+            docId = next.id,
+            type = invalidationType
+        )
         syncDocInState(next, markDirty = true)
         scheduleRender(next, immediate = immediate)
     }
@@ -1759,14 +1764,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleLayerVisibility(id: String) {
-        mutateDocument(recordUndo = true, immediate = true) { doc ->
+        mutateDocument(recordUndo = true, immediate = true, invalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.VISIBILITY_DIRTY) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(visible = !it.visible) else it })
         }
     }
 
     fun updateLayerOpacity(id: String, opacity: Float, recordUndo: Boolean = false) {
         val clamped = opacity.coerceIn(0f, 1f)
-        mutateDocument(recordUndo = recordUndo) { doc ->
+        mutateDocument(recordUndo = recordUndo, invalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.BLEND_DIRTY) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(opacity = clamped) else it })
         }
         if (recordUndo) {
@@ -1775,7 +1780,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateLayerBlendMode(id: String, mode: BlendMode) {
-        mutateDocument(recordUndo = true, immediate = true) { doc ->
+        mutateDocument(recordUndo = true, immediate = true, invalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.BLEND_DIRTY) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(blendMode = mode) else it })
         }
         val op = _uiState.value.document?.layers?.firstOrNull { it.id == id }?.opacity ?: 1f
@@ -1784,7 +1789,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleLayerClip(id: String) {
-        mutateDocument(recordUndo = true, immediate = true) { doc ->
+        mutateDocument(recordUndo = true, immediate = true, invalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.BLEND_DIRTY) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(clippedToBelow = !it.clippedToBelow) else it })
         }
     }
@@ -2603,6 +2608,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.isReturningHome) return
         val doc = state.document ?: return
+        com.example.engine.render.DocumentInvalidationManager.submit(doc.id, com.example.engine.render.DocumentInvalidationManager.InvalidationType.PIXEL_DIRTY)
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
         val p = pressure.coerceIn(0.05f, 1f)
@@ -2724,6 +2730,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         brushStabilizerEngine.clear()
         strokePredictor?.invalidate()
         strokePredictor = null
+        _uiState.value.document?.let { com.example.engine.render.DocumentInvalidationManager.submit(it.id, com.example.engine.render.DocumentInvalidationManager.InvalidationType.PIXEL_DIRTY) }
     }
 
     /** Membatalkan goresan yang sedang berjalan tanpa commit. */
