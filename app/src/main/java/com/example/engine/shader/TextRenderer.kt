@@ -571,6 +571,10 @@ object TextRenderer {
         strokeW: Float = 0f
     ): TextPaint = TextPaint(if (state.antiAlias) Paint.ANTI_ALIAS_FLAG else 0).apply {
         isAntiAlias = state.antiAlias
+        // Lebar huruf harus sebanding di semua skala, agar baris teks tidak pindah
+        // antara pratinjau dan hasil penuh.
+        flags = flags or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+        hinting = Paint.HINTING_OFF
         typeface = typefaceForState(state)
         textSize = fontSize
         letterSpacing = (state.letterSpacing + state.kerning).coerceIn(-0.12f, 0.9f)

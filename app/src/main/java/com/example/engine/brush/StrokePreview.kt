@@ -30,7 +30,7 @@ class StrokePreview(
     private var front = 0
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val srcRect = Rect()
-    private val dstRect = Rect()
+    private val dstRect = RectF()
 
     fun invalidateAll() {
         pending.forEach { it.set(0, 0, width, height) }
@@ -56,37 +56,26 @@ class StrokePreview(
     fun render(layerBitmap: Bitmap, alpha: Float): Bitmap {
         val back = (front + 1) % buffers.size
         val dirty = pending[back]
-        if (!dirty.isEmpty) {
+        if (!dirty.isEmpty && !layerBitmap.isRecycled) {
             val canvas = canvases[back]
-            layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-            if (dirty.left == 0 && dirty.top == 0 && dirty.right == width && dirty.bottom == height) {
-                canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                srcRect.set(0, 0, layerBitmap.width, layerBitmap.height)
-                dstRect.set(0, 0, width, height)
-                canvas.drawBitmap(layerBitmap, srcRect, dstRect, layerPaint)
-                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-            } else {
-                val invScale = if (scale > 0.0001f) 1f / scale else 1f
-                val lw = layerBitmap.width
-                val lh = layerBitmap.height
-                val sx0 = (dirty.left * invScale).toInt().coerceIn(0, (lw - 1).coerceAtLeast(0))
-                val sy0 = (dirty.top * invScale).toInt().coerceIn(0, (lh - 1).coerceAtLeast(0))
-                val sx1 = ((dirty.right * invScale).toInt() + 1).coerceIn(sx0 + 1, lw)
-                val sy1 = ((dirty.bottom * invScale).toInt() + 1).coerceIn(sy0 + 1, lh)
-                srcRect.set(sx0, sy0, sx1, sy1)
-                dstRect.set(
-                    (sx0 * scale).toInt().coerceIn(0, width),
-                    (sy0 * scale).toInt().coerceIn(0, height),
-                    ((sx1 * scale).toInt() + 1).coerceIn(0, width),
-                    ((sy1 * scale).toInt() + 1).coerceIn(0, height)
-                )
+            val r = Rect(dirty)
+            r.intersect(0, 0, width, height)
+            if (!r.isEmpty) {
+                // Only the dirty window is cleared and composited: blit source sub-rects
+                // instead of redrawing whole bitmaps under a clip.
                 canvas.save()
-                canvas.clipRect(dirty)
+                canvas.clipRect(r)
                 canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-                below?.let { canvas.drawBitmap(it, dirty, dirty, null) }
+                below?.let { if (!it.isRecycled) canvas.drawBitmap(it, r, r, null) }
+                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                val docL = (r.left / scale).toInt().coerceIn(0, (layerBitmap.width - 1).coerceAtLeast(0))
+                val docT = (r.top / scale).toInt().coerceIn(0, (layerBitmap.height - 1).coerceAtLeast(0))
+                val docR = kotlin.math.ceil(r.right / scale).toInt().coerceIn(docL + 1, layerBitmap.width.coerceAtLeast(1))
+                val docB = kotlin.math.ceil(r.bottom / scale).toInt().coerceIn(docT + 1, layerBitmap.height.coerceAtLeast(1))
+                srcRect.set(docL, docT, docR, docB)
+                dstRect.set(docL * scale, docT * scale, docR * scale, docB * scale)
                 canvas.drawBitmap(layerBitmap, srcRect, dstRect, layerPaint)
-                above?.let { canvas.drawBitmap(it, dirty, dirty, null) }
+                above?.let { if (!it.isRecycled) canvas.drawBitmap(it, r, r, null) }
                 canvas.restore()
             }
             dirty.setEmpty()

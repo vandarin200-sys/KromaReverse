@@ -588,8 +588,10 @@ fun CanvasViewport(
                     } else {
                         max(viewConfiguration.touchSlop * 1.1f, with(density) { 12.dp.toPx() })
                     }
+                    // Lup long-press hanya untuk geser kanvas. Alat kuas/penghapus langsung melukis
+                    // tanpa menunggu 400 ms dan tanpa membatalkan dab saat jari berhenti sebentar.
                     val supportsLongPressLoupe = !downConsumedByOverlay && !isDraggingSplit && downInsideDoc &&
-                        (isStrokeTool || toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
+                        (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND)
 
                     var pickedCloneSourceThisGesture = false
                     var retouchStrokeStarted = false
@@ -721,11 +723,15 @@ fun CanvasViewport(
                                             strokeMoved = true
                                             for (hist in ch.historical) {
                                                 screenToNorm(hist.position)?.let { (nx, ny) ->
-                                                    latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f), ch.pressure.takeIf { it > 0f } ?: 1f)
+                                                    val hx = nx.coerceIn(0f, 1f)
+                                                    val hy = ny.coerceIn(0f, 1f)
+                                                    latestOnStrokeMove(hx, hy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                                 }
                                             }
                                             screenToNorm(ch.position)?.let { (nx, ny) ->
-                                                latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f), ch.pressure.takeIf { it > 0f } ?: 1f)
+                                                val cx = nx.coerceIn(0f, 1f)
+                                                val cy = ny.coerceIn(0f, 1f)
+                                                latestOnStrokeMove(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                             }
                                         } else if (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND) {
                                             applyZoomAndPan(zoom, panOffset + (ch.position - downPos))
