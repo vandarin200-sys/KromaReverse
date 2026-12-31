@@ -2878,7 +2878,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (strokeFramePosted.compareAndSet(false, true)) {
             strokeMainHandler.postAtFrontOfQueue {
                 strokeFramePosted.set(false)
-                val next = pendingStrokeFrame.getAndSet(null) ?: return@post
+                val next = pendingStrokeFrame.getAndSet(null) ?: return@postAtFrontOfQueue
                 if (!run.cancelled && run.seq == strokeSeq && committedStrokeSeq < run.seq) {
                     strokeFrame.value = next
                 }
