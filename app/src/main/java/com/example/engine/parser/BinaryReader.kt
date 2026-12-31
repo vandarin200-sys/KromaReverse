@@ -143,6 +143,48 @@ class BinaryReader(private val bytes: ByteArray) {
         }
         return out
     }
+
+    /** Zero-allocation PackBits decode directly from [bytes] at current [position] into [dst]. */
+    fun readPackBitsRowInto(rowLen: Int, dst: ByteArray, dstOffset: Int, destLength: Int) {
+        val avail = rowLen.coerceIn(0, remaining())
+        val start = position
+        position = start + avail
+        decodePackBitsInto(bytes, start, avail, dst, dstOffset, destLength)
+    }
+
+    fun decodePackBitsInto(
+        src: ByteArray,
+        srcOffset: Int,
+        srcLen: Int,
+        dst: ByteArray,
+        dstOffset: Int,
+        destLength: Int
+    ) {
+        var si = srcOffset
+        val sEnd = (srcOffset + srcLen).coerceAtMost(src.size)
+        var di = dstOffset
+        val dEnd = (dstOffset + destLength).coerceAtMost(dst.size)
+        while (si < sEnd && di < dEnd) {
+            val header = src[si++].toInt()
+            if (header in 0..127) {
+                val count = minOf(header + 1, sEnd - si, dEnd - di)
+                if (count > 0) {
+                    System.arraycopy(src, si, dst, di, count)
+                    si += count
+                    di += count
+                } else break
+            } else if (header in -127..-1) {
+                if (si >= sEnd) break
+                val count = minOf(1 - header, dEnd - di)
+                val value = src[si++]
+                if (count > 0) {
+                    dst.fill(value, di, di + count)
+                    di += count
+                }
+            }
+            // -128 is no-op
+        }
+    }
 }
 
 /**

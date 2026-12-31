@@ -679,33 +679,6 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             }
         }
     }
-    if (state.isReturningHome) {
-        // Full-screen lock: consume every pointer event so the editor cannot be changed while saving.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xB3000000))
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = AccentIvory)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Menyimpan…",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary
-                )
-            }
-        }
-    }
     }
 
     // Optional quick-import presets dialog on image import (keeps Home screen & PSD/PSB flow uncluttered)

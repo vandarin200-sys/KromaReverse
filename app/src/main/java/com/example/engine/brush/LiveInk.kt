@@ -2,6 +2,7 @@ package com.example.engine.brush
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -12,6 +13,7 @@ import com.example.engine.model.BrushStyleKind
 import com.example.engine.model.DrawingRulerType
 import com.example.engine.model.RulerGeometry
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -38,11 +40,23 @@ class LiveInkStroke(
     private val stabilizer = BrushStabilizer()
     private val geometry = StrokeGeometry(max(1f, params.sizePx * 0.2f))
     private val alpha = (params.opacity * params.flow * layerAlpha).coerceIn(0f, 1f)
+    private val isSoftBrush = !params.isEraser && (
+        params.preset.styleKind == BrushStyleKind.AIRBRUSH ||
+            params.preset.styleKind == BrushStyleKind.AIRBRUSH_PARTICLE ||
+            params.preset.styleKind == BrushStyleKind.SOFT_GLOW ||
+            params.hardness < 0.72f
+        )
+    private val blurRadiusPx = if (isSoftBrush) {
+        (params.sizePx * (1f - params.hardness.coerceIn(0.05f, 0.95f)) * 0.32f).coerceIn(1.5f, 24f)
+    } else 0f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = params.colorArgb or (0xFF shl 24)
+        if (blurRadiusPx > 0f) {
+            maskFilter = BlurMaskFilter(blurRadiusPx, BlurMaskFilter.Blur.NORMAL)
+        }
     }
 
     private var anchorX = 0f
@@ -53,6 +67,11 @@ class LiveInkStroke(
     private var tipY = 0f
     private var tipWidth = 1f
     private var hasStamp = false
+    private var boundsMinX = Float.POSITIVE_INFINITY
+    private var boundsMinY = Float.POSITIVE_INFINITY
+    private var boundsMaxX = Float.NEGATIVE_INFINITY
+    private var boundsMaxY = Float.NEGATIVE_INFINITY
+    private var maxStrokeWidth = 1f
 
     /** Penghapus: isi dokumen tanpa layer target, dipakai sebagai "warna" jalur hapus. */
     var reveal: Bitmap? = null
@@ -134,8 +153,18 @@ class LiveInkStroke(
         }
     }
 
+    private fun expandBounds(x: Float, y: Float, width: Float) {
+        if (x < boundsMinX) boundsMinX = x
+        if (y < boundsMinY) boundsMinY = y
+        if (x > boundsMaxX) boundsMaxX = x
+        if (y > boundsMaxY) boundsMaxY = y
+        if (width > maxStrokeWidth) maxStrokeWidth = width
+    }
+
     // Satu Path per (salinan simetri, lebar bulat) berurutan agar jumlah draw call tetap kecil.
     private fun append(copy: Int, ax: Float, ay: Float, bx: Float, by: Float, width: Float) {
+        expandBounds(ax, ay, width)
+        expandBounds(bx, by, width)
         val bucket = width.roundToInt().coerceAtLeast(1).toFloat()
         var index = -1
         for (i in paths.indices.reversed()) {
@@ -162,9 +191,19 @@ class LiveInkStroke(
     /** Menggambar pada kanvas yang sudah berskala ke piksel dokumen. */
     fun draw(canvas: Canvas) {
         version.value // membaca state di fase gambar agar kanvas digambar ulang
+        if (paths.isEmpty() && !hasStamp) return
         val translucent = !params.isEraser && alpha < 0.999f
         if (translucent) {
-            canvas.saveLayerAlpha(0f, 0f, docWidth.toFloat(), docHeight.toFloat(), (alpha * 255f).toInt())
+            val pad = max(maxStrokeWidth, tipWidth) * 0.6f + blurRadiusPx * 2f + 4f
+            val l = max(0f, min(boundsMinX, tipX) - pad)
+            val t = max(0f, min(boundsMinY, tipY) - pad)
+            val r = min(docWidth.toFloat(), max(boundsMaxX, tipX) + pad)
+            val b = min(docHeight.toFloat(), max(boundsMaxY, tipY) + pad)
+            if (r > l && b > t) {
+                canvas.saveLayerAlpha(l, t, r, b, (alpha * 255f).toInt())
+            } else {
+                canvas.saveLayerAlpha(0f, 0f, docWidth.toFloat(), docHeight.toFloat(), (alpha * 255f).toInt())
+            }
         }
         for (i in paths.indices) {
             paint.strokeWidth = widths[i]
@@ -186,15 +225,7 @@ class LiveInkStroke(
         /** Jenis goresan yang tampilan tintanya cukup mewakili hasil akhir. */
         fun supports(params: StrokeParams): Boolean {
             if (params.isSmudge || params.alphaLock || params.stabilizer.forceFadeEnabled) return false
-            if (params.isEraser) return true
-            return when (params.preset.styleKind) {
-                BrushStyleKind.SMOOTH_PEN,
-                BrushStyleKind.MAPPING_PEN,
-                BrushStyleKind.TAPER_PEN,
-                BrushStyleKind.BLEED_PEN,
-                BrushStyleKind.MARKER -> true
-                else -> false
-            }
+            return true
         }
     }
 }

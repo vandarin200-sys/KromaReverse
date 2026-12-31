@@ -1022,19 +1022,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun returnToHome() {
         val state = _uiState.value
-        if (state.isReturningHome) return
+        if (state.currentScreen == AppScreen.HOME) return
         val activeDoc = state.document
         val activePreview = state.renderedPreview
-        val dirtyDocs = state.openDocuments.filter { state.dirtyFlags[it.id] == true }
-        dirtyDocs.forEach { sessionDocCache[it.id] = it }
+        val savedIdsAtExit = state.recentProjects.mapTo(HashSet()) { it.id }
+        val candidatesAtExit = (state.openDocuments + listOfNotNull(activeDoc)).distinctBy { it.id }
+        val pendingSaveDocs = candidatesAtExit.filter { d ->
+            state.dirtyFlags[d.id] == true || d.id !in savedIdsAtExit
+        }
+        pendingSaveDocs.forEach { sessionDocCache[it.id] = it }
 
-        // Leave the editor at once; the overlay blocks all input while dirty projects save.
         abortStrokeWorker()
         renderJob?.cancel()
-        dirtyDocs.forEach { projectAutosaveJobs.remove(it.id)?.cancel() }
+        pendingSaveDocs.forEach { projectAutosaveJobs.remove(it.id)?.cancel() }
         _uiState.update {
             it.copy(
-                isReturningHome = true,
+                isReturningHome = false,
                 currentScreen = AppScreen.HOME,
                 activeGroupId = null,
                 groupGalleryOpen = false,
@@ -1048,10 +1051,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 strokeWorkerJob?.join()
                 val latest = _uiState.value
-                val docsToSave = latest.openDocuments.filter { latest.dirtyFlags[it.id] == true }
+                val savedIds = latest.recentProjects.mapTo(HashSet()) { it.id }
+                val candidates = (latest.openDocuments + listOfNotNull(latest.document)).distinctBy { it.id }
+                val docsToSave = candidates.filter { d ->
+                    latest.dirtyFlags[d.id] == true || d.id !in savedIds
+                }
                 docsToSave.forEach { sessionDocCache[it.id] = it }
                 for (d in docsToSave) {
-                    val preview = if (d.id == activeDoc?.id) activePreview else d.referenceComposite
+                    val preview = if (d.id == activeDoc?.id) {
+                        activePreview?.takeIf { !it.isRecycled }
+                            ?: latest.renderedPreview?.takeIf { !it.isRecycled }
+                            ?: d.referenceComposite?.takeIf { !it.isRecycled }
+                    } else {
+                        d.referenceComposite?.takeIf { !it.isRecycled }
+                    }
                     val saved = withContext(Dispatchers.IO) {
                         runCatching { ProjectRepository.saveSnapshot(getApplication(), d, preview) }.getOrNull()
                     }
@@ -1205,7 +1218,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleProjectAutosave(docId: String, immediate: Boolean = false) {
         projectAutosaveJobs[docId]?.cancel()
         projectAutosaveJobs[docId] = viewModelScope.launch {
-            if (!immediate) delay(900L)
+            if (!immediate) delay(2500L)
+            while (!immediate && activeStroke != null) {
+                delay(500L)
+            }
             val snapshot = _uiState.value
             val doc = snapshot.openDocuments.firstOrNull { it.id == docId }
                 ?: snapshot.document?.takeIf { it.id == docId }
@@ -1423,7 +1439,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         maxPixels = targetMaxPixels,
                         job = coroutineContext[Job]
                     )
-                    val hist = if (isLivePreview) null else CompositorEngine.computeHistogram(bmp)
+                    val hist = if (isLivePreview || activeStroke != null) null else CompositorEngine.computeHistogram(bmp)
                     val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val diff = if (!isLivePreview && _uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
                         DiffValidator.compare(bmp, doc.referenceComposite, doc.sourceFormat)
@@ -1454,6 +1470,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } finally {
+                if (thisRenderVersion == renderVersionCounter && _uiState.value.isRendering) {
+                    _uiState.update { it.copy(isRendering = false) }
+                }
                 if (isLivePreview) {
                     liveRenderInFlight = false
                     val queued = pendingLiveDoc

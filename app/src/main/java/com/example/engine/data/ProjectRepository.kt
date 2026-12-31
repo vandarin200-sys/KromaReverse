@@ -58,6 +58,9 @@ object ProjectRepository {
     /** Autosave, tab switching and backgrounding can all save at once; they must take turns. */
     private val saveLock = Any()
 
+    /** Tracks (generationId, width, height) of already-persisted bitmaps so unchanged layers are not re-compressed on every stroke. */
+    private val encodedBitmapCache = java.util.concurrent.ConcurrentHashMap<String, Triple<Int, Int, Int>>()
+
     /** Replace metadata files atomically so an interrupted write cannot truncate the last good save. */
     private fun writeAtomically(target: File, content: String) {
         writeFileAtomically(target) { it.write(content.toByteArray(Charsets.UTF_8)); true }
@@ -91,6 +94,10 @@ object ProjectRepository {
 
     private fun encodeBitmapFile(file: File, bitmap: Bitmap?) {
         if (bitmap == null || bitmap.isRecycled) return
+        val sig = Triple(bitmap.generationId, bitmap.width, bitmap.height)
+        if (file.exists() && file.length() > 0L && encodedBitmapCache[file.absolutePath] == sig) {
+            return
+        }
         val ext = file.extension.lowercase()
         val format = when (ext) {
             "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
@@ -104,7 +111,9 @@ object ProjectRepository {
             Bitmap.CompressFormat.WEBP_LOSSY -> 90
             else -> 100
         }
-        writeFileAtomically(file) { bitmap.compress(format, quality, it) }
+        if (writeFileAtomically(file) { bitmap.compress(format, quality, it) }) {
+            encodedBitmapCache[file.absolutePath] = sig
+        }
     }
 
     private fun decodeBitmapFile(file: File): Bitmap? {

@@ -36,6 +36,16 @@ import kotlin.math.sqrt
  */
 object CompositorEngine {
 
+    private class TextLayerCacheEntry(
+        val ts: com.example.engine.model.TextBoxState,
+        val pixels: IntArray
+    )
+
+    private val textLayerCache = object : android.util.LruCache<String, TextLayerCacheEntry>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: TextLayerCacheEntry): Int =
+            (value.pixels.size * 4).coerceAtLeast(1)
+    }
+
     /** Renders the document at optional preview scale (e.g., maxDim=640 for real-time scrubbing). */
     fun composite(
         doc: KromaDocument,
@@ -216,6 +226,12 @@ object CompositorEngine {
 
         fun textContent(layer: LayerNode, ts: com.example.engine.model.TextBoxState, includeBg: Boolean, includeGlyphs: Boolean): IntArray? {
             if (!ts.visible || ts.text.isEmpty()) return null
+            val cacheKey = "${layer.id}|$w|$h|$includeBg|$includeGlyphs"
+            synchronized(textLayerCache) {
+                textLayerCache.get(cacheKey)?.let { cached ->
+                    if (cached.ts === ts) return cached.pixels
+                }
+            }
             // Text opacity is applied once as layer opacity during blending (see compositeSiblings),
             // so background and glyphs cannot double-blend when they overlap.
             val renderState = if (ts.opacity < 0.996f) ts.copy(opacity = 1f) else ts
@@ -228,7 +244,11 @@ object CompositorEngine {
                 // Text position is already encoded in renderState (centerNormX/Y and its own
                 // transform). Do not apply layer.offsetX/Y or layer transform again here,
                 // otherwise PSD-imported text (and other text layers) shift on re-render.
-                IntArray(w * h).also { out -> bmp.getPixels(out, 0, w, 0, 0, w, h) }
+                val out = IntArray(w * h).also { bmp.getPixels(it, 0, w, 0, 0, w, h) }
+                synchronized(textLayerCache) {
+                    textLayerCache.put(cacheKey, TextLayerCacheEntry(ts, out))
+                }
+                out
             } finally {
                 bmp.recycle()
             }

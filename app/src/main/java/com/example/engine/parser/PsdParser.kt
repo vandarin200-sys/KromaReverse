@@ -558,7 +558,8 @@ object PsdParser {
                     val mh = (rec.maskBottom - rec.maskTop).coerceAtLeast(0)
                     val shouldDecodeColor = depth == 8 && lw > 0 && lh > 0 &&
                         (lw.toLong() * lh.toLong()) <= MAX_LAYER_PIXELS &&
-                        rec.kind != LayerKind.ADJUSTMENT && rec.kind != LayerKind.GROUP && rec.sectionType != 3
+                        rec.kind != LayerKind.ADJUSTMENT && rec.kind != LayerKind.GROUP && rec.sectionType != 3 &&
+                        rec.textState == null
                     val shouldDecodeMask = depth == 8 && rec.hasMask && mw > 0 && mh > 0 &&
                         (mw.toLong() * mh.toLong()) <= MAX_MASK_PIXELS
 
@@ -832,10 +833,8 @@ object PsdParser {
                 var cursor = rowTableSize
                 for (y in 0 until height) {
                     val rowLen = rowLengths[y].coerceIn(0, (payload.size - cursor).coerceAtLeast(0))
-                    val compressedRow = payload.copyOfRange(cursor, cursor + rowLen)
+                    r.decodePackBitsInto(payload, cursor, rowLen, out, y * width, width)
                     cursor += rowLen
-                    val decodedRow = r.decodePackBits(compressedRow, width)
-                    System.arraycopy(decodedRow, 0, out, y * width, width)
                 }
                 out
             }
@@ -936,9 +935,7 @@ object PsdParser {
                     val baseRow = c * height
                     for (y in 0 until height) {
                         val rowLen = rowLengths[baseRow + y].coerceIn(0, r.remaining())
-                        val compressedRow = r.readBytes(rowLen)
-                        val decodedRow = r.decodePackBits(compressedRow, width)
-                        System.arraycopy(decodedRow, 0, out, y * width, width)
+                        r.readPackBitsRowInto(rowLen, out, y * width, width)
                     }
                     planes[c] = out
                 }
