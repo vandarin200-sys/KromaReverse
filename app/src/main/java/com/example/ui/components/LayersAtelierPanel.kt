@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -443,8 +444,8 @@ fun LayersAtelierPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     // Special "Lapisan Seleksi" row pinned at top of stack
                     item(key = "selection_layer_row") {
@@ -1005,68 +1006,35 @@ private fun SelectionLayerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (selected) StudioCardElevated else StudioCard)
-            .border(
-                width = if (selected) 1.5.dp else 0.dp,
-                color = if (selected) AccentCoral else Color.Transparent,
-                shape = RoundedCornerShape(7.dp)
-            )
+            .height(36.dp)
+            .background(if (selected) StudioCardElevated else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 8.dp)
             .testTag("selection_layer_row"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Red-tinted transparency checkerboard thumbnail
-        Canvas(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .border(0.75.dp, StudioDivider, RoundedCornerShape(4.dp))
-        ) {
-            val cell = 5.dp.toPx()
-            drawRect(Color(0xFF3A1E22))
-            var y = 0f
-            var r = 0
-            while (y < size.height) {
-                var x = 0f
-                var c = r % 2
-                while (x < size.width) {
-                    if (c % 2 == 0) drawRect(Color(0xFF6B2D35), Offset(x, y), Size(cell, cell))
-                    x += cell
-                    c++
-                }
-                y += cell
-                r++
-            }
-        }
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = "Lapisan Seleksi",
-                style = MaterialTheme.typography.labelMedium,
-                color = InkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Canvas(modifier = Modifier.size(14.dp, 10.dp)) {
-                    drawRect(
-                        color = if (hasActiveSelection) AccentCoral else InkMuted,
-                        style = Stroke(
-                            width = 1.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f))
-                        )
-                    )
-                }
-                Text(
-                    text = if (hasActiveSelection) "Seleksi Aktif" else "Tanpa Seleksi",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = if (hasActiveSelection) AccentCoral else InkMuted
+        Canvas(modifier = Modifier.size(14.dp)) {
+            drawRect(
+                color = if (hasActiveSelection) AccentCoral else InkMuted,
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f))
                 )
-            }
+            )
+        }
+        Text(
+            text = "Seleksi",
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+            color = InkSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        if (hasActiveSelection) {
+            Text(
+                text = "Aktif",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = AccentCoral
+            )
         }
     }
 }
@@ -1096,21 +1064,34 @@ private fun AtelierLayerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .padding(start = (depth * 14).dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (selected || multiSelected) StudioCardElevated else StudioCard)
-            .border(
-                width = if (selected || multiSelected) 1.5.dp else 0.dp,
-                color = highlightColor,
-                shape = RoundedCornerShape(7.dp)
-            )
+            .height(48.dp)
+            .background(if (selected || multiSelected) StudioCardElevated else Color.Transparent)
+            .drawBehind {
+                if (selected || multiSelected) {
+                    drawRect(highlightColor, size = Size(2.dp.toPx(), size.height))
+                }
+            }
             .clickable(onClick = onSelect)
-            .padding(horizontal = 6.dp)
+            .padding(start = (6 + depth * 12).dp, end = 2.dp)
             .testTag("layer_row_$number"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // Mata di kiri, sejajar untuk semua layer
+        Box(
+            modifier = Modifier
+                .size(width = 22.dp, height = 40.dp)
+                .clickable(onClick = onToggleVisibility),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (layer.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                contentDescription = "Visibility",
+                tint = if (layer.visible) InkSecondary else InkMuted.copy(alpha = 0.4f),
+                modifier = Modifier.size(14.dp)
+            )
+        }
+
         if (multiSelectMode) {
             Box(
                 modifier = Modifier
@@ -1142,12 +1123,12 @@ private fun AtelierLayerRow(
             }
         }
 
-        // Checkerboard square thumbnail supporting bitmap, solid, gradient, group, and text layers
+        // Thumbnail bitmap, warna solid, gradasi, grup, atau teks
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .border(0.75.dp, if (selected) AccentIvory else StudioDivider, RoundedCornerShape(4.dp))
+                .size(34.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .border(0.75.dp, StudioDivider, RoundedCornerShape(3.dp))
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cell = 5.dp.toPx()
@@ -1214,90 +1195,24 @@ private fun AtelierLayerRow(
             }
         }
 
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+        // Hanya tampilkan keterangan yang berbeda dari bawaan (Normal, 100%)
+        val details = listOfNotNull(
+            layer.blendMode.takeIf { it != BlendMode.NORMAL }?.displayName,
+            (layer.opacity * 100).roundToInt().takeIf { it < 100 }?.let { "$it%" }
+        ).joinToString(" · ")
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = layer.name,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                color = if (layer.visible) InkPrimary else InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (details.isNotEmpty()) {
                 Text(
-                    text = layer.name,
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (layer.visible) InkPrimary else InkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (layer.locked) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "Terkunci",
-                        tint = AccentCoral,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-                if (layer.clippedToBelow) {
-                    Icon(
-                        imageVector = Icons.Rounded.SubdirectoryArrowRight,
-                        contentDescription = "Clipped",
-                        tint = AccentIvory,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-                if (layer.alphaLock) {
-                    Text("α", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = AccentCoral)
-                }
-                if (layer.style.hasAnyActive()) {
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (layer.effectsVisible) AccentIvory.copy(alpha = 0.2f) else StudioBackdrop)
-                            .border(0.75.dp, if (layer.effectsVisible) AccentIvory else StudioDivider, RoundedCornerShape(4.dp))
-                            .clickable(onClick = onToggleStylesExpanded)
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                            .testTag("layer_fx_badge_${layer.id}"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "fx",
-                            style = NumericReadoutStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                            color = if (layer.effectsVisible) AccentIvory else InkMuted
-                        )
-                        Icon(
-                            imageVector = if (layer.stylesExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
-                            contentDescription = "Tampilkan/sembunyikan efek",
-                            tint = if (layer.effectsVisible) AccentIvory else InkMuted,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "${(layer.opacity * 100).roundToInt()}%",
-                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                    color = InkSecondary
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable(onClick = onToggleVisibility),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Icon(
-                        imageVector = if (layer.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = "Visibility",
-                        tint = if (layer.visible) InkSecondary else InkMuted.copy(alpha = 0.4f),
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Text(
-                    text = layer.blendMode.displayName,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    text = details,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     color = InkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1305,10 +1220,38 @@ private fun AtelierLayerRow(
             }
         }
 
+        if (layer.locked) {
+            Icon(Icons.Rounded.Lock, "Terkunci", tint = InkMuted, modifier = Modifier.size(11.dp))
+        }
+        if (layer.clippedToBelow) {
+            Icon(Icons.Rounded.SubdirectoryArrowRight, "Clipped", tint = InkMuted, modifier = Modifier.size(11.dp))
+        }
+        if (layer.alphaLock) {
+            Text("α", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = InkMuted)
+        }
+        if (layer.style.hasAnyActive()) {
+            Box(
+                modifier = Modifier
+                    .size(width = 22.dp, height = 40.dp)
+                    .clickable(onClick = onToggleStylesExpanded)
+                    .testTag("layer_fx_badge_${layer.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "fx",
+                    style = NumericReadoutStyle.copy(
+                        fontSize = 10.sp,
+                        fontWeight = if (layer.stylesExpanded) FontWeight.Bold else FontWeight.Normal
+                    ),
+                    color = if (layer.effectsVisible) InkPrimary else InkMuted
+                )
+            }
+        }
+
         // 3-line drag handle (drag up/down moves layer order)
         Box(
             modifier = Modifier
-                .size(width = 24.dp, height = 40.dp)
+                .size(width = 20.dp, height = 40.dp)
                 .pointerInput(layer.id) {
                     detectVerticalDragGestures(
                         onDragStart = { dragAccum = 0f },
@@ -1331,8 +1274,8 @@ private fun AtelierLayerRow(
             Icon(
                 imageVector = Icons.Rounded.DragHandle,
                 contentDescription = "Ubah urutan layer",
-                tint = InkMuted,
-                modifier = Modifier.size(18.dp)
+                tint = InkMuted.copy(alpha = 0.6f),
+                modifier = Modifier.size(14.dp)
             )
         }
     }
