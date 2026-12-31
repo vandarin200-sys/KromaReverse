@@ -236,7 +236,7 @@ data class KromaUiState(
     val importedStyles: List<ImportedLayerStyle> = emptyList(),
     val luts: List<Lut3D> = StudioPresets.builtInLuts(),
     val brushes: List<BrushTipPreset> = StudioPresets.builtInBrushes(),
-    val activeBrushId: String = "b_soft",
+    val activeBrushId: String = "b_digital_pen",
     val maskPaintReveal: Boolean = false, // false = erase/hide mask (black), true = reveal (white)
     val gradients: List<GradientPreset> = StudioPresets.builtInGradients(),
     val patterns: List<PatternPreset> = StudioPresets.builtInPatterns(),
@@ -276,6 +276,7 @@ data class KromaUiState(
     val recentBrushColors: List<Int> = listOf(Color.BLACK),
     val savedPaletteColors: List<Int> = emptyList(),
     val colorPickerOpen: Boolean = false,
+    val jitterColorPickerOpen: Boolean = false,
     val brushPickerOpen: Boolean = false,
     val brushSearchQuery: String = "",
     val brushScatter: Float = 0f,
@@ -328,7 +329,7 @@ data class KromaUiState(
     // Selection & editing dynamics
     val selectionState: CanvasSelection? = null,
     val secondaryColor: Int = Color.WHITE,
-    val brushHardness: Float = 0.85f,
+    val brushHardness: Float = 1.0f,
     val brushFlow: Float = 1.0f,
     val brushSpacing: Float = 0.15f,
     // History panel & numeric transform / crop dialogs
@@ -1647,7 +1648,30 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissBrushPicker() {
-        _uiState.update { if (it.brushPickerOpen) it.copy(brushPickerOpen = false) else it }
+        _uiState.update {
+            if (it.brushPickerOpen || it.jitterColorPickerOpen) {
+                it.copy(brushPickerOpen = false, jitterColorPickerOpen = false)
+            } else it
+        }
+    }
+
+    fun openJitterColorPicker() {
+        _uiState.update { it.copy(jitterColorPickerOpen = true) }
+    }
+
+    fun dismissJitterColorPicker() {
+        _uiState.update { it.copy(jitterColorPickerOpen = false) }
+    }
+
+    fun updateBrushJitterColor(colorArgb: Int) {
+        updateActiveBrushPreset { p ->
+            p.copy(
+                advanced = p.advanced.copy(
+                    jitterColorEnabled = true,
+                    jitterColorArgb = colorArgb or (0xFF shl 24)
+                )
+            )
+        }
     }
 
     fun dismissColorPicker() {
@@ -2518,6 +2542,43 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             persistBrushesAsync(updated)
             s.copy(brushScatter = clamped, brushes = updated)
         }
+    }
+
+    fun updateActiveBrushPreset(transform: (BrushTipPreset) -> BrushTipPreset) {
+        _uiState.update { s ->
+            val updated = s.brushes.map { if (it.id == s.activeBrushId) transform(it) else it }
+            persistBrushesAsync(updated)
+            s.copy(brushes = updated)
+        }
+    }
+
+    fun resetActiveBrush() {
+        _uiState.update { s ->
+            val active = s.brushes.firstOrNull { it.id == s.activeBrushId } ?: return@update s
+            val factory = StudioPresets.builtInBrushes().firstOrNull { it.id == active.id }
+            val resetPreset = if (factory != null) {
+                factory
+            } else {
+                active.copy(
+                    hardness = 0.9f,
+                    spacing = 0.05f,
+                    opacity = 1f,
+                    scatter = 0f,
+                    advanced = com.example.engine.model.BrushAdvancedSettings.DEFAULT
+                )
+            }
+            val updated = s.brushes.map { if (it.id == active.id) resetPreset else it }
+            persistBrushesAsync(updated)
+            s.copy(
+                brushes = updated,
+                activeBrushSizePx = resetPreset.diameterPx.coerceIn(1f, 80f),
+                activeBrushOpacity = resetPreset.opacity.coerceIn(0.05f, 1f),
+                brushHardness = resetPreset.hardness.coerceIn(0.05f, 1f),
+                brushSpacing = resetPreset.spacing.coerceIn(0.02f, 1f),
+                brushScatter = resetPreset.scatter.coerceIn(0f, 1f)
+            )
+        }
+        showHud("Pengaturan kuas direset")
     }
 
     fun createCustomBrush(name: String) {
@@ -6073,7 +6134,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Exports every project in [groupId] as images inside one ZIP file chosen by [uri]. */
+    /** Exports every project in [groupId] as images/PSD inside one ZIP file chosen by [uri]. */
     fun exportGroupZipToUri(context: Context, uri: Uri, groupId: String, format: ExportFormat) {
         viewModelScope.launch {
             val state = _uiState.value
@@ -6082,12 +6143,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Grup ini belum punya gambar")
                 return@launch
             }
-            if (format != ExportFormat.PNG && format != ExportFormat.JPG && format != ExportFormat.WEBP) {
+            if (format != ExportFormat.PNG &&
+                format != ExportFormat.JPG &&
+                format != ExportFormat.WEBP &&
+                format != ExportFormat.PSD
+            ) {
                 showHud("Format ZIP tidak didukung")
                 return@launch
             }
-            showHud("Mengekspor ${records.size} gambar ke ZIP...")
+            showHud("Mengekspor ${records.size} file ke ZIP (${format.label})...")
             val lutMap = state.luts.associateBy { it.id }
+            val activeDoc = state.document
+            val activeDocId = state.activeDocId
             val exported = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { rawOut ->
@@ -6095,7 +6162,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             val usedNames = HashSet<String>()
                             var okCount = 0
                             records.forEachIndexed { index, rec ->
-                                val doc = ProjectRepository.loadSavedDocument(context, rec) ?: return@forEachIndexed
+                                val doc = if (rec.id == activeDocId && activeDoc != null) {
+                                    activeDoc
+                                } else {
+                                    ProjectRepository.loadSavedDocument(context, rec)
+                                } ?: return@forEachIndexed
                                 val maxDim = maxOf(doc.width, doc.height).coerceIn(1, 8192)
                                 val full = runCatching {
                                     CompositorEngine.composite(
@@ -6107,29 +6178,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 }.getOrNull() ?: return@forEachIndexed
                                 try {
-                                    val clean = rec.name.trim()
-                                        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                                        .ifBlank { "gambar${index + 1}" }
-                                    var entryName = "$clean.${format.extension}"
-                                    var suffix = 2
-                                    while (!usedNames.add(entryName.lowercase())) {
-                                        entryName = "${clean}_${suffix++}.${format.extension}"
+                                    val entryName = uniqueExportName(rec.name, index, format.extension, usedNames)
+                                    val bytes = encodeExportBytes(doc, full, format)
+                                    if (bytes != null) {
+                                        zip.putNextEntry(java.util.zip.ZipEntry(entryName))
+                                        zip.write(bytes)
+                                        zip.closeEntry()
+                                        okCount++
                                     }
-                                    val wrote = java.io.ByteArrayOutputStream().use { buf ->
-                                        val ok = when (format) {
-                                            ExportFormat.PNG -> PsdExporter.writePng(full, buf)
-                                            ExportFormat.JPG -> PsdExporter.writeJpg(full, buf)
-                                            ExportFormat.WEBP -> PsdExporter.writeWebp(full, buf)
-                                            else -> false
-                                        }
-                                        if (ok) {
-                                            zip.putNextEntry(java.util.zip.ZipEntry(entryName))
-                                            zip.write(buf.toByteArray())
-                                            zip.closeEntry()
-                                        }
-                                        ok
-                                    }
-                                    if (wrote) okCount++
                                 } finally {
                                     if (!full.isRecycled) full.recycle()
                                 }
@@ -6140,9 +6196,126 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.getOrNull() ?: 0
             }
-            showHud(if (exported > 0) "$exported gambar diekspor ke ZIP" else "Gagal mengekspor grup")
+            showHud(
+                if (exported > 0) "$exported file diekspor ke ZIP (${format.label})"
+                else "Gagal mengekspor grup"
+            )
         }
     }
+
+    /** Exports every project in [groupId] as individual JPG/PNG/WebP/PSD files inside [treeUri]. */
+    fun exportGroupToFolder(context: Context, treeUri: Uri, groupId: String, format: ExportFormat) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val records = state.recentProjects.filter { it.groupId == groupId }
+            if (records.isEmpty()) {
+                showHud("Grup ini belum punya gambar")
+                return@launch
+            }
+            if (format != ExportFormat.PNG &&
+                format != ExportFormat.JPG &&
+                format != ExportFormat.WEBP &&
+                format != ExportFormat.PSD
+            ) {
+                showHud("Format tidak didukung")
+                return@launch
+            }
+            showHud("Mengekspor ${records.size} file sebagai ${format.label}...")
+            val lutMap = state.luts.associateBy { it.id }
+            val activeDoc = state.document
+            val activeDocId = state.activeDocId
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val treeDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                    val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+                    val usedNames = HashSet<String>()
+                    var okCount = 0
+                    records.forEachIndexed { index, rec ->
+                        val doc = if (rec.id == activeDocId && activeDoc != null) {
+                            activeDoc
+                        } else {
+                            ProjectRepository.loadSavedDocument(context, rec)
+                        } ?: return@forEachIndexed
+                        val maxDim = maxOf(doc.width, doc.height).coerceIn(1, 8192)
+                        val full = runCatching {
+                            CompositorEngine.composite(
+                                doc = doc,
+                                lutCatalog = lutMap,
+                                maxDim = maxDim,
+                                showFallbackWireframe = false,
+                                maxPixels = Long.MAX_VALUE
+                            )
+                        }.getOrNull() ?: return@forEachIndexed
+                        try {
+                            val entryName = uniqueExportName(rec.name, index, format.extension, usedNames)
+                            val targetUri = android.provider.DocumentsContract.createDocument(
+                                context.contentResolver,
+                                parentUri,
+                                format.mimeType,
+                                entryName
+                            ) ?: return@forEachIndexed
+                            val bytes = encodeExportBytes(doc, full, format)
+                            if (bytes != null) {
+                                val wrote = context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                                    out.write(bytes)
+                                    out.flush()
+                                    true
+                                } ?: false
+                                if (wrote) okCount++
+                            }
+                        } finally {
+                            if (!full.isRecycled) full.recycle()
+                        }
+                    }
+                    okCount
+                }.getOrNull() ?: 0
+            }
+            showHud(
+                when {
+                    exported == records.size -> "$exported file diekspor sebagai ${format.label}"
+                    exported > 0 -> "$exported dari ${records.size} file diekspor sebagai ${format.label}"
+                    else -> "Gagal mengekspor grup"
+                }
+            )
+        }
+    }
+
+    private fun uniqueExportName(rawName: String, index: Int, ext: String, used: MutableSet<String>): String {
+        val clean = rawName.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { "gambar${index + 1}" }
+        var candidate = "$clean.$ext"
+        var suffix = 2
+        while (!used.add(candidate.lowercase())) {
+            candidate = "${clean}_${suffix++}.$ext"
+        }
+        return candidate
+    }
+
+    private fun encodeExportBytes(
+        doc: KromaDocument,
+        full: Bitmap,
+        format: ExportFormat
+    ): ByteArray? = runCatching {
+        when (format) {
+            ExportFormat.PNG -> java.io.ByteArrayOutputStream().use { buf ->
+                if (PsdExporter.writePng(full, buf)) buf.toByteArray() else null
+            }
+            ExportFormat.JPG -> java.io.ByteArrayOutputStream().use { buf ->
+                if (PsdExporter.writeJpg(full, buf)) buf.toByteArray() else null
+            }
+            ExportFormat.WEBP -> java.io.ByteArrayOutputStream().use { buf ->
+                if (PsdExporter.writeWebp(full, buf)) buf.toByteArray() else null
+            }
+            ExportFormat.PSD -> {
+                val buffer = java.io.ByteArrayOutputStream()
+                PsdExporter.writeLayeredPsdV1(doc, full, buffer)
+                val raw = buffer.toByteArray()
+                NativeRustCore.psdFinishExport(raw, doc.sourcePsd, false)?.first ?: raw
+            }
+            else -> null
+        }
+    }.getOrNull()
 
     /** Attaches installed fonts to imported PSD text; only exact family and style matches. */
     private fun matchPsdFonts(context: Context, doc: KromaDocument): KromaDocument {

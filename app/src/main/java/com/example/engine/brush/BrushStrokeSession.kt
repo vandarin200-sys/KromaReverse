@@ -56,29 +56,8 @@ class BrushStrokeSession(
     private var canvas: Canvas? = null
     private val context = BrushEngine.BrushContext()
     private val stabilizer = BrushStabilizer()
-    private val isContinuousLineStyle = when (params.preset.styleKind) {
-        BrushStyleKind.SMOOTH_PEN,
-        BrushStyleKind.MAPPING_PEN,
-        BrushStyleKind.TAPER_PEN,
-        BrushStyleKind.BLEED_PEN,
-        BrushStyleKind.MARKER,
-        BrushStyleKind.PARALLEL_PEN,
-        BrushStyleKind.IMPASTO_BRISTLE -> true
-        else -> false
-    }
-    private val effectiveSpacingPx: Float = run {
-        val raw = params.sizePx * params.spacing.coerceIn(0.02f, 1f)
-        when {
-            isContinuousLineStyle && !params.isSmudge ->
-                // Continuous strokes draw line segments with ROUND caps, so sub-pixel spacing only burns CPU.
-                max(raw, max(2.2f, params.sizePx * 0.22f)).coerceAtMost(max(raw, 10f))
-            params.preset.styleKind == BrushStyleKind.AIRBRUSH && !params.isSmudge ->
-                // Preserve smooth airbrush/default-eraser buildup while eliminating sub-pixel stamp storms.
-                max(raw, max(0.95f, params.sizePx * 0.07f)).coerceAtMost(max(raw, 6f))
-            else ->
-                max(raw, max(1.5f, params.sizePx * 0.10f)).coerceAtMost(max(raw, 8f))
-        }
-    }
+    private val isContinuousLineStyle = isContinuousLineStyle(params.preset.styleKind)
+    private val effectiveSpacingPx: Float = effectiveSpacingPx(params)
     private val geometry = StrokeGeometry(effectiveSpacingPx)
     private val dirty = RectF()
     private val tmpRect = Rect()
@@ -212,9 +191,8 @@ class BrushStrokeSession(
         val fade = if (params.stabilizer.forceFadeEnabled) {
             BrushStabilizer.startFadeFactor(traveledPx / maxDim, params.stabilizer)
         } else 1f
-        val width = (params.sizePx * fade * (0.35f + 0.65f * p)).coerceIn(1.0f, 420f)
-        val opacity = (params.opacity * (0.35f + 0.65f * fade) * (0.5f + 0.5f * p) * params.flow)
-            .coerceIn(0.02f, 1f)
+        val width = stampWidthPx(params, p, fade)
+        val opacity = stampOpacity(params, p, fade)
         val seedBase = stampIndex * 17.13 + x * 0.03 + y * 0.07
         val fromX: Float
         val fromY: Float
@@ -340,6 +318,72 @@ class BrushStrokeSession(
             canvas.drawCircle(x1, y1, width * 0.5f, paint)
         } else {
             canvas.drawLine(x0, y0, x1, y1, paint)
+        }
+    }
+
+    companion object {
+        fun isContinuousLineStyle(kind: BrushStyleKind): Boolean = when (kind) {
+            BrushStyleKind.SMOOTH_PEN,
+            BrushStyleKind.MAPPING_PEN,
+            BrushStyleKind.TAPER_PEN,
+            BrushStyleKind.BLEED_PEN,
+            BrushStyleKind.MARKER,
+            BrushStyleKind.PARALLEL_PEN,
+            BrushStyleKind.IMPASTO_BRISTLE -> true
+            else -> false
+        }
+
+        fun effectiveSpacingPx(params: StrokeParams): Float {
+            val raw = params.sizePx * params.spacing.coerceIn(0.02f, 1f)
+            return when {
+                isContinuousLineStyle(params.preset.styleKind) && !params.isSmudge ->
+                    // Continuous strokes draw line segments with ROUND caps, so sub-pixel spacing only burns CPU.
+                    max(raw, max(2.2f, params.sizePx * 0.22f)).coerceAtMost(max(raw, 10f))
+                params.preset.styleKind == BrushStyleKind.AIRBRUSH && !params.isSmudge ->
+                    // Preserve smooth airbrush/default-eraser buildup while eliminating sub-pixel stamp storms.
+                    max(raw, max(0.95f, params.sizePx * 0.07f)).coerceAtMost(max(raw, 6f))
+                else ->
+                    max(raw, max(1.5f, params.sizePx * 0.10f)).coerceAtMost(max(raw, 8f))
+            }
+        }
+
+        fun stampWidthPx(params: StrokeParams, pressure: Float, fade: Float = 1f): Float {
+            val p = pressure.coerceIn(0.02f, 1f)
+            val adv = params.preset.advanced
+            val curvedP = if (adv.customThicknessCurve) {
+                adv.evaluateCurve(p, adv.thicknessCurveMidX, adv.thicknessCurveMidY)
+            } else p
+            val pFactor = if (adv.customThicknessCurve) {
+                (0.1f + 0.9f * curvedP)
+            } else {
+                val strength = adv.pressureThickness.coerceIn(-1f, 1f)
+                if (strength >= 0f) {
+                    val base = 1f - strength * 0.87f
+                    base + (1f - base) * curvedP
+                } else {
+                    1f + strength * 0.65f * curvedP
+                }
+            }
+            return (params.sizePx * fade * pFactor).coerceIn(1.0f, 420f)
+        }
+
+        fun stampOpacity(params: StrokeParams, pressure: Float, fade: Float = 1f): Float {
+            val p = pressure.coerceIn(0.02f, 1f)
+            val adv = params.preset.advanced
+            val curvedP = if (adv.customOpacityCurve) {
+                adv.evaluateCurve(p, adv.opacityCurveMidX, adv.opacityCurveMidY)
+            } else p
+            val pFactor = if (adv.customOpacityCurve) {
+                (0.1f + 0.9f * curvedP)
+            } else if (kotlin.math.abs(adv.pressureOpacity) > 0.01f) {
+                val strength = adv.pressureOpacity.coerceIn(-1f, 1f)
+                if (strength >= 0f) (1f - strength * 0.85f) + strength * 0.85f * curvedP
+                else (1f + strength * 0.7f * curvedP)
+            } else {
+                (0.5f + 0.5f * curvedP)
+            }
+            return (params.opacity * (0.35f + 0.65f * fade) * pFactor * params.flow * adv.patternOpacity.coerceIn(0.05f, 1f))
+                .coerceIn(0.02f, 1f)
         }
     }
 }

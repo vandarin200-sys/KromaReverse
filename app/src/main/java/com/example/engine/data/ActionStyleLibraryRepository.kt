@@ -936,6 +936,7 @@ object ActionStyleLibraryRepository {
         put("grainStrength", b.grainStrength.toDouble())
         put("bleedAmount", b.bleedAmount.toDouble())
         put("isBuiltIn", b.isBuiltIn)
+        put("advanced", advancedToJson(b.advanced))
     }
 
     private fun brushFromJson(o: JSONObject): BrushTipPreset = BrushTipPreset(
@@ -955,6 +956,146 @@ object ActionStyleLibraryRepository {
         taperAmount = o.optDouble("taperAmount", 0.0).toFloat().coerceIn(0f, 1f),
         grainStrength = o.optDouble("grainStrength", 0.0).toFloat().coerceIn(0f, 1f),
         bleedAmount = o.optDouble("bleedAmount", 0.0).toFloat().coerceIn(0f, 1f),
-        isBuiltIn = o.optBoolean("isBuiltIn", false)
+        isBuiltIn = o.optBoolean("isBuiltIn", false),
+        advanced = o.optJSONObject("advanced")?.let(::advancedFromJson) ?: com.example.engine.model.BrushAdvancedSettings.DEFAULT
     )
+
+    private fun advancedToJson(a: com.example.engine.model.BrushAdvancedSettings): JSONObject = JSONObject().apply {
+        put("startThickness", a.startThickness.toDouble())
+        put("endThickness", a.endThickness.toDouble())
+        put("startOpacity", a.startOpacity.toDouble())
+        put("endOpacity", a.endOpacity.toDouble())
+        put("fadeInLength", a.fadeInLength.toDouble())
+        put("fadeOutLength", a.fadeOutLength.toDouble())
+        put("forceFadeEnd", a.forceFadeEnd)
+        put("blurAmount", a.blurAmount.toDouble())
+        put("blurStart", a.blurStart.toDouble())
+        put("blurMid", a.blurMid.toDouble())
+        put("blurEnd", a.blurEnd.toDouble())
+        put("blurJitter", a.blurJitter.toDouble())
+        put("customForceFade", a.customForceFade)
+        put("forceFadeEnabled", a.forceFadeEnabled)
+        put("customFadeInPct", a.customFadeInPct.toDouble())
+        put("customFadeOutPct", a.customFadeOutPct.toDouble())
+        put("patternOpacity", a.patternOpacity.toDouble())
+        put("saturateOpacity", a.saturateOpacity)
+        put("lowerOpacity", a.lowerOpacity)
+        put("followRotation", a.followRotation)
+        put("antialias", a.antialias)
+        put("dotAmount", a.dotAmount.toDouble())
+        put("addOpacity", a.addOpacity)
+        put("constantOpacity", a.constantOpacity)
+        put("spacingUnder3px", a.spacingUnder3px)
+        put("maxSpacingPx", a.maxSpacingPx.toDouble())
+        put("verticalJitterLock", a.verticalJitterLock)
+        put("thicknessJitter", a.thicknessJitter.toDouble())
+        put("opacityJitter", a.opacityJitter.toDouble())
+        put("spacingJitter", a.spacingJitter.toDouble())
+        put("angleJitter", a.angleJitter.toDouble())
+        put("jitterColorEnabled", a.jitterColorEnabled)
+        put("jitterColorArgb", a.jitterColorArgb)
+        put("brightnessJitter", a.brightnessJitter.toDouble())
+        put("scatterEnabled", a.scatterEnabled)
+        put("particleSizePct", a.particleSizePct.toDouble())
+        put("particleDensity", a.particleDensity)
+        put("particleDeviation", a.particleDeviation.toDouble())
+        put("angleFromCenter", a.angleFromCenter)
+        put("strokeMode", a.strokeMode.name)
+        put("separateStrokes", a.separateStrokes)
+        put("texturePattern", a.texturePattern.name)
+        put("textureOpacity", a.textureOpacity.toDouble())
+        put("textureThreshold", a.textureThreshold.toDouble())
+        put("textureAbsoluteSize", a.textureAbsoluteSize)
+        put("textureScale", a.textureScale.toDouble())
+        put("textureAngleDeg", a.textureAngleDeg.toDouble())
+        put("textureMoving", a.textureMoving)
+        put("textureAntialias", a.textureAntialias)
+        put("textureInvert", a.textureInvert)
+        put("speedThickness", a.speedThickness.toDouble())
+        put("speedOpacity", a.speedOpacity.toDouble())
+        put("speedBlur", a.speedBlur.toDouble())
+        put("pressureThickness", a.pressureThickness.toDouble())
+        put("pressureOpacity", a.pressureOpacity.toDouble())
+        put("customThicknessCurve", a.customThicknessCurve)
+        put("thicknessCurveMidX", a.thicknessCurveMidX.toDouble())
+        put("thicknessCurveMidY", a.thicknessCurveMidY.toDouble())
+        put("customOpacityCurve", a.customOpacityCurve)
+        put("opacityCurveMidX", a.opacityCurveMidX.toDouble())
+        put("opacityCurveMidY", a.opacityCurveMidY.toDouble())
+        put("minSizePx", a.minSizePx.toDouble())
+        put("maxSizePx", a.maxSizePx.toDouble())
+        put("blendMode", a.blendMode.name)
+        put("disableStrokePrediction", a.disableStrokePrediction)
+        put("customStabilizer", a.customStabilizer)
+    }
+
+    private fun advancedFromJson(o: JSONObject): com.example.engine.model.BrushAdvancedSettings =
+        com.example.engine.model.BrushAdvancedSettings(
+            startThickness = o.optDouble("startThickness", 0.0).toFloat().coerceIn(0f, 1f),
+            endThickness = o.optDouble("endThickness", 0.0).toFloat().coerceIn(0f, 1f),
+            startOpacity = o.optDouble("startOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+            endOpacity = o.optDouble("endOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+            fadeInLength = o.optDouble("fadeInLength", 0.4).toFloat().coerceIn(0f, 1f),
+            fadeOutLength = o.optDouble("fadeOutLength", 0.4).toFloat().coerceIn(0f, 1f),
+            forceFadeEnd = o.optBoolean("forceFadeEnd", false),
+            blurAmount = o.optDouble("blurAmount", 0.0).toFloat().coerceIn(0f, 1f),
+            blurStart = o.optDouble("blurStart", 0.0).toFloat().coerceIn(0f, 1f),
+            blurMid = o.optDouble("blurMid", 0.0).toFloat().coerceIn(0f, 1f),
+            blurEnd = o.optDouble("blurEnd", 0.0).toFloat().coerceIn(0f, 1f),
+            blurJitter = o.optDouble("blurJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            customForceFade = o.optBoolean("customForceFade", false),
+            forceFadeEnabled = o.optBoolean("forceFadeEnabled", false),
+            customFadeInPct = o.optDouble("customFadeInPct", 0.4).toFloat().coerceIn(0f, 1f),
+            customFadeOutPct = o.optDouble("customFadeOutPct", 0.4).toFloat().coerceIn(0f, 1f),
+            patternOpacity = o.optDouble("patternOpacity", 1.0).toFloat().coerceIn(0.05f, 1f),
+            saturateOpacity = o.optBoolean("saturateOpacity", false),
+            lowerOpacity = o.optBoolean("lowerOpacity", false),
+            followRotation = o.optBoolean("followRotation", false),
+            antialias = o.optBoolean("antialias", true),
+            dotAmount = o.optDouble("dotAmount", 0.0).toFloat().coerceIn(0f, 1f),
+            addOpacity = o.optBoolean("addOpacity", false),
+            constantOpacity = o.optBoolean("constantOpacity", false),
+            spacingUnder3px = o.optBoolean("spacingUnder3px", false),
+            maxSpacingPx = o.optDouble("maxSpacingPx", 10.0).toFloat().coerceIn(1f, 60f),
+            verticalJitterLock = o.optBoolean("verticalJitterLock", false),
+            thicknessJitter = o.optDouble("thicknessJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            opacityJitter = o.optDouble("opacityJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            spacingJitter = o.optDouble("spacingJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            angleJitter = o.optDouble("angleJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            jitterColorEnabled = o.optBoolean("jitterColorEnabled", false),
+            jitterColorArgb = o.optInt("jitterColorArgb", android.graphics.Color.BLACK),
+            brightnessJitter = o.optDouble("brightnessJitter", 0.0).toFloat().coerceIn(0f, 1f),
+            scatterEnabled = o.optBoolean("scatterEnabled", false),
+            particleSizePct = o.optDouble("particleSizePct", 0.05).toFloat().coerceIn(0.01f, 1f),
+            particleDensity = o.optInt("particleDensity", 5).coerceIn(1, 20),
+            particleDeviation = o.optDouble("particleDeviation", 0.0).toFloat().coerceIn(0f, 1f),
+            angleFromCenter = o.optBoolean("angleFromCenter", false),
+            strokeMode = runCatching { com.example.engine.model.BrushStrokeMode.valueOf(o.optString("strokeMode")) }.getOrDefault(com.example.engine.model.BrushStrokeMode.MONO),
+            separateStrokes = o.optBoolean("separateStrokes", true),
+            texturePattern = runCatching { com.example.engine.model.BrushTexturePattern.valueOf(o.optString("texturePattern")) }.getOrDefault(com.example.engine.model.BrushTexturePattern.NONE),
+            textureOpacity = o.optDouble("textureOpacity", 0.0).toFloat().coerceIn(0f, 1f),
+            textureThreshold = o.optDouble("textureThreshold", 0.0).toFloat().coerceIn(0f, 1f),
+            textureAbsoluteSize = o.optBoolean("textureAbsoluteSize", false),
+            textureScale = o.optDouble("textureScale", 1.0).toFloat().coerceIn(0.25f, 3f),
+            textureAngleDeg = o.optDouble("textureAngleDeg", 0.0).toFloat().coerceIn(-180f, 180f),
+            textureMoving = o.optBoolean("textureMoving", false),
+            textureAntialias = o.optBoolean("textureAntialias", true),
+            textureInvert = o.optBoolean("textureInvert", false),
+            speedThickness = o.optDouble("speedThickness", 0.0).toFloat().coerceIn(-1f, 1f),
+            speedOpacity = o.optDouble("speedOpacity", 0.0).toFloat().coerceIn(-1f, 1f),
+            speedBlur = o.optDouble("speedBlur", 0.0).toFloat().coerceIn(-1f, 1f),
+            pressureThickness = o.optDouble("pressureThickness", 0.75).toFloat().coerceIn(-1f, 1f),
+            pressureOpacity = o.optDouble("pressureOpacity", 0.0).toFloat().coerceIn(-1f, 1f),
+            customThicknessCurve = o.optBoolean("customThicknessCurve", false),
+            thicknessCurveMidX = o.optDouble("thicknessCurveMidX", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+            thicknessCurveMidY = o.optDouble("thicknessCurveMidY", 0.5).toFloat().coerceIn(0f, 1f),
+            customOpacityCurve = o.optBoolean("customOpacityCurve", false),
+            opacityCurveMidX = o.optDouble("opacityCurveMidX", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+            opacityCurveMidY = o.optDouble("opacityCurveMidY", 0.5).toFloat().coerceIn(0f, 1f),
+            minSizePx = o.optDouble("minSizePx", 0.5).toFloat().coerceIn(0.3f, 20f),
+            maxSizePx = o.optDouble("maxSizePx", 100.0).toFloat().coerceIn(10f, 200f),
+            blendMode = runCatching { com.example.engine.model.BrushBlendModeOption.valueOf(o.optString("blendMode")) }.getOrDefault(com.example.engine.model.BrushBlendModeOption.NORMAL),
+            disableStrokePrediction = o.optBoolean("disableStrokePrediction", false),
+            customStabilizer = o.optBoolean("customStabilizer", false)
+        )
 }

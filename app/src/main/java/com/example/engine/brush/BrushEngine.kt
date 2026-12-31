@@ -41,6 +41,8 @@ object BrushEngine {
         val nibRect = RectF()
         private val dstOut = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         private val srcAtop = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        private var cachedBlendMode: com.example.engine.model.BrushBlendModeOption? = null
+        private var cachedBlendXfer: PorterDuffXfermode? = null
         private val gradientMatrix = Matrix()
         private var cachedShader: RadialGradient? = null
         private var keyA = Int.MIN_VALUE
@@ -68,6 +70,25 @@ object BrushEngine {
 
         fun eraserXfer(): PorterDuffXfermode = dstOut
         fun alphaLockXfer(): PorterDuffXfermode = srcAtop
+
+        fun blendXfer(mode: com.example.engine.model.BrushBlendModeOption): PorterDuffXfermode? {
+            if (mode == com.example.engine.model.BrushBlendModeOption.NORMAL) return null
+            if (cachedBlendMode == mode && cachedBlendXfer != null) return cachedBlendXfer
+            val pd = when (mode) {
+                com.example.engine.model.BrushBlendModeOption.MULTIPLY -> PorterDuff.Mode.MULTIPLY
+                com.example.engine.model.BrushBlendModeOption.SCREEN -> PorterDuff.Mode.SCREEN
+                com.example.engine.model.BrushBlendModeOption.OVERLAY -> PorterDuff.Mode.OVERLAY
+                com.example.engine.model.BrushBlendModeOption.DARKEN -> PorterDuff.Mode.DARKEN
+                com.example.engine.model.BrushBlendModeOption.LIGHTEN -> PorterDuff.Mode.LIGHTEN
+                com.example.engine.model.BrushBlendModeOption.ADD -> PorterDuff.Mode.ADD
+                com.example.engine.model.BrushBlendModeOption.SOFT_LIGHT -> PorterDuff.Mode.OVERLAY
+                com.example.engine.model.BrushBlendModeOption.NORMAL -> return null
+            }
+            return PorterDuffXfermode(pd).also {
+                cachedBlendMode = mode
+                cachedBlendXfer = it
+            }
+        }
 
         /** Returns a reused BlurMaskFilter quantized to 0.5px steps so Skia keeps the mask cache hot. */
         fun blur(radiusPx: Float): BlurMaskFilter {
@@ -123,15 +144,54 @@ object BrushEngine {
         context: BrushContext = BrushContext()
     ) {
         context.reset()
-        val w = (strokeWidth * widthFactor).coerceAtLeast(1.0f)
-        val alphaInt = (opacity.coerceIn(0.02f, 1f) * 255f).toInt().coerceIn(4, 255)
-        val r = Color.red(colorArgb)
-        val g = Color.green(colorArgb)
-        val b = Color.blue(colorArgb)
+        val adv = preset.advanced
+        val thickJit = if (adv.thicknessJitter > 0.01f) {
+            1f - adv.thicknessJitter * pseudoRand(x0, y0, seedOffset + 5.7) * 0.72f
+        } else 1f
+        val w = (strokeWidth * widthFactor * thickJit).coerceAtLeast(1.0f)
+        val opacJit = if (adv.opacityJitter > 0.01f) {
+            1f - adv.opacityJitter * pseudoRand(x0, y1, seedOffset + 9.2) * 0.82f
+        } else 1f
+        val texMod = if (adv.texturePattern != com.example.engine.model.BrushTexturePattern.NONE && adv.textureOpacity > 0.02f) {
+            val rawTex = when (adv.texturePattern) {
+                com.example.engine.model.BrushTexturePattern.PAPER -> pseudoRand(x1 * 0.45f / adv.textureScale, y1 * 0.45f / adv.textureScale, 1.3)
+                com.example.engine.model.BrushTexturePattern.CANVAS -> (kotlin.math.sin((x1 / (3.2f * adv.textureScale)).toDouble()) * kotlin.math.cos((y1 / (3.2f * adv.textureScale)).toDouble()) * 0.5 + 0.5).toFloat()
+                com.example.engine.model.BrushTexturePattern.NOISE -> pseudoRand(x1 / adv.textureScale, y1 / adv.textureScale, seedOffset + 2.9)
+                com.example.engine.model.BrushTexturePattern.HALFTONE -> {
+                    val cell = 6f * adv.textureScale
+                    val lx = ((x1 % cell) + cell) % cell / cell - 0.5f
+                    val ly = ((y1 % cell) + cell) % cell / cell - 0.5f
+                    (1f - hypot(lx, ly) * 1.8f).coerceIn(0f, 1f)
+                }
+                com.example.engine.model.BrushTexturePattern.HATCH -> (kotlin.math.sin(((x1 + y1) / (4.0f * adv.textureScale)).toDouble()) * 0.5 + 0.5).toFloat()
+                com.example.engine.model.BrushTexturePattern.NONE -> 1f
+            }
+            val pattern = if (adv.textureInvert) 1f - rawTex else rawTex
+            1f - adv.textureOpacity * (1f - pattern) * 0.78f
+        } else 1f
+        val alphaInt = (opacity.coerceIn(0.02f, 1f) * opacJit * texMod * 255f).toInt().coerceIn(4, 255)
+        var r = Color.red(colorArgb)
+        var g = Color.green(colorArgb)
+        var b = Color.blue(colorArgb)
+        if (!isEraser && adv.jitterColorEnabled) {
+            val mix = pseudoRand(x1, y1, seedOffset + 41.3)
+            r = (r + (Color.red(adv.jitterColorArgb) - r) * mix).toInt().coerceIn(0, 255)
+            g = (g + (Color.green(adv.jitterColorArgb) - g) * mix).toInt().coerceIn(0, 255)
+            b = (b + (Color.blue(adv.jitterColorArgb) - b) * mix).toInt().coerceIn(0, 255)
+        }
+        if (!isEraser && adv.brightnessJitter > 0.01f) {
+            val delta = (pseudoRand(y0, x1, seedOffset + 19.7) - 0.5f) * 2f * adv.brightnessJitter * 0.45f
+            r = (r + delta * 255f).toInt().coerceIn(0, 255)
+            g = (g + delta * 255f).toInt().coerceIn(0, 255)
+            b = (b + delta * 255f).toInt().coerceIn(0, 255)
+        }
         val hard = hardness.coerceIn(0.05f, 1f)
+        val extraBlurPx = if (!isEraser && (adv.blurAmount > 0.01f || adv.blurJitter > 0.01f)) {
+            (w * (adv.blurAmount * 0.55f + adv.blurJitter * pseudoRand(x1, y0, seedOffset + 13.3) * 0.35f)).coerceAtLeast(0.6f)
+        } else 0f
 
         val basePaint = context.basePaint.apply {
-            isAntiAlias = true
+            isAntiAlias = adv.antialias
             isDither = true
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
@@ -144,7 +204,14 @@ object BrushEngine {
                 }
             } else {
                 color = Color.argb(alphaInt, r, g, b)
-                if (alphaLock) xfermode = context.alphaLockXfer()
+                if (alphaLock) {
+                    xfermode = context.alphaLockXfer()
+                } else {
+                    context.blendXfer(adv.blendMode)?.let { xfermode = it }
+                }
+                if (extraBlurPx > 0f) {
+                    maskFilter = context.blur(extraBlurPx)
+                }
             }
         }
 
@@ -152,13 +219,47 @@ object BrushEngine {
         val dy = y1 - y0
         val dist = hypot(dx, dy)
 
+        if (!isEraser && adv.strokeMode == com.example.engine.model.BrushStrokeMode.DUAL) {
+            val dualPaint = context.paintC.apply {
+                isAntiAlias = adv.antialias
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                this.strokeWidth = w * 1.48f
+                color = Color.argb((alphaInt * 0.24f).toInt().coerceIn(4, 140), r, g, b)
+                maskFilter = context.blur((w * 0.16f).coerceAtLeast(1f))
+            }
+            if (dist < 0.5f) {
+                dualPaint.style = Paint.Style.FILL
+                canvas.drawCircle(x1, y1, w * 0.74f, dualPaint)
+            } else {
+                canvas.drawLine(x0, y0, x1, y1, dualPaint)
+            }
+        } else if (!isEraser && adv.strokeMode == com.example.engine.model.BrushStrokeMode.WATERCOLOR) {
+            val wcPaint = context.paintC.apply {
+                isAntiAlias = adv.antialias
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                this.strokeWidth = w * 1.18f
+                color = Color.argb((alphaInt * 0.18f).toInt().coerceIn(4, 110), r, g, b)
+                maskFilter = context.blur((w * 0.20f).coerceAtLeast(1f))
+            }
+            if (dist < 0.5f) {
+                wcPaint.style = Paint.Style.FILL
+                canvas.drawCircle(x1, y1, w * 0.59f, wcPaint)
+            } else {
+                canvas.drawLine(x0, y0, x1, y1, wcPaint)
+            }
+        }
+
         when (preset.styleKind) {
             BrushStyleKind.SMOOTH_PEN,
             BrushStyleKind.MAPPING_PEN,
             BrushStyleKind.TAPER_PEN -> {
                 basePaint.style = Paint.Style.STROKE
-                if (!isEraser && hard < 0.80f) {
-                    basePaint.maskFilter = context.blur((w * 0.24f * (1f - hard)).coerceAtLeast(0.8f))
+                if (!isEraser && (hard < 0.80f || extraBlurPx > 0f)) {
+                    val baseBlur = if (hard < 0.80f) (w * 0.24f * (1f - hard)).coerceAtLeast(0.8f) else 0f
+                    basePaint.maskFilter = context.blur(maxOf(baseBlur, extraBlurPx))
                 }
                 if (dist < 0.5f) {
                     basePaint.style = Paint.Style.FILL
@@ -216,17 +317,25 @@ object BrushEngine {
             }
 
             BrushStyleKind.CALLIGRAPHY -> {
-                val angle = preset.nibAngleDeg
+                val baseAngle = if (adv.followRotation && dist > 0.6f) {
+                    Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                } else preset.nibAngleDeg
+                val angleJit = if (adv.angleJitter > 0.01f) {
+                    (pseudoRand(x0, y1, seedOffset + 23.4) - 0.5f) * 180f * adv.angleJitter
+                } else 0f
+                val angle = baseAngle + angleJit
                 val aspect = preset.aspectRatio.coerceIn(0.16f, 0.65f)
                 val step = (w * 0.12f).coerceIn(0.8f, 3.0f)
                 val steps = (dist / step).toInt().coerceIn(1, 96)
                 val nibPaint = context.paintA.apply {
                     reset()
-                    isAntiAlias = true
+                    isAntiAlias = adv.antialias
                     style = Paint.Style.FILL
                     color = Color.argb(alphaInt, r, g, b)
                     if (isEraser) xfermode = context.eraserXfer()
                     else if (alphaLock) xfermode = context.alphaLockXfer()
+                    else context.blendXfer(adv.blendMode)?.let { xfermode = it }
+                    if (extraBlurPx > 0f) maskFilter = context.blur(extraBlurPx)
                 }
                 val halfLen = w * 0.55f
                 val halfThick = (w * 0.55f * aspect).coerceAtLeast(0.9f)
@@ -299,7 +408,17 @@ object BrushEngine {
             }
 
             BrushStyleKind.AIRBRUSH -> {
-                val radius = (w * (0.62f + (1f - hard) * 0.55f)).coerceAtLeast(2f)
+                if (!isEraser && hard >= 0.92f) {
+                    basePaint.style = Paint.Style.STROKE
+                    if (dist < 0.5f) {
+                        basePaint.style = Paint.Style.FILL
+                        canvas.drawCircle(x1, y1, w * 0.5f, basePaint)
+                    } else {
+                        canvas.drawLine(x0, y0, x1, y1, basePaint)
+                    }
+                    return
+                }
+                val radius = (w * (0.5f + (1f - hard) * 0.65f)).coerceAtLeast(2f)
                 val step = (radius * 0.14f).coerceIn(1.0f, 6.0f)
                 val steps = (dist / step).toInt().coerceIn(1, 64)
                 val coreAlpha = (alphaInt * (0.14f + hard * 0.22f)).toInt().coerceIn(4, 140)
@@ -311,7 +430,7 @@ object BrushEngine {
                     if (isEraser) xfermode = context.eraserXfer()
                     else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
-                val midStop = hard.coerceIn(0.1f, 0.72f)
+                val midStop = hard.coerceIn(0.1f, 0.96f)
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val cx = x0 + dx * t
@@ -607,12 +726,15 @@ object BrushEngine {
             ptsY[i] = midY - sin(t * PI.toFloat() * 2.0f) * ampY
         }
 
-        val taper = when (preset.styleKind) {
-            BrushStyleKind.TAPER_PEN,
-            BrushStyleKind.BLEED_PEN,
-            BrushStyleKind.MAPPING_PEN -> maxOf(preset.taperAmount, 0.88f)
-            BrushStyleKind.SMOOTH_PEN,
-            BrushStyleKind.PENCIL_GRAIN -> maxOf(preset.taperAmount, 0.62f)
+        val adv = preset.advanced
+        val usesCustomTaper = adv.startThickness > 0.005f || adv.endThickness > 0.005f
+        val taper = when {
+            usesCustomTaper -> 1f
+            preset.styleKind == BrushStyleKind.TAPER_PEN ||
+                preset.styleKind == BrushStyleKind.BLEED_PEN ||
+                preset.styleKind == BrushStyleKind.MAPPING_PEN -> maxOf(preset.taperAmount, 0.88f)
+            preset.styleKind == BrushStyleKind.SMOOTH_PEN ||
+                preset.styleKind == BrushStyleKind.PENCIL_GRAIN -> maxOf(preset.taperAmount, 0.62f)
             else -> preset.taperAmount.coerceIn(0f, 0.85f)
         }
 
@@ -621,12 +743,26 @@ object BrushEngine {
         for (i in 0 until segments) {
             val t = (i + 0.5f) / segments.toFloat()
             val envelope = sin(t * PI.toFloat()).coerceIn(0f, 1f)
-            val widthFactor = (1f - taper) + taper * (0.12f + 0.88f * Math.pow(envelope.toDouble(), 0.72).toFloat())
-            val opacity = if (preset.styleKind == BrushStyleKind.AIRBRUSH) {
+            val widthFactor = if (usesCustomTaper) {
+                val startEnv = (t / adv.fadeInLength.coerceAtLeast(0.08f)).coerceIn(0f, 1f)
+                val endEnv = ((1f - t) / adv.fadeOutLength.coerceAtLeast(0.08f)).coerceIn(0f, 1f)
+                val fStart = adv.startThickness + (1f - adv.startThickness) * startEnv
+                val fEnd = adv.endThickness + (1f - adv.endThickness) * endEnv
+                minOf(fStart, fEnd).coerceIn(0.08f, 1f)
+            } else {
+                (1f - taper) + taper * (0.12f + 0.88f * Math.pow(envelope.toDouble(), 0.72).toFloat())
+            }
+            val opacRamp = if (t < 0.5f) {
+                adv.startOpacity + (1f - adv.startOpacity) * (t * 2f)
+            } else {
+                1f + (adv.endOpacity - 1f) * ((t - 0.5f) * 2f)
+            }
+            val baseOpacity = if (preset.styleKind == BrushStyleKind.AIRBRUSH) {
                 (preset.opacity * (0.35f + 0.65f * envelope)).coerceIn(0.12f, 1f)
             } else {
                 preset.opacity.coerceIn(0.35f, 1f)
             }
+            val opacity = (baseOpacity * opacRamp).coerceIn(0.05f, 1f)
             drawSegment(
                 canvas = canvas,
                 preset = preset,

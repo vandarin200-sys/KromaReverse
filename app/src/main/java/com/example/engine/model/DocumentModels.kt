@@ -654,7 +654,8 @@ data class BrushTipPreset(
     val taperAmount: Float = 0f,
     val grainStrength: Float = 0f,
     val bleedAmount: Float = 0f,
-    val isBuiltIn: Boolean = true
+    val isBuiltIn: Boolean = true,
+    val advanced: BrushAdvancedSettings = BrushAdvancedSettings()
 )
 
 data class GradientPreset(

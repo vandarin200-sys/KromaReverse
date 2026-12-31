@@ -144,6 +144,7 @@ fun AppSettingsSheet(
     localAiModels: List<LocalAiModelInfo> = emptyList(),
     modelDownloadState: ModelDownloadState = ModelDownloadState(),
     onCheckUpdate: () -> Unit = {},
+    updateStatusLabel: String? = null,
     onUpdateAppearance: ((CanvasAppearanceSettings) -> CanvasAppearanceSettings) -> Unit,
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
     onSetToolVisible: (CanvasTool, Boolean) -> Unit = { _, _ -> },
@@ -206,7 +207,7 @@ fun AppSettingsSheet(
                         color = InkPrimary
                     )
                     Text(
-                        text = "• Periksa pembaruan",
+                        text = updateStatusLabel ?: "• Periksa pembaruan",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = AccentSage,
                         modifier = Modifier

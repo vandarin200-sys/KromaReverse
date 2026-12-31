@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,8 +31,10 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,7 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,8 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.data.ProjectGroup
 import com.example.engine.data.ProjectRecord
+import com.example.engine.export.ExportFormat
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.AccentSage
+import com.example.ui.theme.AccentSageSoft
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
@@ -76,6 +85,17 @@ import com.example.ui.theme.StudioSheet
  * Only accessible when the user entered an editor session from a project group on the landing page
  * (or right after multi-image import automatically creates a new group).
  */
+private enum class GroupExportMode {
+    ALL, ZIP
+}
+
+private val GroupExportFormats = listOf(
+    ExportFormat.JPG to "JPG",
+    ExportFormat.PNG to "PNG",
+    ExportFormat.WEBP to "WebP",
+    ExportFormat.PSD to "PSD"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GroupGallerySheet(
@@ -86,10 +106,13 @@ fun GroupGallerySheet(
     onSelectProject: (ProjectRecord) -> Unit,
     onAddImagesToGroup: () -> Unit,
     onAddBlankToGroup: () -> Unit,
+    onExportAll: (ExportFormat) -> Unit = {},
+    onExportZip: (ExportFormat) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val groupColor = Color(group.colorArgb)
+    var exportMode by remember { mutableStateOf<GroupExportMode?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -236,6 +259,151 @@ fun GroupGallerySheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+
+            if (projects.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val allSelected = exportMode == GroupExportMode.ALL
+                    val zipSelected = exportMode == GroupExportMode.ZIP
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            exportMode = if (allSelected) null else GroupExportMode.ALL
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (allSelected) AccentSageSoft else StudioCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (allSelected) AccentSage.copy(alpha = 0.65f) else StudioDivider
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("group_gallery_export_all")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SaveAlt,
+                                contentDescription = null,
+                                tint = AccentSage,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Ekspor Semua",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (allSelected) AccentSage else InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            exportMode = if (zipSelected) null else GroupExportMode.ZIP
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (zipSelected) AccentSageSoft else StudioCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (zipSelected) AccentSage.copy(alpha = 0.65f) else StudioDivider
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("group_gallery_export_zip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderZip,
+                                contentDescription = null,
+                                tint = AccentSage,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Ekspor ZIP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (zipSelected) AccentSage else InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = exportMode != null) {
+                    val activeMode = exportMode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (activeMode == GroupExportMode.ALL) {
+                                "Simpan tiap gambar ke folder pilihan"
+                            } else {
+                                "Kemas semua gambar dalam satu arsip ZIP"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GroupExportFormats.forEach { (format, label) ->
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDismiss()
+                                        if (activeMode == GroupExportMode.ALL) {
+                                            onExportAll(format)
+                                        } else {
+                                            onExportZip(format)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = StudioCardElevated,
+                                    border = BorderStroke(1.dp, StudioBorderSubtle),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag(
+                                            if (activeMode == GroupExportMode.ALL) {
+                                                "group_gallery_export_all_${format.extension}"
+                                            } else {
+                                                "group_gallery_export_zip_${format.extension}"
+                                            }
+                                        )
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = InkPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

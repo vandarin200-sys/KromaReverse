@@ -115,6 +115,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.data.CustomFontRecord
+import com.example.engine.data.ProjectGroup
 import com.example.engine.export.ExportFormat
 import com.example.engine.model.ActiveInspector
 import com.example.engine.model.BlendMode
@@ -232,6 +233,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     // Auto-update: check on app open, collect dialog state, resume pending install after permission screen.
     val updateVm: UpdateViewModel = viewModel()
     val updateState by updateVm.state.collectAsStateWithLifecycle()
+    val updateDialogHidden by updateVm.hiddenInBackground.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { updateVm.onAppOpened() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -450,6 +452,17 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
+    var pendingGroupFolder by remember { mutableStateOf<Pair<String, ExportFormat>?>(null) }
+    val groupFolderExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val pending = pendingGroupFolder
+        pendingGroupFolder = null
+        if (uri != null && pending != null) {
+            vm.exportGroupToFolder(context, uri, pending.first, pending.second)
+        }
+    }
+
     val referencePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -598,6 +611,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         state.activeTextEditor != null -> vm.cancelTextEditor()
                         state.groupGalleryOpen -> vm.toggleGroupGallery(false)
                         state.rulerPopoverOpen -> vm.toggleRulerPopover(false)
+                        state.jitterColorPickerOpen -> vm.dismissJitterColorPicker()
                         state.brushPickerOpen -> vm.dismissBrushPicker()
                         state.colorPickerOpen -> vm.dismissColorPicker()
                         state.toolPopoverOpen -> vm.dismissToolPopover()
@@ -669,6 +683,17 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         withStoragePermission {
                             groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
+                    },
+                    onExportActiveGroupAll = { group, format ->
+                        pendingGroupFolder = group.id to format
+                        groupFolderExporter.launch(null)
+                    },
+                    onExportActiveGroupZip = { group, format ->
+                        val safeName = group.name.trim()
+                            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            .ifBlank { "grup" }
+                        pendingGroupZip = Triple(group.id, safeName, format)
+                        groupZipExporter.launch("${safeName}_${format.extension}.zip")
                     },
                     onImportScriptTxt = { scriptTxtImporter.launch(arrayOf("text/plain", "*/*")) },
                     onExportScriptTxt = { scriptTxtExporter.launch("kroma_script.txt") },
@@ -771,11 +796,17 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 vm.toggleAppSettingsSheet(false)
             },
             onCheckUpdate = { updateVm.checkManually() },
+            updateStatusLabel = when (val u = updateState) {
+                is com.example.update.UpdateUiState.Downloading -> "• Mengunduh pembaruan ${u.progress.percent}%"
+                is com.example.update.UpdateUiState.Verifying -> "• Memverifikasi pembaruan…"
+                is com.example.update.UpdateUiState.Installing -> "• Memasang pembaruan…"
+                else -> null
+            },
             onDismiss = { vm.toggleAppSettingsSheet(false) }
         )
     }
 
-    if (updateState.showsDialog()) {
+    if (updateState.showsDialog() && !updateDialogHidden) {
         UpdateDialog(
             state = updateState,
             appName = context.getString(R.string.app_name),
@@ -795,6 +826,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             onOpenInstallSettings = updateVm::openInstallPermissionSettings,
             onDismiss = updateVm::dismiss,
             onCheckAgain = updateVm::checkManually,
+            onHideToBackground = updateVm::hideForBackground,
         )
     }
 
@@ -894,6 +926,8 @@ private fun KromaStudioScreen(
     onPickReferencePhoto: () -> Unit,
     onExportTimelapseGif: (Int) -> Unit,
     onAddImagesToActiveGroup: () -> Unit,
+    onExportActiveGroupAll: (ProjectGroup, ExportFormat) -> Unit,
+    onExportActiveGroupZip: (ProjectGroup, ExportFormat) -> Unit,
     onImportScriptTxt: () -> Unit,
     onExportScriptTxt: () -> Unit,
     onImportTextStylesJson: () -> Unit,
@@ -1912,6 +1946,9 @@ private fun KromaStudioScreen(
                                 onSpacingChange = vm::updateBrushSpacing,
                                 onScatterChange = vm::updateBrushScatter,
                                 onUpdateStabilizer = vm::updateBrushStabilizer,
+                                onUpdatePreset = vm::updateActiveBrushPreset,
+                                onResetBrush = vm::resetActiveBrush,
+                                onPickJitterColor = vm::openJitterColorPicker,
                                 onCreateBrush = vm::createCustomBrush,
                                 onDuplicateBrush = vm::duplicateBrush,
                                 onRenameBrush = vm::renameBrush,
@@ -1925,11 +1962,59 @@ private fun KromaStudioScreen(
                     }
                 }
 
+                // Reuse the app's existing ColorPickerPanel for Brush "Warna Kerlipan"
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.jitterColorPickerOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    val activeBrushJitterColor = state.brushes
+                        .firstOrNull { it.id == state.activeBrushId }
+                        ?.advanced?.jitterColorArgb ?: state.activeBrushColor
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = vm::dismissJitterColorPicker
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .padding(horizontal = 6.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {}
+                                )
+                        ) {
+                            ColorPickerPanel(
+                                selectedColor = activeBrushJitterColor,
+                                previousColor = state.activeBrushColor,
+                                opacity = 1f,
+                                savedPaletteColors = state.savedPaletteColors,
+                                recentColors = state.recentBrushColors,
+                                onColorChange = vm::updateBrushJitterColor,
+                                onOpacityChange = {},
+                                onSaveCurrentColor = vm::savePaletteColor,
+                                onDismiss = vm::dismissJitterColorPicker,
+                                showOpacity = false
+                            )
+                        }
+                    }
+                }
+
                 // Dismissible first-time coach-mark tooltips (sequential, persisted in SharedPreferences)
                 val showCoach = coachStep != null &&
                     state.activeTextEditor == null &&
                     !state.toolPopoverOpen &&
                     !state.colorPickerOpen &&
+                    !state.jitterColorPickerOpen &&
                     !state.brushPickerOpen &&
                     !state.drawerExpanded &&
                     state.placementState == null
@@ -2151,6 +2236,8 @@ private fun KromaStudioScreen(
             onSelectProject = { rec -> vm.openProject(rec, enteredGroupId = activeGroup.id) },
             onAddImagesToGroup = onAddImagesToActiveGroup,
             onAddBlankToGroup = { vm.createBlankProject(960, 1280, "Untitled", groupId = activeGroup.id) },
+            onExportAll = { format -> onExportActiveGroupAll(activeGroup, format) },
+            onExportZip = { format -> onExportActiveGroupZip(activeGroup, format) },
             onDismiss = { vm.toggleGroupGallery(false) }
         )
     }

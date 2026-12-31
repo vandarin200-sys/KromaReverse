@@ -542,7 +542,8 @@ fun GroupOptionsSheet(
                     listOf(
                         ExportFormat.JPG to "JPG",
                         ExportFormat.PNG to "PNG",
-                        ExportFormat.WEBP to "WebP"
+                        ExportFormat.WEBP to "WebP",
+                        ExportFormat.PSD to "PSD"
                     ).forEach { (format, label) ->
                         Row(
                             modifier = Modifier
