@@ -45,4 +45,4 @@ Tidak ada.
 - [../README.md](../README.md)
 - [java/README.md](java/README.md)
 - [cpp/README.md](cpp/README.md)
-- [res/README.md](res/README.md)
+- `res/` (Android resources; README omitted to avoid AAPT resource-name validation failures)
