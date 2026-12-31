@@ -9,11 +9,11 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import com.example.engine.model.BrushStyleKind
 import com.example.engine.model.BrushTipPreset
 import com.example.engine.model.DrawingRulerState
 import com.example.engine.model.DrawingRulerType
 import com.example.engine.model.RulerGeometry
-import kotlin.math.hypot
 import kotlin.math.max
 
 /** Immutable snapshot of brush/tool settings taken once when a stroke starts. */
@@ -55,9 +55,30 @@ class BrushStrokeSession(
     private var canvas: Canvas? = null
     private val context = BrushEngine.BrushContext()
     private val stabilizer = BrushStabilizer()
-    private val geometry = StrokeGeometry(
-        (params.sizePx * params.spacing.coerceIn(0.02f, 1f)).coerceAtLeast(0.5f)
-    )
+    private val isContinuousLineStyle = when (params.preset.styleKind) {
+        BrushStyleKind.SMOOTH_PEN,
+        BrushStyleKind.MAPPING_PEN,
+        BrushStyleKind.TAPER_PEN,
+        BrushStyleKind.BLEED_PEN,
+        BrushStyleKind.MARKER,
+        BrushStyleKind.PARALLEL_PEN,
+        BrushStyleKind.IMPASTO_BRISTLE -> true
+        else -> false
+    }
+    private val effectiveSpacingPx: Float = run {
+        val raw = params.sizePx * params.spacing.coerceIn(0.02f, 1f)
+        when {
+            isContinuousLineStyle && !params.isSmudge ->
+                // Continuous strokes draw line segments with ROUND caps, so sub-pixel spacing only burns CPU.
+                max(raw, max(2.2f, params.sizePx * 0.22f)).coerceAtMost(max(raw, 10f))
+            params.preset.styleKind == BrushStyleKind.AIRBRUSH && !params.isSmudge ->
+                // Preserve smooth airbrush/default-eraser buildup while eliminating sub-pixel stamp storms.
+                max(raw, max(0.95f, params.sizePx * 0.07f)).coerceAtMost(max(raw, 6f))
+            else ->
+                max(raw, max(1.5f, params.sizePx * 0.10f)).coerceAtMost(max(raw, 8f))
+        }
+    }
+    private val geometry = StrokeGeometry(effectiveSpacingPx)
     private val dirty = RectF()
     private val tmpRect = Rect()
     private var anchorNormX = 0f
@@ -204,7 +225,9 @@ class BrushStrokeSession(
             fromX = prevStampX
             fromY = prevStampY
             // Skip zero-length segments: avoids alpha stacking at the same pixel.
-            if (hypot((x - prevStampX).toDouble(), (y - prevStampY).toDouble()) > 0.01) {
+            val ddx = x - prevStampX
+            val ddy = y - prevStampY
+            if (ddx * ddx + ddy * ddy > 0.0001f) {
                 drawStampSegment(c, prevStampX, prevStampY, x, y, width, opacity, seedBase)
             }
         }
@@ -215,7 +238,12 @@ class BrushStrokeSession(
     }
 
     private fun markDirtySegment(x0: Float, y0: Float, x1: Float, y1: Float, width: Float) {
-        val pad = width * (3f + 2f * params.scatter) + 16f
+        val pad = if (isContinuousLineStyle && !params.isSmudge) {
+            val blurPad = if (params.hardness < 0.88f) width * 0.45f else 0f
+            width * 0.72f + blurPad + 6f
+        } else {
+            width * (1.15f + 1.15f * params.scatter) + 10f
+        }
         val left = (minOf(x0, x1) - pad).coerceAtLeast(0f)
         val top = (minOf(y0, y1) - pad).coerceAtLeast(0f)
         val right = (maxOf(x0, x1) + pad).coerceAtMost(docW.toFloat())
@@ -292,7 +320,7 @@ class BrushStrokeSession(
             paint = Paint(Paint.ANTI_ALIAS_FLAG)
             smudgePaint = paint
         }
-        val radius = (width * 0.45f).coerceAtLeast(2f)
+        val radius = (((width * 0.45f).coerceAtLeast(2f)) * 2f + 0.5f).toInt() * 0.5f
         if (radius != smudgeFilterRadius) {
             smudgeFilterRadius = radius
             smudgeBlurFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)

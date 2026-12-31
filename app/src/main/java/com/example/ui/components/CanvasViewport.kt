@@ -258,6 +258,13 @@ fun CanvasViewport(
         }
     }
 
+    val liveImageHolder = remember {
+        object {
+            var bitmap: Bitmap? = null
+            var image: androidx.compose.ui.graphics.ImageBitmap? = null
+        }
+    }
+
     val latestRendered by rememberUpdatedState(renderedBitmap)
     val latestActiveTool by rememberUpdatedState(activeTool)
     val latestCompareEnabled by rememberUpdatedState(compareSplitEnabled)
@@ -1278,13 +1285,21 @@ fun CanvasViewport(
                         )
                     }
                 } else if (live != null) {
+                    val liveImg = if (liveImageHolder.bitmap === live && liveImageHolder.image != null) {
+                        liveImageHolder.image!!
+                    } else {
+                        live.asImageBitmap().also {
+                            liveImageHolder.bitmap = live
+                            liveImageHolder.image = it
+                        }
+                    }
                     drawImage(
-                        image = live.asImageBitmap(),
+                        image = liveImg,
                         srcOffset = IntOffset.Zero,
                         srcSize = IntSize(live.width, live.height),
                         dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
                         dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
-                        filterQuality = filterQuality
+                        filterQuality = FilterQuality.Low
                     )
                 } else if (renderedImageBitmap != null && renderedBitmap != null && !renderedBitmap.isRecycled) {
                     drawImage(

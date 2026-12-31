@@ -2550,9 +2550,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
         val p = pressure.coerceIn(0.05f, 1f)
-        if (state.activeTool == CanvasTool.BRUSH && !state.brushPaintMaskMode && !state.selectionLayerSelected) {
-            rememberUsedColor(state.activeBrushColor)
-        }
         strokeAnchorNorm = sx to sy
         lastStrokeNorm = sx to sy
         strokeUndoRecorded = false
@@ -2897,6 +2894,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             strokeLayerId = null
             strokeSourceBitmap = null
             syncDocInState(updatedDoc, markDirty = true)
+            if (!session.params.isEraser && !session.params.isSmudge) {
+                rememberUsedColor(session.params.colorArgb)
+            }
             scheduleRender(updatedDoc, immediate = true)
             scheduleProjectAutosave(updatedDoc.id, immediate = false)
         }
@@ -2909,8 +2909,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val targetId = state.selectedLayerId ?: return null
         if (state.diffHeatmapEnabled || state.activeTextEditor != null) return null
         val split = com.example.engine.brush.planStrokeSplit(doc, targetId) ?: return null
-        val maxDim = adaptiveBudget.previewMaxDimHq
-        val maxPixels = minOf(adaptiveBudget.previewMaxPixelsHq, 4_000_000L)
+        val maxDim = adaptiveBudget.previewMaxDimLive
+        val maxPixels = minOf(adaptiveBudget.previewMaxPixelsLive, 2_200_000L)
         val key: List<Any?> = listOf(doc.id, doc.width, doc.height, state.showFallbackWireframe) +
             doc.layers.map { l ->
                 if (l.id == targetId) l.copy(bitmap = null)

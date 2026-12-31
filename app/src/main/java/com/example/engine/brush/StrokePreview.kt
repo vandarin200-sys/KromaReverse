@@ -2,7 +2,6 @@ package com.example.engine.brush
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -30,7 +29,8 @@ class StrokePreview(
     private val pending = Array(3) { Rect(0, 0, width, height) }
     private var front = 0
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val matrix = Matrix()
+    private val srcRect = Rect()
+    private val dstRect = Rect()
 
     fun invalidateAll() {
         pending.forEach { it.set(0, 0, width, height) }
@@ -58,26 +58,38 @@ class StrokePreview(
         val dirty = pending[back]
         if (!dirty.isEmpty) {
             val canvas = canvases[back]
+            layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
             if (dirty.left == 0 && dirty.top == 0 && dirty.right == width && dirty.bottom == height) {
                 canvas.drawColor(0, PorterDuff.Mode.CLEAR)
                 below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                matrix.setScale(scale, scale)
-                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
+                srcRect.set(0, 0, layerBitmap.width, layerBitmap.height)
+                dstRect.set(0, 0, width, height)
+                canvas.drawBitmap(layerBitmap, srcRect, dstRect, layerPaint)
                 above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                dirty.setEmpty()
             } else {
+                val invScale = if (scale > 0.0001f) 1f / scale else 1f
+                val lw = layerBitmap.width
+                val lh = layerBitmap.height
+                val sx0 = (dirty.left * invScale).toInt().coerceIn(0, (lw - 1).coerceAtLeast(0))
+                val sy0 = (dirty.top * invScale).toInt().coerceIn(0, (lh - 1).coerceAtLeast(0))
+                val sx1 = ((dirty.right * invScale).toInt() + 1).coerceIn(sx0 + 1, lw)
+                val sy1 = ((dirty.bottom * invScale).toInt() + 1).coerceIn(sy0 + 1, lh)
+                srcRect.set(sx0, sy0, sx1, sy1)
+                dstRect.set(
+                    (sx0 * scale).toInt().coerceIn(0, width),
+                    (sy0 * scale).toInt().coerceIn(0, height),
+                    ((sx1 * scale).toInt() + 1).coerceIn(0, width),
+                    ((sy1 * scale).toInt() + 1).coerceIn(0, height)
+                )
                 canvas.save()
                 canvas.clipRect(dirty)
                 canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                matrix.setScale(scale, scale)
-                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
-                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                below?.let { canvas.drawBitmap(it, dirty, dirty, null) }
+                canvas.drawBitmap(layerBitmap, srcRect, dstRect, layerPaint)
+                above?.let { canvas.drawBitmap(it, dirty, dirty, null) }
                 canvas.restore()
-                dirty.setEmpty()
             }
+            dirty.setEmpty()
         }
         front = back
         return buffers[back]
