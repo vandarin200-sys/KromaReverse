@@ -434,6 +434,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = adaptiveBudget.maxWarmTabs
     private var renderJob: Job? = null
+    /** Monotonic render version; stale results are discarded. */
+    private var renderVersionCounter: Long = 0L
     private val projectAutosaveJobs = mutableMapOf<String, Job>()
     private var liveRenderInFlight: Boolean = false
     private var pendingLiveDoc: KromaDocument? = null
@@ -1384,6 +1386,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         isLivePreview: Boolean = false
     ) {
         renderJob?.cancel()
+        val thisRenderVersion = ++renderVersionCounter
         // Gambar gabungan ini memuat semua goresan yang sudah ter-commit sampai titik ini.
         val includedStrokeSeq = committedStrokeSeq
         liveRenderInFlight = isLivePreview
@@ -1428,6 +1431,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         captureTimelapseFrameIfDue(doc.id, result.first)
                     }
                 }
+                // Buang hasil yang sudah kedaluwarsa: versi render tidak lagi yang terbaru.
+                if (thisRenderVersion != renderVersionCounter) return@launch
                 // Hasil gabungan menggantikan tinta dan frame goresan yang sudah termuat.
                 liveInk.removeAll { it.seq <= includedStrokeSeq }
                 if (activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
