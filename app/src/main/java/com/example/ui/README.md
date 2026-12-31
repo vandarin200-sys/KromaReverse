@@ -1,0 +1,48 @@
+# ui
+
+## Overview
+
+UI Compose, ViewModel utama, komponen, theme, update dialog.
+
+## Responsibilities
+
+- `KromaViewModel`: state dan orkestrasi.
+- Komponen panel/overlay/sheet.
+- Theme.
+
+## Directory Structure
+
+- `KromaViewModel.kt`
+- `components/` — Komponen UI.
+- `theme/` — Tema.
+- `update/` — Dialog update.
+
+## Important Files
+
+- `KromaViewModel.kt`
+
+## Architecture
+
+Compose + ViewModel.
+
+## Dependencies
+
+Compose, coroutines, engine.
+
+## Data Flow
+
+User input -> ViewModel -> engine -> UI.
+
+## Integration
+
+MainActivity.
+
+## Notes
+
+KromaViewModel sangat besar.
+
+## Related Modules
+
+- [../README.md](../README.md)
+- [../MainActivity.kt](../MainActivity.kt)
+- [components/README.md](components/README.md)

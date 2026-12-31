@@ -1,0 +1,44 @@
+# components
+
+## Overview
+
+Komponen UI Compose: panel, sheet, overlay, viewport canvas.
+
+## Responsibilities
+
+- Menyediakan UI untuk alat, layer, filter, teks, transform, dll.
+
+## Directory Structure
+
+Daftar file (ringkas): `CanvasViewport.kt`, `LayersAtelierPanel.kt`, `BrushPickerPanel.kt`, `ColorPickerPanel.kt`, `FiltersStudioPanel.kt`, `TextManagementTabs.kt`, `FreeTransformOverlay.kt`, `PerspectiveTransformOverlay.kt`, `ImagePlacementOverlay.kt`, `VectorPathOverlay.kt`, `TextToolOverlay.kt`, `LandingScreen.kt`, `BottomDock.kt`, dll.
+
+## Important Files
+
+- `CanvasViewport.kt` — Input pointer canvas.
+- `LayersAtelierPanel.kt` — Panel layer.
+- `ToolbarSlotRenderer.kt` / `ToolbarLayoutEditor.kt`.
+
+## Architecture
+
+Compose components.
+
+## Dependencies
+
+Compose, Material3.
+
+## Data Flow
+
+User -> component -> ViewModel.
+
+## Integration
+
+MainActivity, KromaViewModel.
+
+## Notes
+
+Banyak file; detail Belum terverifikasi.
+
+## Related Modules
+
+- [../README.md](../README.md)
+- [../../engine/README.md](../../engine/README.md)
