@@ -552,6 +552,7 @@ fun CanvasViewport(
                     var lastPos = down.position
                     val downPos = down.position
                     var strokeStarted = false
+                    var strokeMoved = false
                     var strokeCancelledForMultitouch = false
                     var loupeFromLongPress = false
                     var loupeSampleState: LoupeState? = null
@@ -600,8 +601,12 @@ fun CanvasViewport(
                         loupeSampleState = sampleAtScreen(down.position)
                     } else if (!downConsumedByOverlay && !isDraggingSplit && isStrokeTool) {
                         activeCursorScreen = down.position
-                        if (!supportsLongPressLoupe && downInsideDoc && downNorm != null) {
+                        // Start painting immediately: no 400 ms long-press wait before the first dab.
+                        // If the pointer stays still, the long-press handler cancels and rolls back
+                        // this dab before showing the loupe.
+                        if (downInsideDoc && downNorm != null) {
                             strokeStarted = true
+                            strokeMoved = false
                             latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                         }
                     } else if (!downConsumedByOverlay && !isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
@@ -638,6 +643,10 @@ fun CanvasViewport(
                             val remainingMs = longPressTimeoutMs - elapsedMs
                             if (remainingMs <= 0L) {
                                 waiting = false
+                                if (strokeStarted) {
+                                    latestOnCancelStrokeForLoupe()
+                                    strokeStarted = false
+                                }
                                 loupeFromLongPress = true
                                 activeCursorScreen = null
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -649,6 +658,10 @@ fun CanvasViewport(
                             }
                             if (ev == null) {
                                 waiting = false
+                                if (strokeStarted) {
+                                    latestOnCancelStrokeForLoupe()
+                                    strokeStarted = false
+                                }
                                 loupeFromLongPress = true
                                 activeCursorScreen = null
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -668,7 +681,10 @@ fun CanvasViewport(
                                 activeCount == 0 -> {
                                     waiting = false
                                     releasedEarly = true
-                                    if (isStrokeTool && downNorm != null) {
+                                    if (isStrokeTool && strokeStarted) {
+                                        latestOnStrokeEnd()
+                                        strokeStarted = false
+                                    } else if (isStrokeTool && downNorm != null) {
                                         latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                                         latestOnStrokeEnd()
                                     }
@@ -688,8 +704,17 @@ fun CanvasViewport(
                                         ch.consume()
                                         if (isStrokeTool && downNorm != null) {
                                             activeCursorScreen = ch.position
-                                            strokeStarted = true
-                                            latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
+                                            if (!strokeStarted) {
+                                                strokeStarted = true
+                                                strokeMoved = false
+                                                latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
+                                            }
+                                            strokeMoved = true
+                                            for (hist in ch.historical) {
+                                                screenToNorm(hist.position)?.let { (nx, ny) ->
+                                                    latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f), ch.pressure.takeIf { it > 0f } ?: 1f)
+                                                }
+                                            }
                                             screenToNorm(ch.position)?.let { (nx, ny) ->
                                                 latestOnStrokeMove(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f), ch.pressure.takeIf { it > 0f } ?: 1f)
                                             }
@@ -723,7 +748,13 @@ fun CanvasViewport(
                             }
                             if (strokeStarted && !strokeCancelledForMultitouch) {
                                 activeCursorScreen = null
-                                latestOnStrokeEnd()
+                                if (!strokeMoved) {
+                                    // Two fingers landed before the stroke moved: drop the initial dab.
+                                    latestOnCancelStrokeForLoupe()
+                                } else {
+                                    latestOnStrokeEnd()
+                                }
+                                strokeStarted = false
                             }
                             if (retouchStrokeStarted && !strokeCancelledForMultitouch) {
                                 activeCursorScreen = null
@@ -839,27 +870,35 @@ fun CanvasViewport(
                                     CanvasTool.BRUSH, CanvasTool.ERASER, CanvasTool.SMUDGE -> {
                                         ch.consume()
                                         activeCursorScreen = ch.position
-                                        // Use historical samples so fast stylus motion is not lost between MotionEvent batches.
+                                        // Historical samples keep fast stylus/finger motion intact.
+                                        // Compose does not expose historical pressure, so those samples use the
+                                        // current event pressure with a stable 1f fallback for finger/mouse.
                                         for (hist in ch.historical) {
                                             screenToNorm(hist.position)?.let { (nx, ny) ->
                                                 val hx = nx.coerceIn(0f, 1f)
                                                 val hy = ny.coerceIn(0f, 1f)
+                                                val hp = ch.pressure.takeIf { it > 0f } ?: 1f
                                                 if (!strokeStarted) {
                                                     strokeStarted = true
-                                                    latestOnStrokeStart(hx, hy, 1f)
+                                                    strokeMoved = false
+                                                    latestOnStrokeStart(hx, hy, hp)
                                                 } else {
-                                                    latestOnStrokeMove(hx, hy, 1f)
+                                                    strokeMoved = true
+                                                    latestOnStrokeMove(hx, hy, hp)
                                                 }
                                             }
                                         }
                                         screenToNorm(ch.position)?.let { (nx, ny) ->
                                             val cx = nx.coerceIn(0f, 1f)
                                             val cy = ny.coerceIn(0f, 1f)
+                                            val cp = ch.pressure.takeIf { it > 0f } ?: 1f
                                             if (!strokeStarted) {
                                                 strokeStarted = true
-                                                latestOnStrokeStart(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
+                                                strokeMoved = false
+                                                latestOnStrokeStart(cx, cy, cp)
                                             } else {
-                                                latestOnStrokeMove(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
+                                                strokeMoved = true
+                                                latestOnStrokeMove(cx, cy, cp)
                                             }
                                         }
                                     }

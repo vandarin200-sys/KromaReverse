@@ -4,21 +4,18 @@ import android.graphics.Canvas
 import com.example.engine.model.BrushTipPreset
 
 /**
- * Dedicated, allocation-light eraser rasterization path.
+ * Dedicated eraser rasterization path.
  *
- * Erasing reuses the shared [BrushEngine] geometry but always runs with
- * [BrushEngine.drawSegment]'s eraser mode (DST_OUT alpha compositing) and a
- * single reusable [BrushEngine.BrushContext] so repeated segments do not
- * allocate Paint/Path/Rect objects.
+ * Erasing never paints white. It uses PorterDuff DST_OUT (alpha erasing) on the active layer's
+ * working bitmap, so pixels become transparent and layers below stay untouched. Every call takes
+ * the stroke session's reusable [BrushEngine.BrushContext]; no Paint/Path/Rect is allocated per
+ * segment and there is no shared mutable context between threads.
  */
 object EraserEngine {
-
-    private val reusableContext = BrushEngine.BrushContext()
 
     fun drawSegment(
         canvas: Canvas,
         preset: BrushTipPreset,
-        colorArgb: Int,
         opacity: Float,
         hardness: Float,
         spacing: Float,
@@ -28,14 +25,14 @@ object EraserEngine {
         y0: Float,
         x1: Float,
         y1: Float,
-        widthFactor: Float = 1f,
         alphaLock: Boolean = false,
-        seedOffset: Double = 0.0
+        seedOffset: Double = 0.0,
+        context: BrushEngine.BrushContext
     ) {
         BrushEngine.drawSegment(
             canvas = canvas,
             preset = preset,
-            colorArgb = colorArgb,
+            colorArgb = 0,
             opacity = opacity,
             hardness = hardness,
             spacing = spacing,
@@ -45,11 +42,11 @@ object EraserEngine {
             y0 = y0,
             x1 = x1,
             y1 = y1,
-            widthFactor = widthFactor,
+            widthFactor = 1f,
             isEraser = true,
             alphaLock = alphaLock,
             seedOffset = seedOffset,
-            context = reusableContext
+            context = context
         )
     }
 }

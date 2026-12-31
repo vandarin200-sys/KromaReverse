@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -20,33 +21,71 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Shared real Android Canvas brush renderer used for BOTH live painting on document layers
- * AND rendering silky smooth ibisPaint-style S-curve preview strips inside the Brush Picker.
+ * Allocation-light Android Canvas brush tip renderer used by live painting, the new stroke
+ * pipeline, and the Brush Picker preview strips.
  *
- * Eliminates the old "polka-dot" rendering by using continuous sub-pixel interpolation,
- * tapered widths, angled calligraphy/flat nibs, multi-bristle impasto lanes, smooth radial
- * airbrush gradients, organic pencil/charcoal grain, wet watercolor edge pooling, and
- * twin-line parallel pens.
+ * Every temporary [Paint], [RectF] and gradient lives in a reusable [BrushContext]. Painting a
+ * segment creates no Paint, Path, Rect or Shader objects while brush parameters stay the same.
  */
 object BrushEngine {
 
-    /**
-     * Paints one continuous segment from ([x0], [y0]) to ([x1], [y1]) onto [canvas].
-     *
-     * [widthFactor] smoothly scales the nib thickness (used for start/end tapering in previews
-     * and dynamic fast/slow strokes).
-     */
+    /** Reusable scratch objects for one rendering thread/session. */
     class BrushContext {
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val paintA = Paint(Paint.ANTI_ALIAS_FLAG)
+        val paintB = Paint(Paint.ANTI_ALIAS_FLAG)
+        val paintC = Paint(Paint.ANTI_ALIAS_FLAG)
         val path = Path()
         val rect = RectF()
-        var blurMaskFilter: BlurMaskFilter? = null
+        val oval = RectF()
+        val nibRect = RectF()
+        private val dstOut = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        private val srcAtop = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        private val gradientMatrix = Matrix()
+        private var cachedShader: RadialGradient? = null
+        private var keyA = Int.MIN_VALUE
+        private var keyB = Int.MIN_VALUE
+        private var keyC = Int.MIN_VALUE
+        private var keyD = Int.MIN_VALUE
+        private var keyE = Float.NaN
+        private var keyF = Float.NaN
+        private var keyG = Float.NaN
+
         fun reset() {
             basePaint.reset()
             basePaint.isAntiAlias = true
+            paintA.reset()
+            paintA.isAntiAlias = true
+            paintB.reset()
+            paintB.isAntiAlias = true
+            paintC.reset()
+            paintC.isAntiAlias = true
             path.reset()
             rect.setEmpty()
-            blurMaskFilter = null
+            oval.setEmpty()
+            nibRect.setEmpty()
+        }
+
+        fun eraserXfer(): PorterDuffXfermode = dstOut
+        fun alphaLockXfer(): PorterDuffXfermode = srcAtop
+
+        /** Returns a reused radial gradient centered at [cx],[cy] that spans [radius]. */
+        fun radial(cx: Float, cy: Float, radius: Float, c0: Int, c1: Int, c2: Int, midStop: Float): Shader {
+            if (cachedShader == null || keyA != c0 || keyB != c1 || keyC != c2 || keyD != radius.toRawBits() ||
+                keyE != midStop || keyF != radius
+            ) {
+                cachedShader = RadialGradient(
+                    0f, 0f, radius,
+                    intArrayOf(c0, c1, c2),
+                    floatArrayOf(0f, midStop, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                keyA = c0; keyB = c1; keyC = c2; keyD = radius.toRawBits()
+                keyE = midStop; keyF = radius; keyG = cx
+            }
+            gradientMatrix.setTranslate(cx, cy)
+            cachedShader?.setLocalMatrix(gradientMatrix)
+            return cachedShader!!
         }
     }
 
@@ -75,26 +114,24 @@ object BrushEngine {
         val r = Color.red(colorArgb)
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
+        val hard = hardness.coerceIn(0.05f, 1f)
 
         val basePaint = context.basePaint.apply {
             reset()
             isAntiAlias = true
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
             isDither = true
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             this.strokeWidth = w
             if (isEraser) {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                xfermode = context.eraserXfer()
                 color = Color.argb(alphaInt, 0, 0, 0)
-                if (hardness < 0.85f) {
-                    maskFilter = BlurMaskFilter((w * 0.35f * (1f - hardness * 0.65f)).coerceAtLeast(1.2f), BlurMaskFilter.Blur.NORMAL)
+                if (hard < 0.85f) {
+                    maskFilter = BlurMaskFilter((w * 0.35f * (1f - hard * 0.65f)).coerceAtLeast(1.2f), BlurMaskFilter.Blur.NORMAL)
                 }
             } else {
                 color = Color.argb(alphaInt, r, g, b)
-                if (alphaLock && !isEraser) {
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-                }
+                if (alphaLock) xfermode = context.alphaLockXfer()
             }
         }
 
@@ -107,8 +144,8 @@ object BrushEngine {
             BrushStyleKind.MAPPING_PEN,
             BrushStyleKind.TAPER_PEN -> {
                 basePaint.style = Paint.Style.STROKE
-                if (hardness < 0.88f) {
-                    basePaint.maskFilter = BlurMaskFilter((w * 0.24f * (1f - hardness)).coerceAtLeast(0.8f), BlurMaskFilter.Blur.NORMAL)
+                if (hard < 0.88f) {
+                    basePaint.maskFilter = BlurMaskFilter((w * 0.24f * (1f - hard)).coerceAtLeast(0.8f), BlurMaskFilter.Blur.NORMAL)
                 }
                 if (dist < 0.5f) {
                     basePaint.style = Paint.Style.FILL
@@ -119,9 +156,11 @@ object BrushEngine {
             }
 
             BrushStyleKind.BLEED_PEN -> {
-                // Soft feathering ink halo behind crisp core line
                 val bleed = preset.bleedAmount.coerceIn(0.25f, 1f)
-                val haloPaint = Paint(basePaint).apply {
+                val haloPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
+                    set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w * (1f + 0.9f * bleed)
                     color = Color.argb((alphaInt * 0.28f * bleed).toInt().coerceIn(4, 120), r, g, b)
@@ -134,11 +173,12 @@ object BrushEngine {
                     canvas.drawLine(x0, y0, x1, y1, haloPaint)
                 }
 
-                // Organic tiny edge bleed specks strictly hugging the ink line
-                val speckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val speckPaint = context.paintB.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val steps = (dist / (w * 0.55f).coerceAtLeast(2.5f)).toInt().coerceIn(1, 20)
                 for (i in 0..steps) {
@@ -154,7 +194,6 @@ object BrushEngine {
                     }
                 }
 
-                // Crisp ink core
                 basePaint.style = Paint.Style.STROKE
                 if (dist < 0.5f) {
                     basePaint.style = Paint.Style.FILL
@@ -165,20 +204,22 @@ object BrushEngine {
             }
 
             BrushStyleKind.CALLIGRAPHY -> {
-                // Continuous angled ribbon stamps (zero dots!)
                 val angle = preset.nibAngleDeg
                 val aspect = preset.aspectRatio.coerceIn(0.16f, 0.65f)
                 val step = (w * 0.12f).coerceIn(0.8f, 3.0f)
                 val steps = (dist / step).toInt().coerceIn(1, 96)
-                val nibPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val nibPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
                     color = Color.argb(alphaInt, r, g, b)
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val halfLen = w * 0.55f
                 val halfThick = (w * 0.55f * aspect).coerceAtLeast(0.9f)
-                val oval = RectF(-halfLen, -halfThick, halfLen, halfThick)
+                val oval = context.oval
+                oval.set(-halfLen, -halfThick, halfLen, halfThick)
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val px = x0 + dx * t
@@ -192,20 +233,22 @@ object BrushEngine {
             }
 
             BrushStyleKind.FLAT_BRUSH -> {
-                // Wide crisp rectangular flat nib following stroke or fixed tilt
                 val strokeAngle = if (dist > 0.6f) Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() else preset.nibAngleDeg
                 val aspect = preset.aspectRatio.coerceIn(0.22f, 0.55f)
                 val step = (w * 0.14f).coerceIn(0.9f, 3.2f)
                 val steps = (dist / step).toInt().coerceIn(1, 90)
-                val nibPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val nibPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
                     color = Color.argb((alphaInt * 0.86f).toInt().coerceIn(8, 255), r, g, b)
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val halfL = (w * 0.52f * aspect).coerceAtLeast(1.2f)
                 val halfW = w * 0.56f
-                val rect = RectF(-halfL, -halfW, halfL, halfW)
+                val rect = context.nibRect
+                rect.set(-halfL, -halfW, halfL, halfW)
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val px = x0 + dx * t
@@ -219,79 +262,76 @@ object BrushEngine {
             }
 
             BrushStyleKind.IMPASTO_BRISTLE -> {
-                // Parallel bristle lanes with rich oil/gouache thickness variation
                 val len = dist.coerceAtLeast(0.01f)
                 val nx = if (dist > 0.2f) -dy / len else 0f
                 val ny = if (dist > 0.2f) dx / len else 1f
                 val lanes = 7
-                val bristlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val bristlePaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 for (l in 0 until lanes) {
-                    val f = (l.toFloat() / (lanes - 1)) - 0.5f // -0.5..0.5
+                    val f = (l.toFloat() / (lanes - 1)) - 0.5f
                     val off = f * w * 0.78f
                     val jitter = (pseudoRand(l * 11f, seedOffset.toFloat(), 3.1) - 0.5f) * 0.25f
                     val lw = (w / lanes * (1.28f + jitter)).coerceAtLeast(1.0f)
                     val la = (alphaInt * (0.52f + (1f - kotlin.math.abs(f) * 1.1f) * 0.42f)).toInt().coerceIn(8, 255)
                     bristlePaint.strokeWidth = lw
                     bristlePaint.color = Color.argb(la, r, g, b)
-                    canvas.drawLine(
-                        x0 + nx * off, y0 + ny * off,
-                        x1 + nx * off, y1 + ny * off,
-                        bristlePaint
-                    )
+                    canvas.drawLine(x0 + nx * off, y0 + ny * off, x1 + nx * off, y1 + ny * off, bristlePaint)
                 }
             }
 
             BrushStyleKind.AIRBRUSH -> {
-                // Ultra-smooth overlapping soft radial airbrush gradient (zero banding/dots!)
-                val radius = (w * (0.62f + (1f - hardness) * 0.55f)).coerceAtLeast(2f)
+                val radius = (w * (0.62f + (1f - hard) * 0.55f)).coerceAtLeast(2f)
                 val step = (radius * 0.14f).coerceIn(1.0f, 6.0f)
                 val steps = (dist / step).toInt().coerceIn(1, 64)
-                val coreAlpha = (alphaInt * (0.14f + hardness * 0.22f)).toInt().coerceIn(4, 140)
-                val midAlpha = (coreAlpha * (0.45f + (1f - hardness) * 0.2f)).toInt().coerceIn(2, 110)
-                val airPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val coreAlpha = (alphaInt * (0.14f + hard * 0.22f)).toInt().coerceIn(4, 140)
+                val midAlpha = (coreAlpha * (0.45f + (1f - hard) * 0.2f)).toInt().coerceIn(2, 110)
+                val airPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
+                val midStop = hard.coerceIn(0.1f, 0.72f)
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val cx = x0 + dx * t
                     val cy = y0 + dy * t
-                    airPaint.shader = RadialGradient(
+                    airPaint.shader = context.radial(
                         cx, cy, radius,
-                        intArrayOf(
-                            Color.argb(coreAlpha, r, g, b),
-                            Color.argb(midAlpha, r, g, b),
-                            Color.argb(0, r, g, b)
-                        ),
-                        floatArrayOf(0f, hardness.coerceIn(0.1f, 0.72f), 1f),
-                        Shader.TileMode.CLAMP
+                        Color.argb(coreAlpha, r, g, b),
+                        Color.argb(midAlpha, r, g, b),
+                        Color.argb(0, r, g, b),
+                        midStop
                     )
                     canvas.drawCircle(cx, cy, radius, airPaint)
                 }
+                airPaint.shader = null
             }
 
             BrushStyleKind.AIRBRUSH_PARTICLE -> {
-                // Smooth soft mist core + varied-size sprayed specks
                 val radius = (w * 0.72f).coerceAtLeast(3f)
-                val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val mistPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val steps = (dist / (radius * 0.28f).coerceAtLeast(2f)).toInt().coerceIn(1, 48)
                 val spread = radius * (0.65f + scatter * 0.75f)
+                val dots = (3 + (w / 10f).toInt()).coerceIn(3, 12)
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val cx = x0 + dx * t
                     val cy = y0 + dy * t
-                    mistPaint.shader = null
-                    val dots = (3 + (w / 10f).toInt()).coerceIn(3, 12)
                     for (k in 0 until dots) {
                         val s1 = pseudoRand(cx + k * 7.3f, cy, seedOffset + i * 3.1 + k)
                         val s2 = pseudoRand(cy, cx + k * 5.9f, seedOffset + i * 1.7 + k * 2.3)
@@ -306,10 +346,11 @@ object BrushEngine {
             }
 
             BrushStyleKind.PENCIL_GRAIN -> {
-                // Continuous graphite body + micro paper-tooth grain (looks like real pencil, NEVER dotted!)
                 val grain = preset.grainStrength.coerceIn(0.25f, 1f)
-                // Soft continuous graphite undertone
-                val under = Paint(basePaint).apply {
+                val under = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
+                    set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w
                     color = Color.argb((alphaInt * 0.42f).toInt().coerceIn(8, 175), r, g, b)
@@ -322,11 +363,12 @@ object BrushEngine {
                     canvas.drawLine(x0, y0, x1, y1, under)
                 }
 
-                // Multi-fiber tooth strokes tightly clustered inside width
-                val toothPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val toothPaint = context.paintB.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val step = (w * 0.22f).coerceIn(0.9f, 2.5f)
                 val steps = (dist / step).toInt().coerceIn(1, 80)
@@ -349,12 +391,14 @@ object BrushEngine {
             }
 
             BrushStyleKind.CHARCOAL -> {
-                // Broad fibrous dry-media chalk/charcoal strokes
                 val grain = preset.grainStrength.coerceIn(0.35f, 1f)
                 val len = dist.coerceAtLeast(0.01f)
                 val nx = if (dist > 0.2f) -dy / len else 0f
                 val ny = if (dist > 0.2f) dx / len else 1f
-                val under = Paint(basePaint).apply {
+                val under = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
+                    set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w * 0.9f
                     color = Color.argb((alphaInt * 0.24f).toInt().coerceIn(6, 130), r, g, b)
@@ -362,10 +406,12 @@ object BrushEngine {
                 }
                 if (dist >= 0.4f) canvas.drawLine(x0, y0, x1, y1, under)
 
-                val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val fiberPaint = context.paintB.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 val step = (w * 0.24f).coerceIn(1.1f, 3.6f)
                 val steps = (dist / step).toInt().coerceIn(1, 64)
@@ -386,16 +432,17 @@ object BrushEngine {
             }
 
             BrushStyleKind.WATERCOLOR_WET -> {
-                // Soft translucent watercolor wash + darker capillary pigment edge
                 val radius = (w * 0.62f).coerceAtLeast(2.5f)
                 val step = (radius * 0.18f).coerceIn(1.1f, 5.0f)
                 val steps = (dist / step).toInt().coerceIn(1, 64)
                 val edgeAlpha = (alphaInt * 0.22f).toInt().coerceIn(6, 110)
                 val fillAlpha = (alphaInt * 0.13f).toInt().coerceIn(4, 85)
-                val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val washPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
@@ -403,28 +450,28 @@ object BrushEngine {
                     val cy = y0 + dy * t
                     val wobble = 0.92f + pseudoRand(cx, cy, seedOffset + i) * 0.16f
                     val cr = radius * wobble
-                    washPaint.shader = RadialGradient(
+                    washPaint.shader = context.radial(
                         cx, cy, cr,
-                        intArrayOf(
-                            Color.argb(fillAlpha, r, g, b),
-                            Color.argb(edgeAlpha, r, g, b),
-                            Color.argb(0, r, g, b)
-                        ),
-                        floatArrayOf(0f, 0.72f, 1f),
-                        Shader.TileMode.CLAMP
+                        Color.argb(fillAlpha, r, g, b),
+                        Color.argb(edgeAlpha, r, g, b),
+                        Color.argb(0, r, g, b),
+                        0.72f
                     )
                     canvas.drawCircle(cx, cy, cr, washPaint)
                 }
+                washPaint.shader = null
             }
 
             BrushStyleKind.MARKER -> {
-                // Semi-translucent crisp alcohol marker stroke (clean edges, smooth overlap!)
                 val markerAlpha = (alphaInt * 0.62f).toInt().coerceIn(12, 210)
-                val mPaint = Paint(basePaint).apply {
+                val mPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
+                    set(basePaint)
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.SQUARE
                     color = Color.argb(markerAlpha, r, g, b)
-                    if (hardness < 0.75f) {
+                    if (hard < 0.75f) {
                         maskFilter = BlurMaskFilter((w * 0.08f).coerceAtLeast(0.6f), BlurMaskFilter.Blur.NORMAL)
                     }
                 }
@@ -437,12 +484,14 @@ object BrushEngine {
             }
 
             BrushStyleKind.PARALLEL_PEN -> {
-                // Twin parallel crisp comic speed/magnet lines
                 val len = dist.coerceAtLeast(0.01f)
                 val nx = if (dist > 0.2f) -dy / len else 0f
                 val ny = if (dist > 0.2f) dx / len else 1f
                 val off = w * 0.34f
-                val linePaint = Paint(basePaint).apply {
+                val linePaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
+                    set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = (w * 0.26f).coerceAtLeast(1.1f)
                 }
@@ -451,19 +500,19 @@ object BrushEngine {
             }
 
             BrushStyleKind.SPLATTER -> {
-                // Organic varied-radius ink droplets (tiny + medium + rare large)
                 val steps = (dist / (w * 0.55f).coerceAtLeast(4f)).toInt().coerceIn(1, 32)
-                val dropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val dropPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val cx = x0 + dx * t
                     val cy = y0 + dy * t
-                    val count = 4
-                    for (k in 0 until count) {
+                    for (k in 0 until 4) {
                         val s1 = pseudoRand(cx + k * 9.1f, cy, seedOffset + i * 7.3 + k)
                         val s2 = pseudoRand(cy, cx + k * 6.7f, seedOffset + i * 3.1 + k * 5.2)
                         val s3 = pseudoRand(cx + k, cy + i, seedOffset + k * 11.7)
@@ -484,35 +533,33 @@ object BrushEngine {
                 val radius = (w * 0.9f).coerceAtLeast(4f)
                 val step = (radius * 0.18f).coerceIn(1.5f, 6f)
                 val steps = (dist / step).toInt().coerceIn(1, 48)
-                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    if (isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                val glowPaint = context.paintA.apply {
+                    reset()
+                    isAntiAlias = true
                     style = Paint.Style.FILL
-                    if (alphaLock && !isEraser) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    if (isEraser) xfermode = context.eraserXfer()
+                    else if (alphaLock) xfermode = context.alphaLockXfer()
                 }
                 for (i in 0..steps) {
                     val t = if (steps == 0) 0f else i.toFloat() / steps.toFloat()
                     val cx = x0 + dx * t
                     val cy = y0 + dy * t
-                    glowPaint.shader = RadialGradient(
+                    glowPaint.shader = context.radial(
                         cx, cy, radius,
-                        intArrayOf(
-                            Color.argb((alphaInt * 0.55f).toInt().coerceIn(10, 200), 255, 255, 255),
-                            Color.argb((alphaInt * 0.35f).toInt().coerceIn(8, 160), r, g, b),
-                            Color.argb(0, r, g, b)
-                        ),
-                        floatArrayOf(0f, 0.38f, 1f),
-                        Shader.TileMode.CLAMP
+                        Color.argb((alphaInt * 0.55f).toInt().coerceIn(10, 200), 255, 255, 255),
+                        Color.argb((alphaInt * 0.35f).toInt().coerceIn(8, 160), r, g, b),
+                        Color.argb(0, r, g, b),
+                        0.38f
                     )
                     canvas.drawCircle(cx, cy, radius, glowPaint)
                 }
+                glowPaint.shader = null
             }
         }
     }
 
     /**
-     * Renders a crisp, smooth ibisPaint-style S-curve stroke preview bitmap using the EXACT
-     * brush renderer so previews accurately show taper, nib angle, grain, bleed, airbrush glow,
-     * watercolor pooling, particles, and parallel lines.
+     * Renders a crisp S-curve preview bitmap using the same renderer as live strokes.
      */
     fun renderPreviewBitmap(
         preset: BrushTipPreset,
@@ -530,7 +577,6 @@ object BrushEngine {
         val midY = h * 0.52f
         val ampY = h * 0.25f
 
-        // Visual base stroke width mapped cleanly to the strip height
         val rawScaled = when (preset.styleKind) {
             BrushStyleKind.AIRBRUSH,
             BrushStyleKind.AIRBRUSH_PARTICLE,
@@ -552,7 +598,6 @@ object BrushEngine {
             ptsY[i] = midY - sin(t * PI.toFloat() * 2.0f) * ampY
         }
 
-        // Smooth ibisPaint S-curve taper profile
         val taper = when (preset.styleKind) {
             BrushStyleKind.TAPER_PEN,
             BrushStyleKind.BLEED_PEN,
@@ -562,6 +607,8 @@ object BrushEngine {
             else -> preset.taperAmount.coerceIn(0f, 0.85f)
         }
 
+        // One reusable context for the whole strip: no Paint allocation per segment.
+        val context = BrushContext()
         for (i in 0 until segments) {
             val t = (i + 0.5f) / segments.toFloat()
             val envelope = sin(t * PI.toFloat()).coerceIn(0f, 1f)
@@ -585,11 +632,11 @@ object BrushEngine {
                 x1 = ptsX[i + 1],
                 y1 = ptsY[i + 1],
                 widthFactor = widthFactor,
-                seedOffset = preset.id.hashCode().toDouble() * 0.001 + i * 0.37
+                seedOffset = preset.id.hashCode().toDouble() * 0.001 + i * 0.37,
+                context = context
             )
         }
 
-        // Clean tapered dot hint on tiny Mapping/Maru pen starts
         if (preset.diameterPx <= 5f && preset.styleKind == BrushStyleKind.MAPPING_PEN) {
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = inkColorArgb }
             canvas.drawPath(Path().apply { addCircle(ptsX[0], ptsY[0], 0.9f, Path.Direction.CW) }, p)

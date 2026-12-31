@@ -253,6 +253,52 @@ object RulerGeometry {
      * Expands a single bitmap-pixel line segment into all mirrored/rotated symmetry copies.
      * Each returned FloatArray has size 4: [x0, y0, x1, y1].
      */
+    inline fun forEachSymmetrySegment(
+        ruler: DrawingRulerState,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        bmpW: Float,
+        bmpH: Float,
+        action: (Float, Float, Float, Float) -> Unit
+    ) {
+        val sx = ruler.symCenterNormX * bmpW
+        val sy = ruler.symCenterNormY * bmpH
+        when (ruler.symmetryType) {
+            SymmetryRulerType.OFF -> action(x0, y0, x1, y1)
+            SymmetryRulerType.MIRROR_H -> {
+                action(x0, y0, x1, y1)
+                action(2f * sx - x0, y0, 2f * sx - x1, y1)
+            }
+            SymmetryRulerType.MIRROR_V -> {
+                action(x0, y0, x1, y1)
+                action(x0, 2f * sy - y0, x1, 2f * sy - y1)
+            }
+            SymmetryRulerType.QUAD -> {
+                action(x0, y0, x1, y1)
+                action(2f * sx - x0, y0, 2f * sx - x1, y1)
+                action(x0, 2f * sy - y0, x1, 2f * sy - y1)
+                action(2f * sx - x0, 2f * sy - y0, 2f * sx - x1, 2f * sy - y1)
+            }
+            SymmetryRulerType.RADIAL_6 -> {
+                for (i in 0 until 6) {
+                    val rad = Math.toRadians((i * 60).toDouble())
+                    val ca = cos(rad).toFloat()
+                    val sa = sin(rad).toFloat()
+                    val dx0 = x0 - sx; val dy0 = y0 - sy
+                    val dx1 = x1 - sx; val dy1 = y1 - sy
+                    action(
+                        sx + dx0 * ca - dy0 * sa,
+                        sy + dx0 * sa + dy0 * ca,
+                        sx + dx1 * ca - dy1 * sa,
+                        sy + dx1 * sa + dy1 * ca
+                    )
+                }
+            }
+        }
+    }
+
     fun expandSymmetrySegments(
         ruler: DrawingRulerState,
         x0: Float,

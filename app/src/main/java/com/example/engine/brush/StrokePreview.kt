@@ -24,15 +24,21 @@ class StrokePreview(
     private val height: Int,
     private val scale: Float
 ) {
-    private val buffers = Array(2) { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
-    private val canvases = Array(2) { Canvas(buffers[it]) }
-    private val pending = Array(2) { Rect(0, 0, width, height) }
+    // Triple buffering: the UI can still draw the frame it holds while the worker paints the next one.
+    private val buffers = Array(3) { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+    private val canvases = Array(3) { Canvas(buffers[it]) }
+    private val pending = Array(3) { Rect(0, 0, width, height) }
     private var front = 0
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
 
     fun invalidateAll() {
         pending.forEach { it.set(0, 0, width, height) }
+    }
+
+    /** Frees the preview buffers. Call only after the frame is no longer displayed. */
+    fun release() {
+        buffers.forEach { if (!it.isRecycled) it.recycle() }
     }
 
     /** Menandai area (koordinat dokumen) yang baru saja dilukis. */
@@ -48,20 +54,30 @@ class StrokePreview(
     }
 
     fun render(layerBitmap: Bitmap, alpha: Float): Bitmap {
-        val back = 1 - front
+        val back = (front + 1) % buffers.size
         val dirty = pending[back]
         if (!dirty.isEmpty) {
             val canvas = canvases[back]
-            canvas.save()
-            canvas.clipRect(dirty)
-            canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-            below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-            layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-            matrix.setScale(scale, scale)
-            canvas.drawBitmap(layerBitmap, matrix, layerPaint)
-            above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-            canvas.restore()
-            dirty.setEmpty()
+            if (dirty.left == 0 && dirty.top == 0 && dirty.right == width && dirty.bottom == height) {
+                canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                matrix.setScale(scale, scale)
+                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
+                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                dirty.setEmpty()
+            } else {
+                canvas.save()
+                canvas.clipRect(dirty)
+                canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                matrix.setScale(scale, scale)
+                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
+                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                canvas.restore()
+                dirty.setEmpty()
+            }
         }
         front = back
         return buffers[back]
