@@ -151,4 +151,29 @@ class BrushStrokeViewModelTest {
         assertEquals("undo restores erased pixels", Color.WHITE,
             vm.uiState.value.document!!.layers.first { it.kind == LayerKind.RASTER }.bitmap!!.getPixel(32, 32))
     }
+
+    @Test
+    fun backToBackStrokesAreBothKeptAndUndoOneByOne() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = KromaViewModel(app)
+        vm.createBlankProject(96, 96, "RapidStrokeTest")
+        shadowOf(Looper.getMainLooper()).idle()
+        fun bitmap() = vm.uiState.value.document!!.layers.first { it.kind == LayerKind.RASTER }.bitmap!!
+
+        // Goresan kedua dimulai sebelum goresan pertama sempat ter-commit.
+        for (y in listOf(0.25f, 0.75f)) {
+            vm.beginBrushStroke(0.1f, y, 1f)
+            vm.continueBrushStroke(0.9f, y, 1f)
+            vm.endBrushStroke()
+        }
+        assertTrue(pump(vm) { vm.uiState.value.historyEntries.size == 3 })
+        assertNotEquals(Color.WHITE, bitmap().getPixel(48, 24))
+        assertNotEquals(Color.WHITE, bitmap().getPixel(48, 72))
+
+        assertTrue(vm.undo())
+        assertNotEquals(Color.WHITE, bitmap().getPixel(48, 24))
+        assertEquals(Color.WHITE, bitmap().getPixel(48, 72))
+        assertTrue(vm.undo())
+        assertEquals(0, countNonWhite(bitmap()))
+    }
 }

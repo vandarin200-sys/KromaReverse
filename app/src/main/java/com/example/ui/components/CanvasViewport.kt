@@ -46,7 +46,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +72,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -125,31 +125,6 @@ class CanvasGestureController {
 }
 
 /**
- * Titik goresan langsung di UI thread (koordinat dokumen 0..1) untuk tinta live
- * sebelum bitmap dari worker siap. Version memicu redraw fase gambar saja.
- */
-private class LiveInkBuffer {
-    val xs = ArrayList<Float>(64)
-    val ys = ArrayList<Float>(64)
-    var version by mutableIntStateOf(0)
-    var active by mutableStateOf(false)
-
-    fun begin() {
-        xs.clear(); ys.clear(); active = true; version++
-    }
-
-    fun add(nx: Float, ny: Float) {
-        xs.add(nx); ys.add(ny); version++
-    }
-
-    fun end() {
-        if (active || xs.isNotEmpty()) {
-            active = false; xs.clear(); ys.clear(); version++
-        }
-    }
-}
-
-/**
  * Advanced GPU-accelerated studio canvas engine supporting:
  * - Finger-anchored pinch-to-zoom (0.15x .. 32x) & two-finger pan
  * - Single-finger Hand Tool pan at any zoom level & dedicated Zoom Tool scrubbing
@@ -165,6 +140,7 @@ fun CanvasViewport(
     beforeBitmap: Bitmap?,
     highResTileSource: Bitmap? = null,
     liveFrame: () -> Bitmap? = { null },
+    liveInk: () -> List<com.example.engine.brush.LiveInkStroke> = { emptyList() },
     diffMetrics: PixelDiffMetrics?,
     activeTool: CanvasTool,
     compareSplitEnabled: Boolean,
@@ -248,7 +224,6 @@ fun CanvasViewport(
     var activeCursorScreen by remember { mutableStateOf<Offset?>(null) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
-    val liveInk = remember { LiveInkBuffer() }
 
     // Only run the marching-ants animation when an actual selection or drag marquee exists
     val needsAnts = selectionState != null || lassoNormPoints.size >= 2 || dragRectStartNorm != null
@@ -643,8 +618,6 @@ fun CanvasViewport(
                         if (downInsideDoc && downNorm != null) {
                             strokeStarted = true
                             strokeMoved = false
-                            liveInk.begin()
-                            liveInk.add(downNorm.first, downNorm.second)
                             latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                         }
                     } else if (!downConsumedByOverlay && !isDraggingSplit && toolAtDown == CanvasTool.REMOVE) {
@@ -719,7 +692,6 @@ fun CanvasViewport(
                                 activeCount == 0 -> {
                                     waiting = false
                                     releasedEarly = true
-                                    liveInk.end()
                                     if (isStrokeTool && strokeStarted) {
                                         latestOnStrokeEnd()
                                         strokeStarted = false
@@ -746,8 +718,6 @@ fun CanvasViewport(
                                             if (!strokeStarted) {
                                                 strokeStarted = true
                                                 strokeMoved = false
-                                                liveInk.begin()
-                                                liveInk.add(downNorm.first, downNorm.second)
                                                 latestOnStrokeStart(downNorm.first, downNorm.second, down.pressure.takeIf { it > 0f } ?: 1f)
                                             }
                                             strokeMoved = true
@@ -755,14 +725,12 @@ fun CanvasViewport(
                                                 screenToNorm(hist.position)?.let { (nx, ny) ->
                                                     val hx = nx.coerceIn(0f, 1f)
                                                     val hy = ny.coerceIn(0f, 1f)
-                                                    liveInk.add(hx, hy)
                                                     latestOnStrokeMove(hx, hy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                                 }
                                             }
                                             screenToNorm(ch.position)?.let { (nx, ny) ->
                                                 val cx = nx.coerceIn(0f, 1f)
                                                 val cy = ny.coerceIn(0f, 1f)
-                                                liveInk.add(cx, cy)
                                                 latestOnStrokeMove(cx, cy, ch.pressure.takeIf { it > 0f } ?: 1f)
                                             }
                                         } else if (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND) {
@@ -795,7 +763,6 @@ fun CanvasViewport(
                             }
                             if (strokeStarted && !strokeCancelledForMultitouch) {
                                 activeCursorScreen = null
-                                liveInk.end()
                                 if (!strokeMoved) {
                                     // Two fingers landed before the stroke moved: drop the initial dab.
                                     latestOnCancelStrokeForLoupe()
@@ -929,12 +896,9 @@ fun CanvasViewport(
                                                 if (!strokeStarted) {
                                                     strokeStarted = true
                                                     strokeMoved = false
-                                                    liveInk.begin()
-                                                    liveInk.add(hx, hy)
                                                     latestOnStrokeStart(hx, hy, hp)
                                                 } else {
                                                     strokeMoved = true
-                                                    liveInk.add(hx, hy)
                                                     latestOnStrokeMove(hx, hy, hp)
                                                 }
                                             }
@@ -946,12 +910,9 @@ fun CanvasViewport(
                                             if (!strokeStarted) {
                                                 strokeStarted = true
                                                 strokeMoved = false
-                                                liveInk.begin()
-                                                liveInk.add(cx, cy)
                                                 latestOnStrokeStart(cx, cy, cp)
                                             } else {
                                                 strokeMoved = true
-                                                liveInk.add(cx, cy)
                                                 latestOnStrokeMove(cx, cy, cp)
                                             }
                                         }
@@ -1065,7 +1026,6 @@ fun CanvasViewport(
                     } else if (strokeStarted && !strokeCancelledForMultitouch) {
                         latestOnStrokeEnd()
                     }
-                    liveInk.end()
                     if (maxPointers == 1 && !strokeCancelledForMultitouch && !retouchStrokeStarted && pendingRetouchStartNorm != null && totalMoved < retouchSlopPx) {
                         val (sx, sy) = pendingRetouchStartNorm!!
                         when (toolAtDown) {
@@ -1360,29 +1320,16 @@ fun CanvasViewport(
                     )
                 }
 
-                // Live ink overlay: draws the stroke path straight on the UI thread so ink
-                // follows the finger before the worker bitmap arrives. When a worker frame is
-                // present, only the newest tail is drawn to avoid double-thick ink.
-                @Suppress("UNUSED_VARIABLE") val inkVersion = liveInk.version
-                if (liveInk.active && activeTool == CanvasTool.BRUSH && !brushMaskMode && liveInk.xs.isNotEmpty()) {
-                    val count = liveInk.xs.size
-                    val tail = if (live != null) 24 else count
-                    val startIdx = (count - tail).coerceAtLeast(0)
-                    val inkColor = Color(brushColor).copy(alpha = brushOpacity.coerceIn(0.05f, 1f))
-                    val inkWidth = (brushSizePx.coerceAtLeast(1f) * docRect.width / docW.coerceAtLeast(1)).coerceAtLeast(1f)
-                    fun sx(i: Int) = docRect.left + liveInk.xs[i] * docRect.width
-                    fun sy(i: Int) = docRect.top + liveInk.ys[i] * docRect.height
-                    if (count - startIdx >= 2) {
-                        val inkPath = Path()
-                        inkPath.moveTo(sx(startIdx), sy(startIdx))
-                        for (i in startIdx + 1 until count) inkPath.lineTo(sx(i), sy(i))
-                        drawPath(
-                            path = inkPath,
-                            color = inkColor,
-                            style = Stroke(width = inkWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                    } else {
-                        drawCircle(inkColor, radius = inkWidth * 0.5f, center = Offset(sx(startIdx), sy(startIdx)))
+                // Tinta goresan yang belum masuk gambar gabungan, mengikuti jari tanpa jeda.
+                liveInk().forEach { ink ->
+                    drawIntoCanvas { composeCanvas ->
+                        val native = composeCanvas.nativeCanvas
+                        native.save()
+                        native.translate(docRect.left, docRect.top)
+                        native.scale(docRect.width / ink.docWidth, docRect.height / ink.docHeight)
+                        native.clipRect(0f, 0f, ink.docWidth.toFloat(), ink.docHeight.toFloat())
+                        ink.draw(native)
+                        native.restore()
                     }
                 }
 

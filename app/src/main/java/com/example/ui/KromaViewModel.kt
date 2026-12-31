@@ -386,26 +386,33 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         data class Sample(val x: Float, val y: Float, val pressure: Float) : StrokeCmd
         data object End : StrokeCmd
     }
-    private var strokeCommands: kotlinx.coroutines.channels.Channel<StrokeCmd>? = null
+    /** Satu goresan piksel. Goresan diproses berurutan agar tidak saling menimpa. */
+    private class StrokeRun(
+        val seq: Int,
+        val docId: String,
+        val layerId: String,
+        val params: com.example.engine.brush.StrokeParams,
+        val commands: kotlinx.coroutines.channels.Channel<StrokeCmd>,
+        val ink: com.example.engine.brush.LiveInkStroke?
+    ) {
+        @Volatile var cancelled = false
+        var source: Bitmap? = null
+    }
+    private var activeStroke: StrokeRun? = null
     private var strokeWorkerJob: kotlinx.coroutines.Job? = null
-    @Volatile private var strokeGeneration: Int = 0
-    @Volatile private var strokeActive: Boolean = false
-    @Volatile private var strokeCancelled: Boolean = false
-    @Volatile private var strokeDocId: String? = null
-    @Volatile private var strokeLayerId: String? = null
-    @Volatile private var strokeSourceBitmap: Bitmap? = null
+    @Volatile private var strokeSeq: Int = 0
+    private var committedStrokeSeq: Int = 0
+    private var eraserRevealCache: Pair<List<Any?>, Bitmap>? = null
+    private var eraserRevealJob: Pair<List<Any?>, kotlinx.coroutines.Job>? = null
+    /** Tinta yang belum masuk ke gambar gabungan; digambar langsung oleh kanvas. */
+    val liveInk = androidx.compose.runtime.mutableStateListOf<com.example.engine.brush.LiveInkStroke>()
     private val strokeMainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val pendingStrokeFrame = java.util.concurrent.atomic.AtomicReference<StrokeFrame?>(null)
     private val strokeFramePosted = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** Frame pratinjau selama menggores; dibaca langsung oleh kanvas tanpa menyusun ulang layar. */
     data class StrokeFrame(val docId: String, val bitmap: Bitmap)
     val strokeFrame = androidx.compose.runtime.mutableStateOf<StrokeFrame?>(null)
-    private class StrokePreviewEntry(
-        val preview: com.example.engine.brush.StrokePreview,
-        var needsFullRedraw: Boolean = true
-    )
-    private var strokePreviewCache: Pair<List<Any?>, StrokePreviewEntry>? = null
+    private var strokePreviewCache: Pair<List<Any?>, com.example.engine.brush.StrokePreview>? = null
     private var strokePreviewJob: kotlinx.coroutines.Job? = null
     private var lastLivePreviewMs: Long = 0L
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
@@ -1029,7 +1036,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             var latestProjects = state.recentProjects
             val cleared = mutableMapOf<String, Boolean>()
             try {
-                for (d in dirtyDocs) {
+                strokeWorkerJob?.join()
+                val latest = _uiState.value
+                val docsToSave = latest.openDocuments.filter { latest.dirtyFlags[it.id] == true }
+                docsToSave.forEach { sessionDocCache[it.id] = it }
+                for (d in docsToSave) {
                     val preview = if (d.id == activeDoc?.id) activePreview else d.referenceComposite
                     val saved = withContext(Dispatchers.IO) {
                         runCatching { ProjectRepository.saveSnapshot(getApplication(), d, preview) }.getOrNull()
@@ -1365,6 +1376,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         isLivePreview: Boolean = false
     ) {
         renderJob?.cancel()
+        // Gambar gabungan ini memuat semua goresan yang sudah ter-commit sampai titik ini.
+        val includedStrokeSeq = committedStrokeSeq
         liveRenderInFlight = isLivePreview
         if (!isLivePreview) pendingLiveDoc = null
         renderJob = viewModelScope.launch {
@@ -1407,8 +1420,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         captureTimelapseFrameIfDue(doc.id, result.first)
                     }
                 }
-                // Hasil gabungan penuh menggantikan frame goresan, kecuali goresan baru sedang berjalan.
-                if (strokeCommands == null && !strokeActive) strokeFrame.value = null
+                // Hasil gabungan menggantikan tinta dan frame goresan yang sudah termuat.
+                liveInk.removeAll { it.seq <= includedStrokeSeq }
+                if (activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
+                    strokeFrame.value = null
+                }
                 _uiState.update {
                     it.copy(
                         renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
@@ -1556,6 +1572,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTool(tool: CanvasTool) {
         if (tool != CanvasTool.PAN) commitFreeTransform()
         if (tool != CanvasTool.BRUSH && tool != CanvasTool.ERASER && tool != CanvasTool.SMUDGE) strokePreviewCache = null
+        if (tool != CanvasTool.ERASER) {
+            eraserRevealCache = null
+        } else {
+            _uiState.value.document?.let { doc ->
+                _uiState.value.selectedLayerId?.let { attachEraserReveal(null, doc, it) }
+            }
+        }
         cancelStudioFilterIfActive(showFeedback = false)
         val resolvedTool = when (tool) {
             CanvasTool.HAND, CanvasTool.ZOOM -> CanvasTool.PAN
@@ -2579,10 +2602,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             paintMaskSegment(sx, sy, sx, sy)
             return
         }
-        // Snapshot undo once per stroke before modifying pixels
+        // Riwayat undo dicatat saat commit, sehingga goresan yang batal tidak meninggalkan jejak.
         val targetDoc = ensurePaintableLayer(doc, state.selectedLayerId)
-        pushHistory(doc)
-        strokeUndoRecorded = true
         val selectedId = _uiState.value.selectedLayerId
         val targetIdx = targetDoc.layers.indexOfFirst { it.id == selectedId && it.kind == LayerKind.RASTER }
             .takeIf { it >= 0 }
@@ -2608,35 +2629,28 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             ruler = state.drawingRuler,
             stabilizer = state.brushStabilizer
         )
-        // Place cropped or transformed layer pixels in document space before painting, so the
-        // working bitmap is always document-sized and the layer transform can be reset on commit.
-        val originalBitmap = layer.bitmap
-        val baseBitmap = if (originalBitmap != null && !originalBitmap.isRecycled) {
-            com.example.engine.retouch.FreeTransformRenderer.materialize(
-                layer, originalBitmap, targetDoc.width, targetDoc.height
-            )
-        } else originalBitmap
-        val session = com.example.engine.brush.BrushStrokeSession(
-            params, baseBitmap, sourceOwned = baseBitmap !== originalBitmap
-        )
-        // Stop any leftover worker before starting a new stroke generation.
-        // Keep the previous preview frame visible until the new stroke's first frame is ready.
-        strokeCancelled = true
-        strokeCommands?.close()
-        strokeWorkerJob?.cancel()
-        strokeGeneration++
-        val generation = strokeGeneration
-        strokeCancelled = false
-        strokeActive = true
-        strokeDocId = targetDoc.id
-        strokeLayerId = layer.id
-        strokeSourceBitmap = layer.bitmap
-        val channel = kotlinx.coroutines.channels.Channel<StrokeCmd>(capacity = kotlinx.coroutines.channels.Channel.UNLIMITED)
-        strokeCommands = channel
-        strokeWorkerJob = viewModelScope.launch(brushStrokeDispatcher) {
-            runStrokeWorker(session, channel, generation)
+        activeStroke?.let { endBrushStroke() }
+        val seq = ++strokeSeq
+        var ink: com.example.engine.brush.LiveInkStroke? = null
+        if (layer.visible && com.example.engine.brush.LiveInkStroke.supports(params)) {
+            ink = com.example.engine.brush.LiveInkStroke(seq, targetDoc.id, params, layer.opacity * layer.fill)
+            ink.begin(sx, sy, p)
+            if (params.isEraser) attachEraserReveal(ink, targetDoc, layer.id)
+            liveInk.add(ink)
+            strokeFrame.value = null
         }
-        channel.trySend(StrokeCmd.Sample(sx, sy, p))
+        val run = StrokeRun(
+            seq, targetDoc.id, layer.id, params,
+            kotlinx.coroutines.channels.Channel(capacity = kotlinx.coroutines.channels.Channel.UNLIMITED),
+            ink
+        )
+        activeStroke = run
+        run.commands.trySend(StrokeCmd.Sample(sx, sy, p))
+        val previous = strokeWorkerJob
+        strokeWorkerJob = viewModelScope.launch(brushStrokeDispatcher) {
+            previous?.join()
+            runStrokeWorker(run)
+        }
     }
 
     /** Continues the active stroke smoothly from the previous normalized point. */
@@ -2669,42 +2683,38 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             paintMaskSegment(prev.first, prev.second, cx, cy)
             return
         }
-        // Input handling on the UI thread is a single non-blocking send. Geometry, stabilizer,
-        // ruler snapping and painting all run on the stroke worker.
-        strokeCommands?.trySend(StrokeCmd.Sample(rawX, rawY, pressure.coerceIn(0.05f, 1f)))
+        // Tinta diperbarui langsung; pengecatan bitmap berjalan di worker.
+        val run = activeStroke ?: return
+        val p = pressure.coerceIn(0.05f, 1f)
+        run.ink?.add(rawX, rawY, p)
+        run.commands.trySend(StrokeCmd.Sample(rawX, rawY, p))
     }
 
-    /** Finalizes the active stroke and triggers a crisp immediate composite refresh. */
+    /** Menutup goresan; worker mengecat dan meng-commit di belakang. */
     fun endBrushStroke() {
-        val channel = strokeCommands
-        if (channel != null) {
-            channel.trySend(StrokeCmd.End)
-            channel.close()
+        activeStroke?.let { run ->
+            run.ink?.finish()
+            run.commands.trySend(StrokeCmd.End)
+            run.commands.close()
         }
-        strokeCommands = null
-        strokeWorkerJob = null
+        activeStroke = null
         lastStrokeNorm = null
         strokeAnchorNorm = null
         strokeUndoRecorded = false
         smudgeSampleColor = Color.TRANSPARENT
         brushStabilizerEngine.clear()
-        // The worker commits once, composites once and then clears the preview frame.
     }
 
-    /** Stops the worker without committing. The caller decides whether to roll back history. */
+    /** Membatalkan goresan yang sedang berjalan tanpa commit. */
     private fun abortStrokeWorker() {
-        strokeCancelled = true
-        strokeCommands?.close()
-        strokeCommands = null
-        strokeWorkerJob?.cancel()
-        strokeWorkerJob = null
-        strokeActive = false
-        strokePreviewCache?.second?.needsFullRedraw = true
+        activeStroke?.let { run ->
+            run.cancelled = true
+            run.commands.close()
+            run.ink?.let { liveInk.remove(it) }
+        }
+        activeStroke = null
         pendingStrokeFrame.set(null)
         strokeFrame.value = null
-        strokeDocId = null
-        strokeLayerId = null
-        strokeSourceBitmap = null
     }
 
     private fun rollbackInitialStroke() {
@@ -2770,13 +2780,29 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun runStrokeWorker(
-        session: com.example.engine.brush.BrushStrokeSession,
-        channel: kotlinx.coroutines.channels.Channel<StrokeCmd>,
-        generation: Int
+        run: StrokeRun
     ) {
+        if (run.cancelled) return
+        val channel = run.commands
+        // Ambil bitmap layer setelah goresan sebelumnya ter-commit.
+        val startLayer = _uiState.value.openDocuments.firstOrNull { it.id == run.docId }
+            ?.layers?.firstOrNull { it.id == run.layerId }
+        val original = startLayer?.bitmap?.takeIf { !it.isRecycled }
+        run.source = startLayer?.bitmap
+        // Layer yang terpotong/bergeser diletakkan di posisi aslinya, bukan diregangkan.
+        val base = if (startLayer != null && original != null) {
+            com.example.engine.retouch.FreeTransformRenderer.materialize(
+                startLayer, original, run.params.docWidth, run.params.docHeight
+            )
+        } else original
+        if (startLayer == null) {
+            withContext(Dispatchers.Main.immediate) { run.ink?.let { liveInk.remove(it) } }
+            return
+        }
+        val session = com.example.engine.brush.BrushStrokeSession(run.params, base, sourceOwned = base !== original)
         var started = false
         var finished = false
-        var previewPrepared = false
+        var previewPrepared = run.ink != null
         var preview: com.example.engine.brush.StrokePreview? = null
         val dirty = android.graphics.RectF()
         var lastFallbackMs = 0L
@@ -2806,26 +2832,26 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     session.finish()
                     finished = true
                 }
-                if (started) {
+                if (started && run.ink == null && !run.cancelled) {
                     if (!previewPrepared) {
                         previewPrepared = true
                         preview = prepareStrokePreview()
                     }
                     val hasDirty = session.takeDirty(dirty)
                     val state = _uiState.value
-                    val doc = state.document?.takeIf { it.id == strokeDocId }
-                    val layer = doc?.layers?.firstOrNull { it.id == strokeLayerId }
+                    val doc = state.document?.takeIf { it.id == run.docId }
+                    val layer = doc?.layers?.firstOrNull { it.id == run.layerId }
                     val working = session.workingBitmap
                     if (hasDirty && doc != null && layer != null && working != null && !working.isRecycled) {
                         val live = preview
                         if (live != null) {
                             live.markDirty(dirty)
-                            publishStrokeFrame(generation, StrokeFrame(doc.id, live.render(working, layer.opacity * layer.fill)))
+                            publishStrokeFrame(run, StrokeFrame(doc.id, live.render(working, layer.opacity * layer.fill)))
                         } else {
                             val now = System.currentTimeMillis()
                             if (now - lastFallbackMs >= 8L || end) {
                                 lastFallbackMs = now
-                                renderFallbackStrokeFrame(generation, doc, layer.id, working)
+                                renderFallbackStrokeFrame(run, doc, layer.id, working)
                             }
                         }
                     }
@@ -2833,12 +2859,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (end) break@loop
             }
             coroutineContext.ensureActive()
-            if (!strokeCancelled && started) {
+            if (!run.cancelled && started) {
                 if (!finished) {
                     session.finish()
                     finished = true
                 }
-                commitStroke(session, generation)
+                commitStroke(session, run)
             }
         } finally {
             session.dispose()
@@ -2846,14 +2872,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Posts one preview frame to the main thread, coalescing bursts to at most one pending frame. */
-    private fun publishStrokeFrame(generation: Int, frame: StrokeFrame) {
-        if (generation != strokeGeneration || strokeCancelled) return
+    private fun publishStrokeFrame(run: StrokeRun, frame: StrokeFrame) {
+        if (run.cancelled || run.seq != strokeSeq) return
         pendingStrokeFrame.set(frame)
         if (strokeFramePosted.compareAndSet(false, true)) {
             strokeMainHandler.postAtFrontOfQueue {
                 strokeFramePosted.set(false)
                 val next = pendingStrokeFrame.getAndSet(null) ?: return@postAtFrontOfQueue
-                if (generation == strokeGeneration && strokeActive && !strokeCancelled) {
+                if (!run.cancelled && run.seq == strokeSeq && committedStrokeSeq < run.seq) {
                     strokeFrame.value = next
                 }
             }
@@ -2862,7 +2888,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Full composite fallback for documents where below/above split is not possible. */
     private suspend fun renderFallbackStrokeFrame(
-        generation: Int,
+        run: StrokeRun,
         doc: KromaDocument,
         layerId: String,
         working: Bitmap
@@ -2886,54 +2912,90 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             )
             if (bmp.isRecycled) return
-            publishStrokeFrame(generation, StrokeFrame(doc.id, bmp))
+            publishStrokeFrame(run, StrokeFrame(doc.id, bmp))
         } catch (e: OutOfMemoryError) {
         }
     }
 
     /** Commits the working bitmap once, on the main thread, as a single document update. */
-    private suspend fun commitStroke(session: com.example.engine.brush.BrushStrokeSession, generation: Int) {
+    private suspend fun commitStroke(session: com.example.engine.brush.BrushStrokeSession, run: StrokeRun) {
         val working = session.takeWorkingBitmap() ?: return
         withContext(Dispatchers.Main.immediate) {
-            if (generation != strokeGeneration || strokeCancelled || !strokeActive) {
+            val doc = _uiState.value.openDocuments.firstOrNull { it.id == run.docId }
+            val idx = doc?.layers?.indexOfFirst { it.id == run.layerId && it.kind == LayerKind.RASTER } ?: -1
+            if (run.cancelled || doc == null || idx < 0 || doc.layers[idx].bitmap !== run.source) {
                 if (!working.isRecycled) working.recycle()
+                run.ink?.let { liveInk.remove(it) }
+                if (activeStroke == null) strokeFrame.value = null
                 return@withContext
             }
-            val state = _uiState.value
-            val doc = state.document?.takeIf { it.id == strokeDocId }
-            val layerId = strokeLayerId
-            val expectedSource = strokeSourceBitmap
-            if (doc == null || layerId == null) {
-                if (!working.isRecycled) working.recycle()
-                strokeActive = false
-                return@withContext
-            }
-            val idx = doc.layers.indexOfFirst { it.id == layerId && it.kind == LayerKind.RASTER }
-            if (idx < 0 || doc.layers[idx].bitmap !== expectedSource) {
-                if (!working.isRecycled) working.recycle()
-                strokeActive = false
-                strokeFrame.value = null
-                return@withContext
-            }
+            pushHistory(doc)
             val updatedLayers = doc.layers.toMutableList()
             updatedLayers[idx] = doc.layers[idx].copy(
                 bitmap = working, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f
             )
             val updatedDoc = doc.copy(layers = updatedLayers)
-            strokeActive = false
-            // Keep the last preview frame visible until the crisp composite replaces it.
-            strokePreviewCache?.second?.needsFullRedraw = true
+            committedStrokeSeq = run.seq
             pendingStrokeFrame.set(null)
-            strokeDocId = null
-            strokeLayerId = null
-            strokeSourceBitmap = null
             syncDocInState(updatedDoc, markDirty = true)
-            if (!session.params.isEraser && !session.params.isSmudge) {
-                rememberUsedColor(session.params.colorArgb)
+            if (!run.params.isEraser && !run.params.isSmudge) {
+                rememberUsedColor(run.params.colorArgb)
             }
-            scheduleRender(updatedDoc, immediate = true)
-            scheduleProjectAutosave(updatedDoc.id, immediate = false)
+            if (_uiState.value.activeDocId == updatedDoc.id) {
+                // Tinta dan frame goresan tetap tampil sampai gambar gabungan ini selesai.
+                scheduleRender(updatedDoc, immediate = true)
+            } else {
+                run.ink?.let { liveInk.remove(it) }
+            }
         }
+    }
+
+    /** Menyiapkan isi dokumen tanpa layer target untuk tinta penghapus, sekali per susunan layer. */
+    private fun attachEraserReveal(
+        ink: com.example.engine.brush.LiveInkStroke?,
+        doc: KromaDocument,
+        targetId: String
+    ) {
+        val state = _uiState.value
+        val key: List<Any?> = listOf(doc.id, doc.width, doc.height) + doc.layers.map { l ->
+            if (l.id == targetId) l.copy(bitmap = null)
+            else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
+        }
+        eraserRevealCache?.let { (cachedKey, bitmap) ->
+            if (cachedKey == key) {
+                ink?.reveal = bitmap
+                return
+            }
+        }
+        if (eraserRevealJob?.let { it.first == key && it.second.isActive } == true) return
+        eraserRevealCache = null
+        val job = viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.Default) {
+                try {
+                    val composed = CompositorEngine.composite(
+                        doc = doc,
+                        lutCatalog = state.luts.associateBy { it.id },
+                        maxDim = adaptiveBudget.previewMaxDimHq,
+                        showFallbackWireframe = state.showFallbackWireframe,
+                        excludedLayerIds = setOf(targetId),
+                        maxPixels = minOf(adaptiveBudget.previewMaxPixelsHq, 4_000_000L)
+                    )
+                    // Area transparan diberi abu muda supaya hasil hapus tetap terlihat.
+                    Bitmap.createBitmap(composed.width, composed.height, Bitmap.Config.ARGB_8888).also { flat ->
+                        Canvas(flat).apply {
+                            drawColor(0xFFE4E5E8.toInt())
+                            drawBitmap(composed, 0f, 0f, null)
+                        }
+                        composed.recycle()
+                    }
+                } catch (e: OutOfMemoryError) {
+                    null
+                }
+            } ?: return@launch
+            eraserRevealCache = key to bitmap
+            liveInk.filter { it.params.isEraser && it.docId == doc.id }.forEach { it.reveal = bitmap }
+        }
+        eraserRevealJob = key to job
     }
 
     /** Menggabung layer selain target satu kali; dipakai ulang selama layer lain tidak berubah. */
@@ -2952,16 +3014,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
             }
         strokePreviewCache?.let { (cachedKey, cached) ->
-            if (cachedKey == key) {
-                // Buffers still hold the committed composite: reuse without a full redraw.
-                if (cached.needsFullRedraw) {
-                    cached.preview.invalidateAll()
-                    cached.needsFullRedraw = false
-                }
-                return cached.preview
-            }
-            // The document/layer structure changed since the last stroke: drop old preview buffers.
-            cached.preview.release()
+            // Isi layer target bisa sudah berubah (undo, goresan batal), jadi selalu gambar penuh.
+            if (cachedKey == key) return cached.also { it.invalidateAll() }
+            cached.release()
         }
         strokePreviewCache = null
         return try {
@@ -2985,7 +3040,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 width = (doc.width * scale).toInt().coerceAtLeast(1),
                 height = (doc.height * scale).toInt().coerceAtLeast(1),
                 scale = scale
-            ).also { strokePreviewCache = key to StrokePreviewEntry(it) }
+            ).also { strokePreviewCache = key to it }
         } catch (e: OutOfMemoryError) {
             null
         }
