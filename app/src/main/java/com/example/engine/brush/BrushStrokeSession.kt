@@ -45,7 +45,8 @@ data class StrokeParams(
  */
 class BrushStrokeSession(
     val params: StrokeParams,
-    sourceBitmap: Bitmap?
+    sourceBitmap: Bitmap?,
+    private val sourceOwned: Boolean = false
 ) {
     private val docW = params.docWidth.coerceAtLeast(1)
     private val docH = params.docHeight.coerceAtLeast(1)
@@ -196,6 +197,7 @@ class BrushStrokeSession(
 
     /** Releases the working bitmap if it was not committed. */
     fun dispose() {
+        source?.let { if (sourceOwned && it !== working && !it.isRecycled) it.recycle() }
         source = null
         if (!transferred) {
             working?.let { if (!it.isRecycled) it.recycle() }

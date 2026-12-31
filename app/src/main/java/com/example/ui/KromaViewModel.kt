@@ -1005,34 +1005,48 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun returnToHome() {
         val state = _uiState.value
+        if (state.isReturningHome) return
         val activeDoc = state.document
         val activePreview = state.renderedPreview
-        val dirtyDocs = state.openDocuments.filter { state.dirtyFlags[it.id] == true || it.id == activeDoc?.id }
+        val dirtyDocs = state.openDocuments.filter { state.dirtyFlags[it.id] == true }
         dirtyDocs.forEach { sessionDocCache[it.id] = it }
 
-        // Show a simple loading overlay while saving, then return home.
-        _uiState.update { it.copy(isReturningHome = true) }
+        // Leave the editor at once; the overlay blocks all input while dirty projects save.
+        abortStrokeWorker()
+        renderJob?.cancel()
+        dirtyDocs.forEach { projectAutosaveJobs.remove(it.id)?.cancel() }
+        _uiState.update {
+            it.copy(
+                isReturningHome = true,
+                currentScreen = AppScreen.HOME,
+                activeGroupId = null,
+                groupGalleryOpen = false,
+                loupe = it.loupe.copy(active = false),
+                removeMaskPoints = emptyList()
+            )
+        }
         viewModelScope.launch {
             var latestProjects = state.recentProjects
             val cleared = mutableMapOf<String, Boolean>()
-            for (d in dirtyDocs) {
-                val preview = if (d.id == activeDoc?.id) activePreview else d.referenceComposite
-                latestProjects = withContext(Dispatchers.IO) {
-                    ProjectRepository.saveSnapshot(getApplication(), d, preview)
+            try {
+                for (d in dirtyDocs) {
+                    val preview = if (d.id == activeDoc?.id) activePreview else d.referenceComposite
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching { ProjectRepository.saveSnapshot(getApplication(), d, preview) }.getOrNull()
+                    }
+                    if (saved != null) {
+                        latestProjects = saved
+                        cleared[d.id] = false
+                    }
                 }
-                cleared[d.id] = false
-            }
-            _uiState.update {
-                it.copy(
-                    currentScreen = AppScreen.HOME,
-                    activeGroupId = null,
-                    groupGalleryOpen = false,
-                    recentProjects = latestProjects,
-                    dirtyFlags = it.dirtyFlags + cleared,
-                    loupe = it.loupe.copy(active = false),
-                    removeMaskPoints = emptyList(),
-                    isReturningHome = false
-                )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        recentProjects = latestProjects,
+                        dirtyFlags = it.dirtyFlags + cleared,
+                        isReturningHome = false
+                    )
+                }
             }
         }
     }
@@ -2550,6 +2564,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Starts a real smooth brush/eraser/smudge stroke (or mask stroke when Mask mode is enabled). */
     fun beginBrushStroke(normX: Float, normY: Float, pressure: Float = 1f) {
         val state = _uiState.value
+        if (state.isReturningHome) return
         val doc = state.document ?: return
         val sx = normX.coerceIn(0f, 1f)
         val sy = normY.coerceIn(0f, 1f)
@@ -2593,7 +2608,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             ruler = state.drawingRuler,
             stabilizer = state.brushStabilizer
         )
-        val session = com.example.engine.brush.BrushStrokeSession(params, layer.bitmap)
+        // Place cropped or transformed layer pixels in document space before painting, so the
+        // working bitmap is always document-sized and the layer transform can be reset on commit.
+        val originalBitmap = layer.bitmap
+        val baseBitmap = if (originalBitmap != null && !originalBitmap.isRecycled) {
+            com.example.engine.retouch.FreeTransformRenderer.materialize(
+                layer, originalBitmap, targetDoc.width, targetDoc.height
+            )
+        } else originalBitmap
+        val session = com.example.engine.brush.BrushStrokeSession(
+            params, baseBitmap, sourceOwned = baseBitmap !== originalBitmap
+        )
         // Stop any leftover worker before starting a new stroke generation.
         // Keep the previous preview frame visible until the new stroke's first frame is ready.
         strokeCancelled = true
@@ -2845,7 +2870,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val idx = doc.layers.indexOfFirst { it.id == layerId }
         if (idx < 0) return
         val tempLayers = doc.layers.toMutableList()
-        tempLayers[idx] = tempLayers[idx].copy(bitmap = working)
+        tempLayers[idx] = tempLayers[idx].copy(
+            bitmap = working, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f
+        )
         val tempDoc = doc.copy(layers = tempLayers)
         val state = _uiState.value
         val lutMap = state.luts.associateBy { it.id }
@@ -2889,7 +2916,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 return@withContext
             }
             val updatedLayers = doc.layers.toMutableList()
-            updatedLayers[idx] = doc.layers[idx].copy(bitmap = working)
+            updatedLayers[idx] = doc.layers[idx].copy(
+                bitmap = working, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f
+            )
             val updatedDoc = doc.copy(layers = updatedLayers)
             strokeActive = false
             // Keep the last preview frame visible until the crisp composite replaces it.
