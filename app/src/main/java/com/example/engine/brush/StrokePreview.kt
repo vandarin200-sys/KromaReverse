@@ -2,7 +2,6 @@ package com.example.engine.brush
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -30,7 +29,8 @@ class StrokePreview(
     private val pending = Array(3) { Rect(0, 0, width, height) }
     private var front = 0
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val matrix = Matrix()
+    private val srcRect = Rect()
+    private val dstRect = RectF()
 
     fun invalidateAll() {
         pending.forEach { it.set(0, 0, width, height) }
@@ -56,28 +56,29 @@ class StrokePreview(
     fun render(layerBitmap: Bitmap, alpha: Float): Bitmap {
         val back = (front + 1) % buffers.size
         val dirty = pending[back]
-        if (!dirty.isEmpty) {
+        if (!dirty.isEmpty && !layerBitmap.isRecycled) {
             val canvas = canvases[back]
-            if (dirty.left == 0 && dirty.top == 0 && dirty.right == width && dirty.bottom == height) {
-                canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                matrix.setScale(scale, scale)
-                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
-                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                dirty.setEmpty()
-            } else {
+            val r = Rect(dirty)
+            r.intersect(0, 0, width, height)
+            if (!r.isEmpty) {
+                // Only the dirty window is cleared and composited: blit source sub-rects
+                // instead of redrawing whole bitmaps under a clip.
                 canvas.save()
-                canvas.clipRect(dirty)
+                canvas.clipRect(r)
                 canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-                below?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                below?.let { if (!it.isRecycled) canvas.drawBitmap(it, r, r, null) }
                 layerPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                matrix.setScale(scale, scale)
-                canvas.drawBitmap(layerBitmap, matrix, layerPaint)
-                above?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                val docL = (r.left / scale).toInt().coerceIn(0, (layerBitmap.width - 1).coerceAtLeast(0))
+                val docT = (r.top / scale).toInt().coerceIn(0, (layerBitmap.height - 1).coerceAtLeast(0))
+                val docR = kotlin.math.ceil(r.right / scale).toInt().coerceIn(docL + 1, layerBitmap.width.coerceAtLeast(1))
+                val docB = kotlin.math.ceil(r.bottom / scale).toInt().coerceIn(docT + 1, layerBitmap.height.coerceAtLeast(1))
+                srcRect.set(docL, docT, docR, docB)
+                dstRect.set(docL * scale, docT * scale, docR * scale, docB * scale)
+                canvas.drawBitmap(layerBitmap, srcRect, dstRect, layerPaint)
+                above?.let { if (!it.isRecycled) canvas.drawBitmap(it, r, r, null) }
                 canvas.restore()
-                dirty.setEmpty()
             }
+            dirty.setEmpty()
         }
         front = back
         return buffers[back]

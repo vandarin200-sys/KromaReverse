@@ -401,7 +401,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Frame pratinjau selama menggores; dibaca langsung oleh kanvas tanpa menyusun ulang layar. */
     data class StrokeFrame(val docId: String, val bitmap: Bitmap)
     val strokeFrame = androidx.compose.runtime.mutableStateOf<StrokeFrame?>(null)
-    private var strokePreviewCache: Pair<List<Any?>, com.example.engine.brush.StrokePreview>? = null
+    private class StrokePreviewEntry(
+        val preview: com.example.engine.brush.StrokePreview,
+        var needsFullRedraw: Boolean = true
+    )
+    private var strokePreviewCache: Pair<List<Any?>, StrokePreviewEntry>? = null
     private var strokePreviewJob: kotlinx.coroutines.Job? = null
     private var lastLivePreviewMs: Long = 0L
     private val undoStacks = mutableMapOf<String, ArrayDeque<KromaDocument>>()
@@ -2594,11 +2598,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         )
         val session = com.example.engine.brush.BrushStrokeSession(params, layer.bitmap)
         // Stop any leftover worker before starting a new stroke generation.
+        // Keep the previous preview frame visible until the new stroke's first frame is ready.
         strokeCancelled = true
         strokeCommands?.close()
         strokeWorkerJob?.cancel()
-        pendingStrokeFrame.set(null)
-        strokeFrame.value = null
         strokeGeneration++
         val generation = strokeGeneration
         strokeCancelled = false
@@ -2674,6 +2677,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeWorkerJob?.cancel()
         strokeWorkerJob = null
         strokeActive = false
+        strokePreviewCache?.second?.needsFullRedraw = true
         pendingStrokeFrame.set(null)
         strokeFrame.value = null
         strokeDocId = null
@@ -2797,7 +2801,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             publishStrokeFrame(generation, StrokeFrame(doc.id, live.render(working, layer.opacity * layer.fill)))
                         } else {
                             val now = System.currentTimeMillis()
-                            if (now - lastFallbackMs >= 33L || end) {
+                            if (now - lastFallbackMs >= 8L || end) {
                                 lastFallbackMs = now
                                 renderFallbackStrokeFrame(generation, doc, layer.id, working)
                             }
@@ -2824,9 +2828,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (generation != strokeGeneration || strokeCancelled) return
         pendingStrokeFrame.set(frame)
         if (strokeFramePosted.compareAndSet(false, true)) {
-            strokeMainHandler.post {
+            strokeMainHandler.postAtFrontOfQueue {
                 strokeFramePosted.set(false)
-                val next = pendingStrokeFrame.getAndSet(null) ?: return@post
+                val next = pendingStrokeFrame.getAndSet(null) ?: return@postAtFrontOfQueue
                 if (generation == strokeGeneration && strokeActive && !strokeCancelled) {
                     strokeFrame.value = next
                 }
@@ -2891,7 +2895,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             updatedLayers[idx] = doc.layers[idx].copy(bitmap = working)
             val updatedDoc = doc.copy(layers = updatedLayers)
             strokeActive = false
-            strokeFrame.value = null
+            // Keep the last preview frame visible until the crisp composite replaces it.
+            strokePreviewCache?.second?.needsFullRedraw = true
             pendingStrokeFrame.set(null)
             strokeDocId = null
             strokeLayerId = null
@@ -2909,17 +2914,25 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val targetId = state.selectedLayerId ?: return null
         if (state.diffHeatmapEnabled || state.activeTextEditor != null) return null
         val split = com.example.engine.brush.planStrokeSplit(doc, targetId) ?: return null
-        val maxDim = adaptiveBudget.previewMaxDimHq
-        val maxPixels = minOf(adaptiveBudget.previewMaxPixelsHq, 4_000_000L)
+        // Live preview budget keeps per-frame blending cheap; the crisp HQ composite follows on commit.
+        val maxDim = adaptiveBudget.previewMaxDimLive
+        val maxPixels = adaptiveBudget.previewMaxPixelsLive
         val key: List<Any?> = listOf(doc.id, doc.width, doc.height, state.showFallbackWireframe) +
             doc.layers.map { l ->
                 if (l.id == targetId) l.copy(bitmap = null)
                 else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
             }
         strokePreviewCache?.let { (cachedKey, cached) ->
-            if (cachedKey == key) return cached.also { it.invalidateAll() }
+            if (cachedKey == key) {
+                // Buffers still hold the committed composite: reuse without a full redraw.
+                if (cached.needsFullRedraw) {
+                    cached.preview.invalidateAll()
+                    cached.needsFullRedraw = false
+                }
+                return cached.preview
+            }
             // The document/layer structure changed since the last stroke: drop old preview buffers.
-            cached.release()
+            cached.preview.release()
         }
         strokePreviewCache = null
         return try {
@@ -2943,7 +2956,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 width = (doc.width * scale).toInt().coerceAtLeast(1),
                 height = (doc.height * scale).toInt().coerceAtLeast(1),
                 scale = scale
-            ).also { strokePreviewCache = key to it }
+            ).also { strokePreviewCache = key to StrokePreviewEntry(it) }
         } catch (e: OutOfMemoryError) {
             null
         }
