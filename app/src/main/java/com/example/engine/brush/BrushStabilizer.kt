@@ -80,7 +80,12 @@ class BrushStabilizer {
         if (com.example.engine.core.NativeRustCore.isLoaded) {
             val res = com.example.engine.core.NativeRustCore.advanceStabilizer(
                 anchorX, anchorY, traveledDist, rawX, rawY, adaptiveStrength, config.lazyStringNorm
-            ) ?: return null
+            )
+            if (res == null) {
+                // Rust returned null (lazy-string deadzone or tiny step): keep timing in sync.
+                updateTiming(rawX, rawY, timestampMs)
+                return null
+            }
             if (res.size >= 3) {
                 anchorX = res[0]
                 anchorY = res[1]

@@ -92,6 +92,7 @@ class MotionPredictor(
         if (h <= 0f) return null
         val speed = kotlin.math.hypot(vx.toDouble(), vy.toDouble()).toFloat()
         if (speed < MIN_SPEED_PER_MS) return null
+        if (speed > MAX_SPEED_PER_MS) return null
         // Prefer Rust core when available (Phase 4), fall back to Kotlin math.
         com.example.engine.core.NativeRustCore.predictMotion(
             last.x, last.y, vx, vy, ax, ay,
