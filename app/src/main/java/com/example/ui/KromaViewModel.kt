@@ -434,6 +434,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = adaptiveBudget.maxWarmTabs
     private var renderJob: Job? = null
+    /** Pratinjau resolusi ringan per status riwayat, supaya undo/redo langsung tampil. */
+    private val historyPreviews =
+        com.example.engine.render.HistoryPreviewCache(adaptiveBudget.maxProxyCacheBytes)
     /** Monotonic render version; stale results are discarded. */
     private var renderVersionCounter: Long = 0L
     private val projectAutosaveJobs = mutableMapOf<String, Job>()
@@ -562,6 +565,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             level >= 15 -> {
                 // RUNNING_CRITICAL / UI_HIDDEN: drop all non-active warm proxies, trim pools & caches
                 warmProxyCache.retainOnly(activeId)
+                historyPreviews.clear()
                 BufferPool.clear()
                 trimBrushPreviewCache(clearAll = true)
                 filterPreviewRenderedBitmap = null
@@ -593,6 +597,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             level >= 10 -> {
                 // RUNNING_LOW: keep at most 1 WARM proxy and halve pool/brush caches
                 OnnxLamaEngine.release()
+                historyPreviews.clear()
                 BufferPool.trimTo(adaptiveBudget.maxBufferPoolBytes / 2L)
                 trimBrushPreviewCache(clearAll = false)
                 timelapseByDoc.keys.toList().filter { it != activeId }.forEach { timelapseByDoc.remove(it) }
@@ -636,6 +641,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         modelDownloadCancelled.set(true)
         OnnxLamaEngine.release()
         warmProxyCache.clear()
+        historyPreviews.clear()
         sessionDocCache.clear()
         undoStacks.clear()
         redoStacks.clear()
@@ -1322,7 +1328,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (restoredQueueLineIdx != null) {
             restoreQueueLineOnUndo(restoredQueueLineIdx)
         }
-        scheduleRender(prev, immediate = true)
+        renderHistoryStep(prev)
         showHud(
             if (restoredQueueLineIdx != null) "Undo · baris dikembalikan ke antrean"
             else "Undo · ${uStack.size} tersisa"
@@ -1357,9 +1363,56 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (reapplyQueueLineIdx != null) {
             markQueueLineProcessedAndAdvance(reapplyQueueLineIdx, advance = _uiState.value.textManagement.settings.autoAdvance)
         }
-        scheduleRender(next, immediate = true)
+        renderHistoryStep(next)
         showHud("Redo · ${rStack.size} di depan")
         return true
+    }
+
+    /** Kunci pengaturan render yang memengaruhi hasil gambar gabungan. */
+    private fun previewRenderKey(state: KromaUiState): Any = state.luts to state.showFallbackWireframe
+
+    /** Simpan hasil gabungan (diperkecil bila terlalu besar) agar status ini bisa tampil seketika. */
+    private suspend fun rememberHistoryPreview(doc: KromaDocument, renderKey: Any, full: Bitmap) {
+        val small = withContext(Dispatchers.Default) {
+            if (full.isRecycled) return@withContext null
+            // Batasi per piksel, bukan sisi terpanjang, supaya strip komik yang tinggi tidak buram.
+            // Jatah per entri sepertiga cache, sehingga sebelum/sesudah goresan muat sekaligus.
+            val maxPixels = adaptiveBudget.maxProxyCacheBytes / 3L / 4L
+            val pixels = full.width.toLong() * full.height
+            if (pixels <= maxPixels) full else {
+                val ratio = kotlin.math.sqrt(maxPixels.toFloat() / pixels)
+                Bitmap.createScaledBitmap(
+                    full,
+                    (full.width * ratio).toInt().coerceAtLeast(1),
+                    (full.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            }
+        } ?: return
+        historyPreviews.put(doc, renderKey, small)
+    }
+
+    /**
+     * Tampilkan hasil undo/redo secepat mungkin: pakai pratinjau tersimpan bila ada, kalau tidak
+     * render ringan dulu. Gambar resolusi penuh menyusul di latar belakang.
+     */
+    private fun renderHistoryStep(doc: KromaDocument) {
+        val state = _uiState.value
+        // Saat ada layer yang disembunyikan sementara (edit teks/transform), cache tidak cocok.
+        val hasExcludedLayer = state.activeTextEditor?.editingLayerId != null ||
+            state.transformingTextLayerId != null
+        val cached = if (hasExcludedLayer) null else historyPreviews.get(doc, previewRenderKey(state))
+        if (cached != null) {
+            // Buang tinta/frame goresan lama agar tidak menimpa gambar yang dipulihkan.
+            if (activeStroke == null && strokeWorkerJob?.isActive != true) {
+                liveInk.removeAll { it.docId == doc.id }
+                strokeFrame.value = null
+            }
+            _uiState.update {
+                if (it.activeDocId == doc.id) it.copy(renderedPreview = cached) else it
+            }
+        }
+        scheduleRender(doc, immediate = true, quickPassFirst = cached == null)
     }
 
     fun jumpToHistory(targetIndex: Int) {
@@ -1404,7 +1457,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         doc: KromaDocument,
         immediate: Boolean = false,
         excludedOverride: Set<String>? = null,
-        isLivePreview: Boolean = false
+        isLivePreview: Boolean = false,
+        quickPassFirst: Boolean = false
     ) {
         renderJob?.cancel()
         val thisRenderVersion = ++renderVersionCounter
@@ -1428,6 +1482,30 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
                 val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
+                if (quickPassFirst) {
+                    val quick = withContext(Dispatchers.Default) {
+                        CompositorEngine.composite(
+                            doc = doc,
+                            lutCatalog = lutMap,
+                            maxDim = adaptiveBudget.previewMaxDimLive,
+                            showFallbackWireframe = wireframe,
+                            excludedLayerIds = excludedIds,
+                            maxPixels = adaptiveBudget.previewMaxPixelsLive,
+                            job = coroutineContext[Job]
+                        )
+                    }
+                    if (thisRenderVersion != renderVersionCounter) return@launch
+                    if (excludedIds.isEmpty()) {
+                        historyPreviews.put(doc, previewRenderKey(curState), quick)
+                    }
+                    liveInk.removeAll { it.seq <= includedStrokeSeq }
+                    if (activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
+                        strokeFrame.value = null
+                    }
+                    _uiState.update {
+                        if (it.activeDocId == doc.id) it.copy(renderedPreview = quick) else it
+                    }
+                }
                 val result = withContext(Dispatchers.Default) {
                     val t0 = System.nanoTime()
                     val bmp = CompositorEngine.composite(
@@ -1468,6 +1546,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         cacheStatuses = it.cacheStatuses + (doc.id to DocCacheStatus.READY),
                         isRendering = false
                     )
+                }
+                if (!isLivePreview && excludedIds.isEmpty()) {
+                    rememberHistoryPreview(doc, previewRenderKey(curState), result.first)
                 }
             } finally {
                 if (thisRenderVersion == renderVersionCounter && _uiState.value.isRendering) {
@@ -3525,6 +3606,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 pendingCommitQueueLineIndex = newlyCompletedQueueLine
                 pushHistory(prevSnapshot, historyLabel)
                 warmProxyCache.put(nextDoc.id, composed)
+                rememberHistoryPreview(nextDoc, previewRenderKey(state), composed)
                 syncDocInState(nextDoc, markDirty = true) { s ->
                     s.copy(
                         activeTextEditor = null,
@@ -4521,6 +4603,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 textTransformInitialDoc = null
                 if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
                 warmProxyCache.put(nextDoc.id, composed)
+                rememberHistoryPreview(nextDoc, previewRenderKey(state), composed)
                 syncDocInState(nextDoc, markDirty = changed) { s ->
                     s.copy(
                         activeTextTransform = null,
