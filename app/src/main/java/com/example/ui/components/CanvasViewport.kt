@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -139,6 +140,7 @@ fun CanvasViewport(
     beforeBitmap: Bitmap?,
     highResTileSource: Bitmap? = null,
     liveFrame: () -> Bitmap? = { null },
+    liveInk: () -> List<com.example.engine.brush.LiveInkStroke> = { emptyList() },
     diffMetrics: PixelDiffMetrics?,
     activeTool: CanvasTool,
     compareSplitEnabled: Boolean,
@@ -1310,6 +1312,19 @@ fun CanvasViewport(
                         dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
                         filterQuality = filterQuality
                     )
+                }
+
+                // Tinta goresan yang belum masuk gambar gabungan, mengikuti jari tanpa jeda.
+                liveInk().forEach { ink ->
+                    drawIntoCanvas { composeCanvas ->
+                        val native = composeCanvas.nativeCanvas
+                        native.save()
+                        native.translate(docRect.left, docRect.top)
+                        native.scale(docRect.width / ink.docWidth, docRect.height / ink.docHeight)
+                        native.clipRect(0f, 0f, ink.docWidth.toFloat(), ink.docHeight.toFloat())
+                        ink.draw(native)
+                        native.restore()
+                    }
                 }
 
                 if (compareSplitEnabled && beforeImageBitmap != null && beforeBitmap != null && !beforeBitmap.isRecycled) {
