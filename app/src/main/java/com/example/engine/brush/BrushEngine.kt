@@ -48,8 +48,8 @@ object BrushEngine {
         private var keyC = Int.MIN_VALUE
         private var keyD = Int.MIN_VALUE
         private var keyE = Float.NaN
-        private var keyF = Float.NaN
-        private var keyG = Float.NaN
+        private var cachedBlurKey = -1
+        private var cachedBlur: BlurMaskFilter? = null
 
         fun reset() {
             basePaint.reset()
@@ -69,19 +69,33 @@ object BrushEngine {
         fun eraserXfer(): PorterDuffXfermode = dstOut
         fun alphaLockXfer(): PorterDuffXfermode = srcAtop
 
+        /** Returns a reused BlurMaskFilter quantized to 0.5px steps so Skia keeps the mask cache hot. */
+        fun blur(radiusPx: Float): BlurMaskFilter {
+            val clamped = radiusPx.coerceAtLeast(0.5f)
+            val key = (clamped * 2f + 0.5f).toInt()
+            val existing = cachedBlur
+            if (existing != null && cachedBlurKey == key) return existing
+            val created = BlurMaskFilter(key * 0.5f, BlurMaskFilter.Blur.NORMAL)
+            cachedBlur = created
+            cachedBlurKey = key
+            return created
+        }
+
         /** Returns a reused radial gradient centered at [cx],[cy] that spans [radius]. */
         fun radial(cx: Float, cy: Float, radius: Float, c0: Int, c1: Int, c2: Int, midStop: Float): Shader {
-            if (cachedShader == null || keyA != c0 || keyB != c1 || keyC != c2 || keyD != radius.toRawBits() ||
-                keyE != midStop || keyF != radius
+            val qRadius = (radius.coerceAtLeast(1f) * 2f + 0.5f).toInt() * 0.5f
+            val rBits = qRadius.toRawBits()
+            if (cachedShader == null || keyA != c0 || keyB != c1 || keyC != c2 || keyD != rBits ||
+                keyE != midStop
             ) {
                 cachedShader = RadialGradient(
-                    0f, 0f, radius,
+                    0f, 0f, qRadius,
                     intArrayOf(c0, c1, c2),
                     floatArrayOf(0f, midStop, 1f),
                     Shader.TileMode.CLAMP
                 )
-                keyA = c0; keyB = c1; keyC = c2; keyD = radius.toRawBits()
-                keyE = midStop; keyF = radius; keyG = cx
+                keyA = c0; keyB = c1; keyC = c2; keyD = rBits
+                keyE = midStop
             }
             gradientMatrix.setTranslate(cx, cy)
             cachedShader?.setLocalMatrix(gradientMatrix)
@@ -117,7 +131,6 @@ object BrushEngine {
         val hard = hardness.coerceIn(0.05f, 1f)
 
         val basePaint = context.basePaint.apply {
-            reset()
             isAntiAlias = true
             isDither = true
             strokeCap = Paint.Cap.ROUND
@@ -126,8 +139,8 @@ object BrushEngine {
             if (isEraser) {
                 xfermode = context.eraserXfer()
                 color = Color.argb(alphaInt, 0, 0, 0)
-                if (hard < 0.85f) {
-                    maskFilter = BlurMaskFilter((w * 0.35f * (1f - hard * 0.65f)).coerceAtLeast(1.2f), BlurMaskFilter.Blur.NORMAL)
+                if (hard < 0.80f) {
+                    maskFilter = context.blur((w * 0.35f * (1f - hard * 0.65f)).coerceAtLeast(1.2f))
                 }
             } else {
                 color = Color.argb(alphaInt, r, g, b)
@@ -144,8 +157,8 @@ object BrushEngine {
             BrushStyleKind.MAPPING_PEN,
             BrushStyleKind.TAPER_PEN -> {
                 basePaint.style = Paint.Style.STROKE
-                if (hard < 0.88f) {
-                    basePaint.maskFilter = BlurMaskFilter((w * 0.24f * (1f - hard)).coerceAtLeast(0.8f), BlurMaskFilter.Blur.NORMAL)
+                if (!isEraser && hard < 0.80f) {
+                    basePaint.maskFilter = context.blur((w * 0.24f * (1f - hard)).coerceAtLeast(0.8f))
                 }
                 if (dist < 0.5f) {
                     basePaint.style = Paint.Style.FILL
@@ -158,13 +171,12 @@ object BrushEngine {
             BrushStyleKind.BLEED_PEN -> {
                 val bleed = preset.bleedAmount.coerceIn(0.25f, 1f)
                 val haloPaint = context.paintA.apply {
-                    reset()
                     isAntiAlias = true
                     set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w * (1f + 0.9f * bleed)
                     color = Color.argb((alphaInt * 0.28f * bleed).toInt().coerceIn(4, 120), r, g, b)
-                    maskFilter = BlurMaskFilter((w * 0.55f * bleed).coerceAtLeast(1.5f), BlurMaskFilter.Blur.NORMAL)
+                    maskFilter = context.blur((w * 0.55f * bleed).coerceAtLeast(1.5f))
                 }
                 if (dist < 0.5f) {
                     haloPaint.style = Paint.Style.FILL
@@ -348,13 +360,12 @@ object BrushEngine {
             BrushStyleKind.PENCIL_GRAIN -> {
                 val grain = preset.grainStrength.coerceIn(0.25f, 1f)
                 val under = context.paintA.apply {
-                    reset()
                     isAntiAlias = true
                     set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w
                     color = Color.argb((alphaInt * 0.42f).toInt().coerceIn(8, 175), r, g, b)
-                    maskFilter = BlurMaskFilter((w * 0.14f).coerceAtLeast(0.6f), BlurMaskFilter.Blur.NORMAL)
+                    maskFilter = context.blur((w * 0.14f).coerceAtLeast(0.6f))
                 }
                 if (dist < 0.4f) {
                     under.style = Paint.Style.FILL
@@ -396,13 +407,12 @@ object BrushEngine {
                 val nx = if (dist > 0.2f) -dy / len else 0f
                 val ny = if (dist > 0.2f) dx / len else 1f
                 val under = context.paintA.apply {
-                    reset()
                     isAntiAlias = true
                     set(basePaint)
                     style = Paint.Style.STROKE
                     this.strokeWidth = w * 0.9f
                     color = Color.argb((alphaInt * 0.24f).toInt().coerceIn(6, 130), r, g, b)
-                    maskFilter = BlurMaskFilter((w * 0.22f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                    maskFilter = context.blur((w * 0.22f).coerceAtLeast(1f))
                 }
                 if (dist >= 0.4f) canvas.drawLine(x0, y0, x1, y1, under)
 
@@ -465,14 +475,13 @@ object BrushEngine {
             BrushStyleKind.MARKER -> {
                 val markerAlpha = (alphaInt * 0.62f).toInt().coerceIn(12, 210)
                 val mPaint = context.paintA.apply {
-                    reset()
                     isAntiAlias = true
                     set(basePaint)
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.SQUARE
                     color = Color.argb(markerAlpha, r, g, b)
                     if (hard < 0.75f) {
-                        maskFilter = BlurMaskFilter((w * 0.08f).coerceAtLeast(0.6f), BlurMaskFilter.Blur.NORMAL)
+                        maskFilter = context.blur((w * 0.08f).coerceAtLeast(0.6f))
                     }
                 }
                 if (dist < 0.4f) {

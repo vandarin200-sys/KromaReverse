@@ -17,3 +17,6 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Rekaman layar/screenshot dari AI Studio jangan ikut ke repo
+public/assets/aistudio/
