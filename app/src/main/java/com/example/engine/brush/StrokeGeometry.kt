@@ -23,9 +23,17 @@ fun interface StrokeStampSink {
  * One control point is held back so every emitted span has a real next tangent; [finish] flushes
  * the tail. No objects are allocated per stamp.
  */
-class StrokeGeometry(spacingPx: Float) {
+class StrokeGeometry(
+    spacingPx: Float,
+    /** When true, sharp corners are preserved as cusps instead of being rounded by the spline. */
+    val cornerHandling: Boolean = true,
+    /** When true, stamp spacing shrinks on high-curvature sections. */
+    val adaptiveSpacing: Boolean = false,
+    /** Turn angle (degrees) below which a corner is considered sharp. */
+    val cornerThresholdDeg: Float = 60f
+) {
 
-    private val spacing = spacingPx.coerceAtLeast(0.5f)
+    private val baseSpacing = spacingPx.coerceAtLeast(0.5f)
     private var started = false
 
     // Last emitted control point (P0 of the next span).
@@ -88,8 +96,15 @@ class StrokeGeometry(spacingPx: Float) {
                 pending = 2
             }
             else -> {
-                // Emit the span c0 -> c1 with prev and the new point as tangents.
-                emitSpan(prevX, prevY, c0x, c0y, c1x, c1y, x, y, c0p, c1p, sink)
+                // Corner handling: at a sharp turn, duplicate the corner point as the end tangent
+                // so the spline forms a cusp instead of rounding the corner.
+                val sharp = cornerHandling && isSharpCorner(prevX, prevY, c0x, c0y, c1x, c1y, x, y)
+                val px3 = if (sharp) c1x else x
+                val py3 = if (sharp) c1y else y
+                val pp3 = if (sharp) c1p else p
+                // Adaptive spacing: shrink spacing on high-curvature sections.
+                val spanSpacing = if (adaptiveSpacing) adaptiveSpacingFor(prevX, prevY, c0x, c0y, c1x, c1y, x, y) else baseSpacing
+                emitSpan(prevX, prevY, c0x, c0y, c1x, c1y, px3, py3, c0p, c1p, sink, spanSpacing)
                 prevX = c0x; prevY = c0y
                 c0x = c1x; c0y = c1y; c0p = c1p
                 c1x = x; c1y = y; c1p = p
@@ -136,7 +151,8 @@ class StrokeGeometry(spacingPx: Float) {
         px2: Float, py2: Float,
         px3: Float, py3: Float,
         pp1: Float, pp2: Float,
-        sink: StrokeStampSink
+        sink: StrokeStampSink,
+        stampSpacing: Float = baseSpacing
     ) {
         val chord = hypot((px2 - px1).toDouble(), (py2 - py1).toDouble()).toFloat()
         if (chord < 0.01f) return
@@ -151,7 +167,7 @@ class StrokeGeometry(spacingPx: Float) {
             hypot((px1 - px0).toDouble(), (py1 - py0).toDouble()).toFloat() +
                 hypot((px3 - px2).toDouble(), (py3 - py2).toDouble()).toFloat()
             )
-        val denseStep = max(0.75f, minOf(spacing, 6f))
+        val denseStep = max(0.75f, minOf(stampSpacing, 6f))
         val subdivisions = ceil(approxLen / denseStep).toInt().coerceIn(2, 512)
 
         var preX = denseX
@@ -177,8 +193,8 @@ class StrokeGeometry(spacingPx: Float) {
                 continue
             }
             var pos = 0f
-            while (carry + (len - pos) >= spacing) {
-                val need = spacing - carry
+            while (carry + (len - pos) >= stampSpacing) {
+                val need = stampSpacing - carry
                 pos += need
                 val f = (pos / len).coerceIn(0f, 1f)
                 val sx = preX + dx * f
@@ -227,6 +243,48 @@ class StrokeGeometry(spacingPx: Float) {
         if (abs(span) < 1e-6f) return (a + b) * 0.5f
         val u = ((t - ta) / span).coerceIn(0f, 1f)
         return a + (b - a) * u
+    }
+
+    private fun isSharpCorner(
+        px0: Float, py0: Float,
+        px1: Float, py1: Float,
+        px2: Float, py2: Float,
+        px3: Float, py3: Float
+    ): Boolean {
+        // Corner is at (px2,py2) between segments px1->px2 and px2->px3 (px0/px1 are previous context).
+        // Use the last two segments: (px1->px2) and (px2->px3).
+        val ax = px2 - px1
+        val ay = py2 - py1
+        val bx = px3 - px2
+        val by = py3 - py2
+        val la = kotlin.math.hypot(ax.toDouble(), ay.toDouble()).toFloat()
+        val lb = kotlin.math.hypot(bx.toDouble(), by.toDouble()).toFloat()
+        if (la < 1e-3f || lb < 1e-3f) return false
+        val dot = (ax * bx + ay * by) / (la * lb)
+        val angleDeg = Math.toDegrees(kotlin.math.acos(dot.coerceIn(-1f, 1f).toDouble())).toFloat()
+        return angleDeg < cornerThresholdDeg
+    }
+
+    private fun adaptiveSpacingFor(
+        px0: Float, py0: Float,
+        px1: Float, py1: Float,
+        px2: Float, py2: Float,
+        px3: Float, py3: Float
+    ): Float {
+        // Shrink spacing on high curvature: estimate curvature via turn angle at px2.
+        val ax = px2 - px1
+        val ay = py2 - py1
+        val bx = px3 - px2
+        val by = py3 - py2
+        val la = kotlin.math.hypot(ax.toDouble(), ay.toDouble()).toFloat()
+        val lb = kotlin.math.hypot(bx.toDouble(), by.toDouble()).toFloat()
+        if (la < 1e-3f || lb < 1e-3f) return baseSpacing
+        val dot = (ax * bx + ay * by) / (la * lb)
+        val angleDeg = Math.toDegrees(kotlin.math.acos(dot.coerceIn(-1f, 1f).toDouble())).toFloat()
+        // angleDeg small -> sharp -> shrink spacing down to 0.5x.
+        val sharpness = (1f - (angleDeg / 180f)).coerceIn(0f, 1f)
+        val factor = 1f - 0.5f * sharpness
+        return (baseSpacing * factor).coerceAtLeast(baseSpacing * 0.5f)
     }
 
     companion object {
