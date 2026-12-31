@@ -1209,14 +1209,41 @@ private fun AtelierLayerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (details.isNotEmpty()) {
-                Text(
-                    text = details,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = InkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            val hasStyle = layer.style.hasAnyActive()
+            if (hasStyle || details.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // fx membuka/menutup sub-layer efek
+                    if (hasStyle) {
+                        val fxColor = if (layer.effectsVisible) InkSecondary else InkMuted
+                        Row(
+                            modifier = Modifier
+                                .clickable(onClick = onToggleStylesExpanded)
+                                .padding(top = 2.dp, bottom = 2.dp, end = 8.dp)
+                                .testTag("layer_fx_badge_${layer.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("fx", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = fxColor)
+                            Icon(
+                                imageVector = if (layer.stylesExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                                contentDescription = "Tampilkan/sembunyikan efek",
+                                tint = fxColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    if (details.isNotEmpty()) {
+                        Text(
+                            text = details,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = InkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -1229,25 +1256,6 @@ private fun AtelierLayerRow(
         if (layer.alphaLock) {
             Text("α", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = InkMuted)
         }
-        if (layer.style.hasAnyActive()) {
-            Box(
-                modifier = Modifier
-                    .size(width = 22.dp, height = 40.dp)
-                    .clickable(onClick = onToggleStylesExpanded)
-                    .testTag("layer_fx_badge_${layer.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "fx",
-                    style = NumericReadoutStyle.copy(
-                        fontSize = 10.sp,
-                        fontWeight = if (layer.stylesExpanded) FontWeight.Bold else FontWeight.Normal
-                    ),
-                    color = if (layer.effectsVisible) InkPrimary else InkMuted
-                )
-            }
-        }
-
         // 3-line drag handle (drag up/down moves layer order)
         Box(
             modifier = Modifier
