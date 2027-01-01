@@ -269,7 +269,12 @@ object ActionRunner {
     private class ExecutionContext(
         var activeLayerName: String? = null,
         val selectedLayerNames: MutableSet<String> = mutableSetOf(),
-        var mask: BooleanArray? = null,
+        var hasMask: Boolean = false,
+        var mask: BooleanArray? = null
+            set(value) {
+                field = value
+                hasMask = value?.any { it } == true
+            },
         var maskW: Int = 0,
         var maskH: Int = 0,
         var sourceSelection: CanvasSelection? = null
@@ -306,7 +311,7 @@ object ActionRunner {
             sourceSelection = null
         }
 
-        fun hasMaskSelection(): Boolean = mask?.any { it } == true
+        fun hasMaskSelection(): Boolean = hasMask
 
         fun sampleAt(docX: Int, docY: Int, docW: Int, docH: Int): Boolean {
             val m = mask ?: return false
@@ -806,6 +811,8 @@ object ActionRunner {
                     val sr = Color.red(fillRgb)
                     val sg = Color.green(fillRgb)
                     val sb = Color.blue(fillRgb)
+                    // Pre-expand the selection mask once so the per-pixel loop only does an array lookup.
+                    val fullMask = expandSelectionMask(ctx, w, h)
                     // Row-chunked processing: one full-canvas IntArray per step was the main OOM risk on big pages.
                     processRowsChunked(w, h) { y0, rows, px ->
                         copy.getPixels(px, 0, w, 0, y0, w, rows)
@@ -813,7 +820,7 @@ object ActionRunner {
                             val y = y0 + r
                             val row = r * w
                             for (x in 0 until w) {
-                                if (!ctx.sampleAt(x, y, w, h)) continue
+                                if (fullMask == null || !fullMask[y * w + x]) continue
                                 val dst = px[row + x]
                                 val da = Color.alpha(dst) / 255f
                                 val outA = opAlpha + da * (1f - opAlpha)
@@ -1002,13 +1009,14 @@ object ActionRunner {
                     copy.setHasAlpha(true) // piksel yang dihapus harus benar-benar transparan
                     val w = copy.width
                     val h = copy.height
+                    val fullMask = expandSelectionMask(ctx, w, h)
                     processRowsChunked(w, h) { y0, rows, px ->
                         copy.getPixels(px, 0, w, 0, y0, w, rows)
                         for (r in 0 until rows) {
                             val y = y0 + r
                             val row = r * w
                             for (x in 0 until w) {
-                                if (ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                                if (fullMask != null && fullMask[y * w + x]) px[row + x] = Color.TRANSPARENT
                             }
                         }
                         copy.setPixels(px, 0, w, 0, y0, w, rows)
@@ -1145,6 +1153,7 @@ object ActionRunner {
                 val newBmp = if (src != null && ctx.hasMaskSelection()) {
                     val w = src.width
                     val h = src.height
+                    val fullMask = expandSelectionMask(ctx, w, h)
                     val copiedBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                     processRowsChunked(w, h) { y0, rows, px ->
                         src.getPixels(px, 0, w, 0, y0, w, rows)
@@ -1152,7 +1161,7 @@ object ActionRunner {
                             val y = y0 + r
                             val row = r * w
                             for (x in 0 until w) {
-                                if (!ctx.sampleAt(x, y, w, h)) px[row + x] = Color.TRANSPARENT
+                                if (fullMask == null || !fullMask[y * w + x]) px[row + x] = Color.TRANSPARENT
                             }
                         }
                         copiedBmp.setPixels(px, 0, w, 0, y0, w, rows)
@@ -1198,6 +1207,35 @@ object ActionRunner {
                 StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
         }
+    }
+
+    /** Expands the low-res selection mask stored in [ctx] to a full-resolution BooleanArray
+     *  of size [w]*[h] using the same coordinate mapping as [ExecutionContext.sampleAt],
+     *  so per-pixel loops can do a cheap array lookup instead of division per pixel. */
+    private fun expandSelectionMask(ctx: ExecutionContext, w: Int, h: Int): BooleanArray? {
+        val m = ctx.mask ?: return null
+        val mw = ctx.maskW
+        val mh = ctx.maskH
+        if (mw <= 0 || mh <= 0 || m.size < mw * mh) return null
+        val W = w.coerceAtLeast(1)
+        val H = h.coerceAtLeast(1)
+        // Fast path: mask already at target resolution — just copy.
+        if (mw == W && mh == H && m.size >= W * H) {
+            val out = BooleanArray(W * H)
+            System.arraycopy(m, 0, out, 0, W * H)
+            return out
+        }
+        val out = BooleanArray(W * H)
+        for (y in 0 until H) {
+            val my = (y.toLong() * mh / H).toInt().coerceIn(0, mh - 1)
+            val srcRow = my * mw
+            val dstRow = y * W
+            for (x in 0 until W) {
+                val mx = (x.toLong() * mw / W).toInt().coerceIn(0, mw - 1)
+                out[dstRow + x] = m[srcRow + mx]
+            }
+        }
+        return out
     }
 
     private fun workingMaskSize(docW: Int, docH: Int): Pair<Int, Int> {
