@@ -270,15 +270,15 @@ object ActionRunner {
         var activeLayerName: String? = null,
         val selectedLayerNames: MutableSet<String> = mutableSetOf(),
         var hasMask: Boolean = false,
-        var mask: BooleanArray? = null
-            set(value) {
-                field = value
-                hasMask = value?.any { it } == true
-            },
         var maskW: Int = 0,
         var maskH: Int = 0,
         var sourceSelection: CanvasSelection? = null
     ) {
+        var mask: BooleanArray? = null
+            set(value) {
+                field = value
+                hasMask = value?.any { it } == true
+            }
         var placeSkipped = false
 
         fun clearMask() {
