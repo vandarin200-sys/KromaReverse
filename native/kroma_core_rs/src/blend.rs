@@ -370,7 +370,7 @@ pub fn blend_bitmap(
 
     for y in y_start..y_end {
         // Cooperative cancellation: stop early when a newer render has started.
-        if cancel_token != 0 && (y & 31) == 0 && cancel_token(cancel_token) != cancel_token {
+        if cancel_token != 0 && (y & 31) == 0 && crate::blend::cancel_token(cancel_token) != cancel_token {
             return;
         }
         let sy = (y as i32 - oy) as usize;
