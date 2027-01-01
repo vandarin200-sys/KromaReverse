@@ -1168,6 +1168,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteProjectGroup(groupId: String) {
+        val affected = _uiState.value.recentProjects.filter { it.groupId == groupId }.map { it.id }
+        affected.forEach { id ->
+            projectAutosaveJobs.remove(id)?.cancel()
+            sessionDocCache.remove(id)
+        }
         viewModelScope.launch {
             val (groups, projects) = withContext(Dispatchers.IO) {
                 ProjectRepository.deleteGroup(getApplication(), groupId)

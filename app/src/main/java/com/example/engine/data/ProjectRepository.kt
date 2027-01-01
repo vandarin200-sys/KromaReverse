@@ -306,11 +306,13 @@ object ProjectRepository {
     }
 
     fun deleteGroup(context: Context, groupId: String): Pair<List<ProjectGroup>, List<ProjectRecord>> {
+        val dir = projectDir(context)
+        val allProjects = loadProjects(context)
+        val inGroup = allProjects.filter { it.groupId == groupId }
+        inGroup.forEach { deleteProjectFiles(dir, it.id) }
         val updatedGroups = loadGroups(context).filterNot { it.id == groupId }
         writeGroups(context, updatedGroups)
-        val updatedProjects = loadProjects(context).map { p ->
-            if (p.groupId == groupId) p.copy(groupId = null) else p
-        }
+        val updatedProjects = allProjects.filterNot { it.groupId == groupId }
         writeIndex(context, updatedProjects)
         return updatedGroups to updatedProjects
     }

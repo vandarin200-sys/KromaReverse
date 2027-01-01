@@ -828,7 +828,7 @@ fun LandingScreen(
             onDismissRequest = { groupPendingDelete = null },
             containerColor = StudioCardElevated,
             title = { Text("Hapus grup \"${target.name}\"?", style = MaterialTheme.typography.titleMedium, color = InkPrimary) },
-            text = { Text("Semua project di dalam grup ini tetap aman dan akan dipindahkan ke Tanpa Grup.", style = MaterialTheme.typography.bodyMedium, color = InkSecondary) },
+            text = { Text("Semua project di dalam grup ini akan dihapus permanen dari perangkat.", style = MaterialTheme.typography.bodyMedium, color = InkSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     groupPendingDelete = null
@@ -1249,9 +1249,17 @@ private fun ProjectGalleryCard(
     onOpen: () -> Unit,
     onOpenOptions: () -> Unit
 ) {
-    val thumbBitmap = remember(project.thumbnailPath, project.updatedAtMs) {
-        project.thumbnailPath?.let { path ->
-            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+    val thumbBitmap by produceState<Bitmap?>(initialValue = null, project.thumbnailPath, project.updatedAtMs) {
+        value = withContext(Dispatchers.IO) {
+            project.thumbnailPath?.let { path ->
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 400) sample *= 2
+                    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                }.getOrNull()
+            }
         }
     }
 
@@ -1271,9 +1279,10 @@ private fun ProjectGalleryCard(
                 .background(StudioBackdrop),
             contentAlignment = Alignment.Center
         ) {
-            if (thumbBitmap != null && !thumbBitmap.isRecycled) {
+            val shown = thumbBitmap
+            if (shown != null && !shown.isRecycled) {
                 Image(
-                    bitmap = thumbBitmap.asImageBitmap(),
+                    bitmap = shown.asImageBitmap(),
                     contentDescription = project.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

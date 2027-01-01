@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -263,8 +267,18 @@ fun ProjectOptionsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var renameExpanded by remember(project.id) { mutableStateOf(false) }
     var draftName by remember(project.id, project.name) { mutableStateOf(project.name) }
-    val thumb = remember(project.thumbnailPath, project.updatedAtMs) {
-        project.thumbnailPath?.let { p -> runCatching { BitmapFactory.decodeFile(p) }.getOrNull() }
+    val thumb by produceState<Bitmap?>(initialValue = null, project.thumbnailPath, project.updatedAtMs) {
+        value = withContext(Dispatchers.IO) {
+            project.thumbnailPath?.let { p ->
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(p, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 400) sample *= 2
+                    BitmapFactory.decodeFile(p, BitmapFactory.Options().apply { inSampleSize = sample })
+                }.getOrNull()
+            }
+        }
     }
 
     ModalBottomSheet(
@@ -302,9 +316,10 @@ fun ProjectOptionsSheet(
                         .background(StudioCard),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (thumb != null && !thumb.isRecycled) {
+                    val shownThumb = thumb
+                    if (shownThumb != null && !shownThumb.isRecycled) {
                         Image(
-                            bitmap = thumb.asImageBitmap(),
+                            bitmap = shownThumb.asImageBitmap(),
                             contentDescription = project.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.matchParentSize()

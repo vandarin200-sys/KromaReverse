@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -47,6 +49,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -450,9 +453,17 @@ private fun GroupGalleryCard(
     accentColor: Color,
     onClick: () -> Unit
 ) {
-    val thumbBitmap = remember(project.thumbnailPath, project.updatedAtMs) {
-        project.thumbnailPath?.let { path ->
-            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()?.asImageBitmap()
+    val thumbBitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, project.thumbnailPath, project.updatedAtMs) {
+        value = withContext(Dispatchers.IO) {
+            project.thumbnailPath?.let { path ->
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 400) sample *= 2
+                    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                }.getOrNull()
+            }
         }
     }
     Column(
@@ -475,9 +486,10 @@ private fun GroupGalleryCard(
                 .background(StudioBackdrop),
             contentAlignment = Alignment.Center
         ) {
-            if (thumbBitmap != null) {
+            val shownThumb = thumbBitmap
+            if (shownThumb != null) {
                 Image(
-                    bitmap = thumbBitmap,
+                    bitmap = shownThumb,
                     contentDescription = project.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
