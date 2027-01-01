@@ -1,14 +1,9 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -167,11 +162,10 @@ fun ActionsStudioPanel(
         filteredActions.groupBy { it.folderName.ifBlank { "Default Set" } }
     }
 
-    var showSteps by remember { mutableStateOf(false) }
     val activeSet = state.actionSets.firstOrNull { it.id == state.activeActionSetId }
 
     Dialog(
-        onDismissRequest = { if (showSteps) showSteps = false else onClose() },
+        onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -217,11 +211,7 @@ fun ActionsStudioPanel(
                 }
             }
 
-            // Pengganti area preview: empat tombol besar 2 x 2
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StyleActionButton("Jalankan", "actions_run_all_btn", Modifier.weight(1f).height(44.dp)) {
-                    activeSet?.let { onRunSet(it.id, null) }
-                }
                 StyleActionButton(
                     if (state.isRecordingAction) "Stop Rekam" else "Rekam",
                     "actions_record_btn",
@@ -229,13 +219,6 @@ fun ActionsStudioPanel(
                 ) {
                     if (state.isRecordingAction) onStopRecording() else onStartRecording(state.activeActionSetId)
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StyleActionButton(
-                    if (showSteps) "Daftar Action" else "Atur Langkah",
-                    "actions_edit_steps_btn",
-                    Modifier.weight(1f).height(44.dp)
-                ) { showSteps = !showSteps && activeSet != null }
                 StyleActionButton("Buat Action", "actions_create_btn", Modifier.weight(1f).height(44.dp)) {
                     createDialogOpen = true
                 }
@@ -316,7 +299,7 @@ fun ActionsStudioPanel(
             }
         }
 
-            // Kartu bawah: semua action, atau langkah action terpilih
+            // Kartu bawah: satu action per baris, langkahnya terbuka di bawah barisnya
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -326,94 +309,81 @@ fun ActionsStudioPanel(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (showSteps && activeSet != null) {
-                    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        ActionSetCard(
-                            set = activeSet.copy(expanded = true),
-                            isActive = true,
-                            selectedStepId = state.selectedActionStepId,
-                            onSelect = {},
-                            onToggleExpand = { showSteps = false },
-                            onToggleFavorite = { onToggleFavorite(activeSet.id) },
-                            onPlay = { onRunSet(activeSet.id, null) },
-                            onPlayFromStep = { stepId -> onRunSet(activeSet.id, stepId) },
-                            onRename = { renameTarget = activeSet },
-                            onDuplicate = { onDuplicateAction(activeSet.id) },
-                            onDelete = { showSteps = false; onDeleteAction(activeSet.id) },
-                            onExportAtn = { onExportAtn(activeSet.id) },
-                            onSelectStep = onSelectStep,
-                            onToggleStep = { stepId -> onToggleStep(activeSet.id, stepId) },
-                            onToggleStepDialog = { stepId -> onToggleStepDialog(activeSet.id, stepId) },
-                            onRunStep = { stepId -> onRunStep(activeSet.id, stepId) },
-                            onEditStep = { st -> editStepTarget = activeSet.id to st },
-                            onMoveStep = { stepId, d -> onMoveStep(activeSet.id, stepId, d) },
-                            onDeleteStep = { stepId -> onDeleteStep(activeSet.id, stepId) }
+                OutlinedTextField(
+                    value = state.actionSearchQuery,
+                    onValueChange = onSearchChange,
+                    singleLine = true,
+                    placeholder = { Text("Cari action (${state.actionSets.size})...", fontSize = 12.sp, color = InkMuted) },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = InkPrimary),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentIvory,
+                        unfocusedBorderColor = StudioDivider,
+                        focusedContainerColor = StudioBackdrop,
+                        unfocusedContainerColor = StudioBackdrop
+                    ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("actions_search_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LibraryFilterTab.entries.forEach { tab ->
+                        StudioPillButton(
+                            text = tab.label,
+                            selected = state.actionFilterTab == tab,
+                            onClick = { onFilterChange(tab) },
+                            tag = "action_filter_${tab.name.lowercase()}"
                         )
                     }
-                } else {
-                    OutlinedTextField(
-                        value = state.actionSearchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        placeholder = { Text("Cari action (${state.actionSets.size})...", fontSize = 12.sp, color = InkMuted) },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = InkPrimary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentIvory,
-                            unfocusedBorderColor = StudioDivider,
-                            focusedContainerColor = StudioBackdrop,
-                            unfocusedContainerColor = StudioBackdrop
-                        ),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("actions_search_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        LibraryFilterTab.entries.forEach { tab ->
-                            StudioPillButton(
-                                text = tab.label,
-                                selected = state.actionFilterTab == tab,
-                                onClick = { onFilterChange(tab) },
-                                tag = "action_filter_${tab.name.lowercase()}"
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("actions_list"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    groupedByFolder.forEach { (folderName, sets) ->
+                        item(key = "folder_$folderName") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "$folderName · ${sets.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkMuted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onPlayFolder(folderName) },
+                                    modifier = Modifier.size(32.dp).testTag("play_folder_${folderName.replace(' ', '_')}")
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Jalankan seluruh set", tint = InkSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        items(sets, key = { it.id }) { set ->
+                            ActionSetCard(
+                                set = set,
+                                isActive = set.id == state.activeActionSetId,
+                                selectedStepId = state.selectedActionStepId,
+                                onSelect = { onSelectSet(set.id) },
+                                onToggleExpand = { onToggleExpanded(set.id) },
+                                onToggleFavorite = { onToggleFavorite(set.id) },
+                                onPlay = { onRunSet(set.id, null) },
+                                onPlayFromStep = { stepId -> onRunSet(set.id, stepId) },
+                                onRename = { renameTarget = set },
+                                onDuplicate = { onDuplicateAction(set.id) },
+                                onDelete = { onDeleteAction(set.id) },
+                                onExportAtn = { onExportAtn(set.id) },
+                                onSelectStep = onSelectStep,
+                                onToggleStep = { stepId -> onToggleStep(set.id, stepId) },
+                                onToggleStepDialog = { stepId -> onToggleStepDialog(set.id, stepId) },
+                                onRunStep = { stepId -> onRunStep(set.id, stepId) },
+                                onEditStep = { st -> editStepTarget = set.id to st },
+                                onMoveStep = { stepId, d -> onMoveStep(set.id, stepId, d) },
+                                onDeleteStep = { stepId -> onDeleteStep(set.id, stepId) }
                             )
                         }
                     }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("actions_grid"),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        groupedByFolder.forEach { (folderName, sets) ->
-                            item(key = "folder_$folderName", span = { GridItemSpan(maxLineSpan) }) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "$folderName · ${sets.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = InkMuted,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { onPlayFolder(folderName) },
-                                        modifier = Modifier.size(32.dp).testTag("play_folder_${folderName.replace(' ', '_')}")
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Jalankan seluruh set", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                            items(sets, key = { it.id }) { set ->
-                                ActionTile(
-                                    set = set,
-                                    isActive = set.id == state.activeActionSetId,
-                                    onSelect = { onSelectSet(set.id) },
-                                    onOpen = { onSelectSet(set.id); showSteps = true }
-                                )
-                            }
-                        }
-                    }
-                    if (groupedByFolder.isEmpty()) {
-                        Text("Tidak ada action yang cocok.", style = MaterialTheme.typography.labelSmall, color = InkMuted)
-                    }
+                }
+                if (groupedByFolder.isEmpty()) {
+                    Text("Tidak ada action yang cocok.", style = MaterialTheme.typography.labelSmall, color = InkMuted)
                 }
             }
         }
@@ -494,59 +464,6 @@ fun ActionsStudioPanel(
     }
 }
 
-/** Ubin action bergaya ubin style: ketuk untuk memilih, tahan untuk membuka langkahnya. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ActionTile(
-    set: ActionSet,
-    isActive: Boolean,
-    onSelect: () -> Unit,
-    onOpen: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onSelect, onLongClick = onOpen)
-            .testTag("action_tile_${set.id}"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isActive) StudioCardElevated else StudioCard)
-                .border(
-                    if (isActive) 1.5.dp else 1.dp,
-                    if (isActive) AccentIvory else StudioDivider,
-                    RoundedCornerShape(10.dp)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(22.dp))
-                Text("${set.steps.size}", style = NumericReadoutStyle.copy(fontSize = 10.sp), color = InkMuted)
-            }
-            if (set.favorite) {
-                Icon(
-                    Icons.Rounded.Star,
-                    contentDescription = "Favorit",
-                    tint = AccentIvory,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(11.dp)
-                )
-            }
-        }
-        Text(
-            text = set.name,
-            style = NumericReadoutStyle.copy(fontSize = 10.sp),
-            color = if (isActive) InkPrimary else InkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
 @Composable
 private fun ActionSetCard(
     set: ActionSet,
@@ -574,7 +491,6 @@ private fun ActionSetCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isActive) StudioCardElevated else StudioCard)
             .border(1.dp, if (isActive) AccentIvory.copy(alpha = 0.45f) else StudioDivider, RoundedCornerShape(10.dp))
