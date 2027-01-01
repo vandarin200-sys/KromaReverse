@@ -51,7 +51,7 @@ object CompositorEngine {
      * Keyed by layer identity + bitmap generation + preview size + placement, so an unchanged
      * layer is not re-read from its Bitmap on every composite. Entries are treated as read-only.
      */
-    private var rasterLayerCache = object : android.util.LruCache<String, IntArray>(48 * 1024 * 1024) {
+    private var rasterLayerCache: android.util.LruCache<String, IntArray> = object : android.util.LruCache<String, IntArray>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: IntArray): Int = value.size.toLong().times(4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
     }
 
