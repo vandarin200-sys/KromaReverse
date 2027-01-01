@@ -46,6 +46,10 @@ Gunakan format yang terdokumentasi di `peta.md` / task. Setiap README harus memi
 
 Jangan membuat README di `.git/`, `node_modules/`, `target/`, `build/`, `dist/`, `.gradle/`, `.idea/`, `.vscode/`, `vendor/` (dependency pihak ketiga), cache/temp.
 
+## Pengecualian
+
+- `README.md` di root repository tidak boleh diedit lagi kecuali diminta pengguna.
+
 ## Cakupan
 
 Setiap direktori proyek (kecuali excluded) harus memiliki README.md. Periksa cakupan secara berkala.

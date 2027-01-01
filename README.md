@@ -1,57 +1,55 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/vandarin200-sys/KromaReverse/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Ikon KromaReverse" width="128" />
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="KromaReverse logo" width="112" height="112">
 </p>
 
 <h1 align="center">KromaReverse</h1>
 
 <p align="center">
-  Studio pengolahan gambar untuk mengimpor, memeriksa, mengedit, menggabungkan, dan memvalidasi aset Photoshop seperti PSD/PSB, ATN, juga ASL.
+  A darkroom-style mobile studio for importing, inspecting, editing, compositing, and validating Photoshop assets (PSD/PSB, ATN, ASL, ABR, GRD, PAT, CUBE LUT), with offline retouch and inpainting tools.
 </p>
 
+<p align="center">
+  <a href="https://github.com/vandarin200-sys/KromaReverse/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/vandarin200-sys/KromaReverse"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2c7a2c"></a>
+  <img alt="Platform: Android" src="https://img.shields.io/badge/platform-Android-6a3fb5">
+  <img alt="Built with Kotlin" src="https://img.shields.io/badge/built%20with-Kotlin-b35900">
+  <img alt="Native engine in Rust" src="https://img.shields.io/badge/native-Rust-b7410e">
+</p>
 
 <p align="center">
-  <a href="https://github.com/vandarin200-sys/KromaReverse/releases/latest">Unduh</a> ·
-  <a href="https://github.com/vandarin200-sys/KromaReverse">Repositori</a> ·
-  <a href="https://github.com/vandarin200-sys/KromaReverse/issues">Laporkan bug</a>
+  <b><a href="https://github.com/vandarin200-sys/KromaReverse/releases/latest">Download</a></b> ·
+  <b><a href="https://github.com/vandarin200-sys/KromaReverse">Repository</a></b> ·
+  <b><a href="https://github.com/vandarin200-sys/KromaReverse/issues">Report a bug</a></b>
 </p>
 
 > [!CAUTION]
-> **Perhatian**
+> **Only install KromaReverse from [GitHub Releases](https://github.com/vandarin200-sys/KromaReverse/releases).** A modified copy from an untrusted source can harm your device or data.
 >
-> Unduh dan pasang KromaReverse hanya melalui halaman [GitHub Releases resmi](https://github.com/vandarin200-sys/KromaReverse/releases). Salinan aplikasi yang dimodifikasi atau berasal dari sumber tidak tepercaya berpotensi membahayakan perangkat maupun data Anda.
->
-> Pengembang tidak bertanggung jawab atas penyalahgunaan aplikasi.
+> The authors are not responsible for any misuse of the application.
 
-## Fitur
+## Features
 
-- Mengimpor dan memeriksa dokumen Photoshop PSD/PSB.
-- Penggabungan komposisi gambar (compositing) dan penerapan gaya layer.
-- Alat retouch dan inpainting menggunakan mesin Rust secara offline, dengan dukungan model LaMa opsional.
-- Antrean skrip teks dan pengelolaan gaya teks.
-- Pembaruan aplikasi langsung dari GitHub Releases.
+- Import and inspect Photoshop PSD/PSB documents.
+- Compositing and layer style application.
+- Offline retouch and inpainting tools, with an optional LaMa model.
+- Text script queue and text style management.
+- In-app updates directly from GitHub Releases.
 
-## Unduhan
+## Download
 
-Unduh versi terbaru melalui halaman [Rilis KromaReverse](https://github.com/vandarin200-sys/KromaReverse/releases/latest).
+Get the latest version from the **[Releases page](https://github.com/vandarin200-sys/KromaReverse/releases/latest)**.
 
-| Platform | Persyaratan minimum | Format |
-| --- | --- | --- |
-| Android (ponsel dan tablet) | Android 7.0 (API 24) | `.apk` |
+| Platform | Requires | File |
+|---|---|---|
+| Android (phone, tablet) | Android 7.0 (API 24) | `.apk` |
 
-## Build dari sumber
+## Building
 
-### Persyaratan
+Requires **JDK 21+**, the **Android SDK** (API 37), **Android NDK 27.2.12479018**, **Rust** and **cargo-ndk**.
 
-- JDK 21 atau lebih baru.
-- Android SDK (API 37).
-- Android NDK versi 27.2.12479018.
-- Rust dan `cargo-ndk`.
+Build the native Rust libraries first:
 
-### Kompilasi library native Rust
-
-Jalankan perintah berikut dari direktori utama repositori:
-
-```shell
+```sh
 cd native
 cargo ndk \
   -t arm64-v8a \
@@ -62,24 +60,22 @@ cargo ndk \
 cd ..
 ```
 
-### Pasang ke perangkat Android
+Install on a connected Android device:
 
-Hubungkan perangkat Android dengan USB debugging aktif, lalu jalankan:
-
-```shell
+```sh
 ./gradlew :app:installDebug
 ```
 
-### Build versi release
+Build a release APK:
 
-```shell
+```sh
 ./gradlew :app:assembleRelease -PenableUpdateCpp=true
 ```
 
-## Dokumentasi
+## Documentation
 
-Peta lengkap repository dan arsitektur: [peta.md](peta.md). Aturan pembaruan dokumentasi: [AGENTS.md](AGENTS.md).
+Full repository map and architecture: [peta.md](peta.md). Documentation update rules: [AGENTS.md](AGENTS.md).
 
-## Lisensi
+## License
 
-Lisensi proyek belum ditentukan secara eksplisit. Silakan periksa informasi lisensi di repositori sebelum menggunakan, memodifikasi, atau mendistribusikan KromaReverse.
+KromaReverse is released under the [MIT License](LICENSE).
