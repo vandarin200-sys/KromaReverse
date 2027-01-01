@@ -126,6 +126,7 @@ fun ActionsStudioPanel(
     onImportFile: () -> Unit,
     onExportAtn: (String?) -> Unit,
     onExportJson: () -> Unit,
+    onClose: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var createDialogOpen by remember { mutableStateOf(false) }
@@ -159,6 +160,82 @@ fun ActionsStudioPanel(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Header ala halaman Style: judul + tombol close + menu
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClose, modifier = Modifier.testTag("actions_close_btn")) {
+                Icon(Icons.Rounded.Close, contentDescription = "Tutup", tint = InkPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Actions",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append("${state.actionSets.size} set")
+                        val activeSet = state.actionSets.firstOrNull { it.id == state.activeActionSetId }
+                        activeSet?.let { append(" · ${it.name}") }
+                    },
+                    style = NumericReadoutStyle.copy(fontSize = 10.sp),
+                    color = InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("actions_more_btn")) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Lainnya", tint = InkPrimary)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Impor file") }, onClick = { menuOpen = false; onImportFile() })
+                    DropdownMenuItem(text = { Text("Impor .atn/.json") }, onClick = { menuOpen = false; onImportFile() })
+                    DropdownMenuItem(text = { Text("Ekspor .atn") }, onClick = { menuOpen = false; onExportAtn(state.activeActionSetId) })
+                    DropdownMenuItem(text = { Text("Ekspor .json") }, onClick = { menuOpen = false; onExportJson() })
+                    DropdownMenuItem(text = { Text("Buat action baru") }, onClick = { menuOpen = false; createDialogOpen = true })
+                }
+            }
+        }
+
+        // Baris tombol aksi (tanpa preview, mirip halaman Style)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StyleActionButton(
+                text = "Buat",
+                tag = "actions_create_btn",
+                modifier = Modifier.weight(1f).height(40.dp)
+            ) { createDialogOpen = true }
+            StyleActionButton(
+                text = if (state.isRecordingAction) "Stop" else "Rekam",
+                tag = "actions_record_btn",
+                modifier = Modifier.weight(1f).height(40.dp)
+            ) {
+                if (state.isRecordingAction) onStopRecording() else onStartRecording(state.activeActionSetId)
+            }
+            StyleActionButton(
+                text = "Run all",
+                tag = "actions_run_all_btn",
+                modifier = Modifier.weight(1f).height(40.dp)
+            ) { onRunSet(state.activeActionSetId, null) }
+            StyleActionButton(
+                text = "Impor",
+                tag = "actions_import_btn",
+                modifier = Modifier.weight(1f).height(40.dp)
+            ) { onImportFile() }
+        }
+
         // Search + Filter row
         Column(
             modifier = Modifier

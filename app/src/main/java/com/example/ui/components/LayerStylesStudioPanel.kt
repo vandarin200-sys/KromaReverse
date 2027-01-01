@@ -767,7 +767,7 @@ fun LayerStylesStudioPanel(
 }
 
 @Composable
-private fun StyleActionButton(text: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
+fun StyleActionButton(text: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
             .fillMaxWidth()

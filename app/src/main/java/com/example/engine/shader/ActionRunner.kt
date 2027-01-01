@@ -347,6 +347,10 @@ object ActionRunner {
         ctx: ExecutionContext? = null,
         preferRaster: Boolean = false
     ): Int {
+        if (!step.targetLayerId.isNullOrBlank()) {
+            val byId = doc.layers.indexOfLast { it.id == step.targetLayerId }
+            if (byId >= 0) return byId
+        }
         if (!step.targetLayerName.isNullOrBlank()) {
             val byName = doc.layers.indexOfLast { it.name.equals(step.targetLayerName, ignoreCase = true) }
             if (byName >= 0) return byName
@@ -373,6 +377,42 @@ object ActionRunner {
         startNs: Long
     ): StepExecutionResult {
         return when (val op = step.op) {
+            is ActionOp.RecordedRetouchStroke -> {
+                val notice = FallbackNotice(
+                    id = "rtch_${step.id.take(4)}",
+                    sourceFormat = "Kroma/Retouch",
+                    featureTag = "Retouch",
+                    title = "Skipped: ${step.name}",
+                    detail = "Retouch dicatat, tetapi tidak direplay otomatis.",
+                    tier = CompatibilityTier.FALLBACK
+                )
+                val updatedDoc = doc.copy(fallbackNotices = (doc.fallbackNotices + notice).distinctBy { it.id })
+                StepExecutionResult(updatedDoc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+            is ActionOp.RecordedBrushStroke -> {
+                val notice = FallbackNotice(
+                    id = "stk_${step.id.take(4)}",
+                    sourceFormat = "Kroma/BrushStroke",
+                    featureTag = "BrushStroke",
+                    title = "Skipped: ${step.name}",
+                    detail = "Goresan kuas dicatat, tetapi tidak direplay otomatis.",
+                    tier = CompatibilityTier.FALLBACK
+                )
+                val updatedDoc = doc.copy(fallbackNotices = (doc.fallbackNotices + notice).distinctBy { it.id })
+                StepExecutionResult(updatedDoc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+            is ActionOp.ImportImageLayer -> {
+                val notice = FallbackNotice(
+                    id = "img_${step.id.take(4)}",
+                    sourceFormat = "Kroma/ImportImage",
+                    featureTag = "ImportImage",
+                    title = "Skipped: ${step.name}",
+                    detail = "Sumber gambar tidak dapat direplay otomatis; lapisan tetap dicatat.",
+                    tier = CompatibilityTier.FALLBACK
+                )
+                val updatedDoc = doc.copy(fallbackNotices = (doc.fallbackNotices + notice).distinctBy { it.id })
+                StepExecutionResult(updatedDoc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
             is ActionOp.UnsupportedAdobeStep -> {
                 val notice = FallbackNotice(
                     id = "atn_${step.eventId}_${step.id.take(4)}",
@@ -449,6 +489,15 @@ object ActionRunner {
                 val layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(style = op.spec) else l }
                 val status = if (step.tier == CompatibilityTier.NATIVE_GPU) ActionStepStatus.EXECUTED else ActionStepStatus.EMULATED
                 StepExecutionResult(doc.copy(layers = layers), step.copy(status = status, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.ApplyAdjustmentLayer -> {
+                val idx = resolveTargetIndex(doc, step, activeLayerId)
+                    .takeIf { it >= 0 && doc.layers.getOrNull(it)?.kind == LayerKind.ADJUSTMENT }
+                    ?: doc.layers.indexOfLast { it.kind == LayerKind.ADJUSTMENT }
+                if (idx < 0) return errorResult(doc, step, startNs, "Tidak ada layer adjustment.")
+                val layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(adjustment = op.params, visible = true) else l }
+                StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
             is ActionOp.SetTopBlendMode -> {
@@ -528,6 +577,20 @@ object ActionRunner {
                 val item = list.removeAt(idx)
                 list.add(targetIdx, item)
                 StepExecutionResult(doc.copy(layers = list), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.SetLayerVisibility -> {
+                val idx = resolveTargetIndex(doc, step, activeLayerId)
+                if (idx < 0) return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
+                val layers = doc.layers.mapIndexed { i, l -> if (i != idx) l else l.copy(visible = op.visible) }
+                StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
+            }
+
+            is ActionOp.SetLayerLock -> {
+                val idx = resolveTargetIndex(doc, step, activeLayerId)
+                if (idx < 0) return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
+                val layers = doc.layers.mapIndexed { i, l -> if (i != idx) l else l.copy(locked = op.locked) }
+                StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
 
             is ActionOp.TransformLayer -> {

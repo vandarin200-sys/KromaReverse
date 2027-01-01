@@ -708,10 +708,14 @@ sealed interface ActionOp {
     data class ApplyBlackAndWhite(val enabled: Boolean = true) : ActionOp
     data class SetInvert(val enabled: Boolean = true) : ActionOp
     data class ApplyLayerStyle(val styleName: String, val spec: LayerStyleSpec) : ActionOp
+    data class ApplyAdjustmentLayer(val params: AdjustmentParams) : ActionOp
     data class SetTopBlendMode(val mode: BlendMode, val opacity: Float) : ActionOp
     data class SetLayerOpacity(val opacity: Float) : ActionOp
     data class AddSolidColorLayer(val color: Int, val opacity: Float = 0.35f, val mode: BlendMode = BlendMode.NORMAL) : ActionOp
     data class AddBlankLayer(val name: String = "ATN Layer") : ActionOp
+    data class ImportImageLayer(val sourceUri: String = "", val left: Float = 0f, val top: Float = 0f, val width: Float = 0f, val height: Float = 0f, val scale: Float = 1f, val rotationDeg: Float = 0f) : ActionOp
+    data class RecordedBrushStroke(val brushName: String, val pointCount: Int, val isEraser: Boolean = false, val isSmudge: Boolean = false) : ActionOp
+    data class RecordedRetouchStroke(val toolName: String, val pointCount: Int) : ActionOp
     data class DuplicateLayer(val suffix: String = "Copy") : ActionOp
     data class FlipLayer(val horizontal: Boolean) : ActionOp
     data object MergeDown : ActionOp
@@ -719,6 +723,8 @@ sealed interface ActionOp {
     data class RenameLayer(val newName: String) : ActionOp
     data class DeleteLayer(val layerName: String? = null) : ActionOp
     data class MoveLayerOrder(val delta: Int) : ActionOp
+    data class SetLayerVisibility(val visible: Boolean) : ActionOp
+    data class SetLayerLock(val locked: Boolean) : ActionOp
     data class TransformLayer(
         val offsetX: Int = 0,
         val offsetY: Int = 0,
@@ -768,6 +774,7 @@ data class ActionStep(
     val paramsSummary: String = "",
     val withDialog: Boolean = false,
     val targetLayerName: String? = null,
+    val targetLayerId: String? = null,
     val lastError: String? = null
 )
 

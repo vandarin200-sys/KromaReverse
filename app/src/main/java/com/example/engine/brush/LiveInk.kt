@@ -77,7 +77,7 @@ class LiveInkStroke(
         adv.blendMode != com.example.engine.model.BrushBlendModeOption.NORMAL
 
     // Fast vector path preserves infinite sharpness for crisp solid opaque pens with zero extra RAM.
-    private val wantsVectorFastPath = !params.isEraser &&
+    val wantsVectorFastPath = !params.isEraser &&
         !params.stabilizer.forceFadeEnabled &&
         !hasAdvancedVisuals &&
         isCrispSolidRoundBrush &&
@@ -469,8 +469,10 @@ class LiveInkStroke(
     }
 
     companion object {
-        private const val MAX_BUFFER_DIM = 1600f
-        private const val MAX_BUFFER_PIXELS = 2_000_000f
+        // Buffer tinta langsung dibuat 1:1 dengan dokumen bila muat, supaya kuas bertepi keras
+        // (marker, pencil, bristle, eraser, kaligrafi) tidak kehilangan ketajaman saat di-zoom.
+        private const val MAX_BUFFER_DIM = 3072f
+        private const val MAX_BUFFER_PIXELS = 4_000_000f
 
         private fun createOverlayBuffer(
             docWidth: Int,

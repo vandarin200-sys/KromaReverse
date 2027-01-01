@@ -2,6 +2,7 @@ package com.example.engine.data
 
 import android.content.Context
 import com.example.engine.model.ActionOp
+import com.example.engine.model.AdjustmentParams
 import com.example.engine.model.ActionSet
 import com.example.engine.model.ActionStep
 import com.example.engine.model.BevelDirection
@@ -715,6 +716,7 @@ object ActionStyleLibraryRepository {
         put("withDialog", step.withDialog)
         put("paramsSummary", step.paramsSummary)
         if (step.targetLayerName != null) put("targetLayerName", step.targetLayerName)
+        if (step.targetLayerId != null) put("targetLayerId", step.targetLayerId)
         put("op", actionOpToJson(step.op))
     }
 
@@ -727,6 +729,7 @@ object ActionStyleLibraryRepository {
         withDialog = o.optBoolean("withDialog", false),
         paramsSummary = o.optString("paramsSummary", ""),
         targetLayerName = o.optString("targetLayerName", "").takeIf { it.isNotBlank() },
+        targetLayerId = o.optString("targetLayerId", "").takeIf { it.isNotBlank() },
         op = actionOpFromJson(o.optJSONObject("op") ?: JSONObject())
     )
 
@@ -763,6 +766,18 @@ object ActionStyleLibraryRepository {
             is ActionOp.ApplyBlackAndWhite -> { put("t", "BW"); put("en", op.enabled) }
             is ActionOp.SetInvert -> { put("t", "Inv"); put("en", op.enabled) }
             is ActionOp.ApplyLayerStyle -> { put("t", "Style"); put("nm", op.styleName); put("spec", styleSpecToJson(op.spec)) }
+            is ActionOp.ApplyAdjustmentLayer -> {
+                put("t", "Adj")
+                val p = op.params
+                put("exp", p.exposure); put("ct", p.contrast); put("hl", p.highlights); put("sh", p.shadows)
+                put("tmp", p.temperature); put("tnt", p.tint); put("sat", p.saturation); put("vib", p.vibrance)
+                put("gr", p.grain); put("vg", p.vignette); put("bw", p.blackAndWhite); put("inv", p.invert)
+                put("lut", p.lutId ?: ""); put("luti", p.lutIntensity)
+                curvesToJson(p.rgbCurve)?.let { put("rgb", it) }
+                curvesToJson(p.redCurve)?.let { put("r", it) }
+                curvesToJson(p.greenCurve)?.let { put("g", it) }
+                curvesToJson(p.blueCurve)?.let { put("b", it) }
+            }
             is ActionOp.SetTopBlendMode -> { put("t", "Blend"); put("bm", op.mode.name); put("op", op.opacity) }
             is ActionOp.SetLayerOpacity -> { put("t", "Opct"); put("op", op.opacity) }
             is ActionOp.AddSolidColorLayer -> { put("t", "Solid"); put("c", op.color); put("op", op.opacity); put("bm", op.mode.name) }
@@ -773,6 +788,8 @@ object ActionStyleLibraryRepository {
             is ActionOp.RenameLayer -> { put("t", "Rename"); put("nm", op.newName) }
             is ActionOp.DeleteLayer -> { put("t", "Del"); put("nm", op.layerName ?: "") }
             is ActionOp.MoveLayerOrder -> { put("t", "Move"); put("d", op.delta) }
+            is ActionOp.SetLayerVisibility -> { put("t", "Vis"); put("v", op.visible) }
+            is ActionOp.SetLayerLock -> { put("t", "Lock"); put("v", op.locked) }
             is ActionOp.TransformLayer -> {
                 put("t", "Tr"); put("ox", op.offsetX); put("oy", op.offsetY)
                 put("sx", op.scaleX); put("sy", op.scaleY); put("rot", op.rotationDeg)
@@ -798,6 +815,9 @@ object ActionStyleLibraryRepository {
             is ActionOp.SelectLayerByName -> { put("t", "SelLyr"); put("nm", op.layerName); put("add", op.addToSelection) }
             is ActionOp.LayerViaCopy -> { put("t", "CpLyr") }
             is ActionOp.AlignLayer -> { put("t", "Algn"); put("a", op.alignment) }
+            is ActionOp.ImportImageLayer -> { put("t", "Img"); put("src", op.sourceUri); put("l", op.left); put("tp", op.top); put("w", op.width); put("h", op.height); put("sc", op.scale); put("rot", op.rotationDeg) }
+            is ActionOp.RecordedBrushStroke -> { put("t", "Stk"); put("bn", op.brushName); put("pc", op.pointCount); put("er", op.isEraser); put("sm", op.isSmudge) }
+            is ActionOp.RecordedRetouchStroke -> { put("t", "Rtc"); put("tn", op.toolName); put("pc", op.pointCount) }
             is ActionOp.UnsupportedAdobeStep -> { put("t", "Unsup"); put("ev", op.eventId); put("rs", op.reason) }
         }
     }
@@ -832,6 +852,8 @@ object ActionStyleLibraryRepository {
         "Rename" -> ActionOp.RenameLayer(o.optString("nm", "Layer"))
         "Del" -> ActionOp.DeleteLayer(o.optString("nm", "").takeIf { it.isNotBlank() })
         "Move" -> ActionOp.MoveLayerOrder(o.optInt("d", 1))
+        "Vis" -> ActionOp.SetLayerVisibility(o.optBoolean("v", true))
+        "Lock" -> ActionOp.SetLayerLock(o.optBoolean("v", false))
         "Tr" -> ActionOp.TransformLayer(
             o.optInt("ox", 0), o.optInt("oy", 0),
             o.optDouble("sx", 1.0).toFloat(), o.optDouble("sy", 1.0).toFloat(),
@@ -861,6 +883,39 @@ object ActionStyleLibraryRepository {
         "SelLyr" -> ActionOp.SelectLayerByName(o.optString("nm", ""), o.optBoolean("add", false))
         "CpLyr" -> ActionOp.LayerViaCopy
         "Algn" -> ActionOp.AlignLayer(o.optString("a", "AdCH"))
+        "Adj" -> ActionOp.ApplyAdjustmentLayer(
+            AdjustmentParams(
+                exposure = o.optDouble("exp", 0.0).toFloat(),
+                contrast = o.optDouble("ct", 0.0).toFloat(),
+                highlights = o.optDouble("hl", 0.0).toFloat(),
+                shadows = o.optDouble("sh", 0.0).toFloat(),
+                temperature = o.optDouble("tmp", 0.0).toFloat(),
+                tint = o.optDouble("tnt", 0.0).toFloat(),
+                saturation = o.optDouble("sat", 0.0).toFloat(),
+                vibrance = o.optDouble("vib", 0.0).toFloat(),
+                grain = o.optDouble("gr", 0.0).toFloat(),
+                vignette = o.optDouble("vg", 0.0).toFloat(),
+                blackAndWhite = o.optBoolean("bw", false),
+                invert = o.optBoolean("inv", false),
+                lutId = o.optString("lut", "").takeIf { it.isNotBlank() },
+                lutIntensity = o.optDouble("luti", 0.75).toFloat(),
+                rgbCurve = curvesFromJson(o.optJSONArray("rgb")) ?: AdjustmentParams.defaultCurve(),
+                redCurve = curvesFromJson(o.optJSONArray("r")) ?: AdjustmentParams.defaultCurve(),
+                greenCurve = curvesFromJson(o.optJSONArray("g")) ?: AdjustmentParams.defaultCurve(),
+                blueCurve = curvesFromJson(o.optJSONArray("b")) ?: AdjustmentParams.defaultCurve()
+            )
+        )
+        "Stk" -> ActionOp.RecordedBrushStroke(o.optString("bn", "Kuas"), o.optInt("pc", 0), o.optBoolean("er", false), o.optBoolean("sm", false))
+        "Rtc" -> ActionOp.RecordedRetouchStroke(o.optString("tn", "Retouch"), o.optInt("pc", 0))
+        "Img" -> ActionOp.ImportImageLayer(
+            o.optString("src", ""),
+            o.optDouble("l", 0.0).toFloat(),
+            o.optDouble("tp", 0.0).toFloat(),
+            o.optDouble("w", 0.0).toFloat(),
+            o.optDouble("h", 0.0).toFloat(),
+            o.optDouble("sc", 1.0).toFloat(),
+            o.optDouble("rot", 0.0).toFloat()
+        )
         else -> ActionOp.UnsupportedAdobeStep(o.optString("ev", "raw "), o.optString("rs", "Operasi tidak didukung"))
     }
 

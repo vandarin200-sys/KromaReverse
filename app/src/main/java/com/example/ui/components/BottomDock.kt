@@ -46,6 +46,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -62,6 +66,7 @@ import com.example.engine.model.CanvasTool
 import com.example.engine.model.DrawerTab
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.ShapePaths
 import com.example.engine.model.StudioQuickAction
 import com.example.engine.model.ToolVisibilityConfig
 import com.example.engine.model.ZoomAction
@@ -393,8 +398,8 @@ fun BottomToolBar(
                         tag = "shape_fill_toggle"
                     )
                     ShapeDrawMode.entries.forEach { mode ->
-                        StudioPillButton(
-                            text = mode.label,
+                        ShapeModePreviewButton(
+                            mode = mode,
                             selected = shapeDrawMode == mode,
                             onClick = { onSelectShapeMode(mode) },
                             tag = "shape_mode_${mode.name.lowercase()}"
@@ -681,5 +686,52 @@ private fun BarIconSlot(
         contentAlignment = Alignment.Center
     ) {
         content()
+    }
+}
+
+@Composable
+private fun ShapeModePreviewButton(
+    mode: ShapeDrawMode,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier
+) {
+    val sizeDp = 44.dp
+    Box(
+        modifier = modifier
+            .size(sizeDp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) AccentCoralSoft else StudioCard.copy(alpha = 0.78f))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) AccentCoral else StudioDivider.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(26.dp)) {
+            val strokeColor = if (selected) AccentCoral else AccentIvory
+            if (mode == ShapeDrawMode.LINE) {
+                drawLine(
+                    color = strokeColor,
+                    start = Offset(2f, size.height - 2f),
+                    end = Offset(size.width - 2f, 2f),
+                    strokeWidth = 2.5f,
+                    cap = StrokeCap.Round
+                )
+            } else {
+                val path = ShapePaths.build(mode, 2f, 2f, size.width - 2f, size.height - 2f)
+                path?.asComposePath()?.let { composePath ->
+                    drawPath(
+                        path = composePath,
+                        color = strokeColor,
+                        style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+        }
     }
 }

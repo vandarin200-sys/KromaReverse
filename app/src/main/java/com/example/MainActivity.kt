@@ -2539,7 +2539,8 @@ private fun DrawerContent(
                     onDismissReport = vm::dismissPlaybackReport,
                     onImportFile = onImportAsset,
                     onExportAtn = onExportAtn,
-                    onExportJson = onExportActionsJson
+                    onExportJson = onExportActionsJson,
+                    onClose = vm::toggleDrawerExpanded
                 )
                 DrawerTab.ASSETS -> AssetsVaultPanel(
                     state = state,

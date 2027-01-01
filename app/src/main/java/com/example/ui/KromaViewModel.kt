@@ -404,6 +404,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         @Volatile var cancelled = false
         var source: Bitmap? = null
+        val samples = mutableListOf<Triple<Float, Float, Float>>()
     }
     private var activeStroke: StrokeRun? = null
     private var strokeWorkerJob: kotlinx.coroutines.Job? = null
@@ -1588,8 +1589,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     if (excludedIds.isEmpty()) {
                         historyPreviews.put(historySignature(doc), previewRenderKey(curState), quick)
                     }
-                    liveInk.removeAll { it.seq <= includedStrokeSeq }
-                    if (activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
+                    // Tinta vektor pena tegas tetap dipertahankan sampai hasil HQ siap supaya
+                    // goresan tidak berubah blur/bergerigi saat jari dilepas (frame "quick"
+                    // memakai buffer pratinjau beresolusi lebih rendah).
+                    liveInk.removeAll { it.seq <= includedStrokeSeq && !it.wantsVectorFastPath }
+                    val crispOverlayRemaining = liveInk.any { it.seq <= includedStrokeSeq && it.wantsVectorFastPath }
+                    if (!crispOverlayRemaining && activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
                         strokeFrame.value = null
                     }
                     _uiState.update {
@@ -1979,6 +1984,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true, invalidationType = com.example.engine.render.DocumentInvalidationManager.InvalidationType.VISIBILITY_DIRTY) { doc ->
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(visible = !it.visible) else it })
         }
+        val nowVisible = _uiState.value.document?.layers?.firstOrNull { it.id == id }?.visible == true
+        recordActionIfActive(if (nowVisible) "Show Layer" else "Hide Layer", "Vis ", ActionOp.SetLayerVisibility(nowVisible), if (nowVisible) "Visible" else "Hidden", targetLayerId = id)
     }
 
     fun updateLayerOpacity(id: String, opacity: Float, recordUndo: Boolean = false) {
@@ -1987,7 +1994,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(opacity = clamped) else it })
         }
         if (recordUndo) {
-            recordActionIfActive("Layer Opacity", "Opct", ActionOp.SetLayerOpacity(clamped), "${(clamped * 100).toInt()}%")
+            recordActionIfActive("Layer Opacity", "Opct", ActionOp.SetLayerOpacity(clamped), "${(clamped * 100).toInt()}%", targetLayerId = id)
         }
     }
 
@@ -1996,7 +2003,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             doc.copy(layers = doc.layers.map { if (it.id == id) it.copy(blendMode = mode) else it })
         }
         val op = _uiState.value.document?.layers?.firstOrNull { it.id == id }?.opacity ?: 1f
-        recordActionIfActive("Blend Mode", "Md  ", ActionOp.SetTopBlendMode(mode, op), mode.displayName)
+        recordActionIfActive("Blend Mode", "Md  ", ActionOp.SetTopBlendMode(mode, op), mode.displayName, targetLayerId = id)
         showHud("Blend · ${mode.displayName}")
     }
 
@@ -2069,7 +2076,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true) { d ->
             d.copy(layers = d.layers.map { if (it.id == targetId) it.copy(bitmap = flipped) else it })
         }
-        recordActionIfActive(if (horizontal) "Flip Horizontal" else "Flip Vertical", if (horizontal) "FlpH" else "FlpV", ActionOp.FlipLayer(horizontal))
+        recordActionIfActive(if (horizontal) "Flip Horizontal" else "Flip Vertical", if (horizontal) "FlpH" else "FlpV", ActionOp.FlipLayer(horizontal), targetLayerId = targetId)
         showHud(if (horizontal) "Layer dibalik horizontal" else "Layer dibalik vertikal")
     }
 
@@ -2104,7 +2111,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = nextLayers)
         }
         _uiState.update { it.copy(selectedLayerId = bottom.id) }
-        recordActionIfActive("Merge Down", "Mrg2", ActionOp.MergeDown)
+        recordActionIfActive("Merge Down", "Mrg2", ActionOp.MergeDown, targetLayerId = bottom.id)
         showHud("Layer digabung ke bawah")
     }
 
@@ -2128,6 +2135,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         mutateDocument(recordUndo = true, immediate = true) { doc ->
             com.example.engine.model.LayerTreeOps.moveLayerOrder(doc, id, delta)
         }
+        recordActionIfActive(if (delta >= 0) "Move Layer Up" else "Move Layer Down", "Move", ActionOp.MoveLayerOrder(delta), "${delta}", targetLayerId = id)
     }
 
     fun deleteSelectedLayer() {
@@ -2146,7 +2154,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(selectedLayerId = nextDoc.layers.lastOrNull()?.id) }
             nextDoc
         }
-        recordActionIfActive("Delete Layer", "Dlt ", ActionOp.DeleteLayer(delName), delName.orEmpty())
+        recordActionIfActive("Delete Layer", "Dlt ", ActionOp.DeleteLayer(delName), delName.orEmpty(), targetLayerId = sel)
     }
 
     fun addAdjustmentLayer() {
@@ -2182,7 +2190,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = next)
         }
         _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
-        recordActionIfActive("New Layer", "Mk  ", ActionOp.AddBlankLayer(newLayer.name), newLayer.name)
+        recordActionIfActive("New Layer", "Mk  ", ActionOp.AddBlankLayer(newLayer.name), newLayer.name, targetLayerId = newLayer.id)
         showHud("Layer kosong ditambahkan di atas")
     }
 
@@ -2199,6 +2207,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             d.copy(layers = d.layers + newLayer)
         }
         _uiState.update { it.copy(selectedLayerId = newLayer.id, activeTab = DrawerTab.LAYERS, drawerExpanded = true) }
+        recordActionIfActive("Solid Color Layer", "Solid", ActionOp.AddSolidColorLayer(newLayer.solidColor, newLayer.opacity, newLayer.blendMode), newLayer.name, targetLayerId = newLayer.id)
         showHud("Layer warna solid ditambahkan")
     }
 
@@ -2212,7 +2221,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         syncDocInState(nextDoc, markDirty = true) { it.copy(selectedLayerId = newId) }
         scheduleRender(nextDoc, immediate = true)
         val copied = nextDoc.layers.firstOrNull { it.id == newId }
-        recordActionIfActive("Duplicate Layer", "Dplc", ActionOp.DuplicateLayer("Copy"), copied?.name.orEmpty())
+        recordActionIfActive("Duplicate Layer", "Dplc", ActionOp.DuplicateLayer("Copy"), copied?.name.orEmpty(), targetLayerId = newId)
         showHud("Duplicated layer")
     }
 
@@ -2274,6 +2283,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     if (l.id != targetId) l else l.copy(adjustment = transform(l.adjustment ?: AdjustmentParams()), visible = true)
                 })
             }
+            if (recordUndo) {
+                val params = _uiState.value.document?.layers?.firstOrNull { it.id == targetId }?.adjustment
+                if (params != null) recordActionIfActive("Adjustment", "Adj ", ActionOp.ApplyAdjustmentLayer(params), "Adjust", targetLayerId = targetId)
+            }
         } else {
             val newLayer = LayerNode(
                 name = "Grade & Curves",
@@ -2284,6 +2297,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 d.copy(layers = d.layers + newLayer)
             }
             _uiState.update { it.copy(selectedLayerId = newLayer.id) }
+            recordActionIfActive("Adjustment", "Adj ", ActionOp.ApplyAdjustmentLayer(newLayer.adjustment ?: AdjustmentParams()), "Adjust", targetLayerId = newLayer.id)
         }
     }
 
@@ -3108,6 +3122,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 while (cmd != null) {
                     when (cmd) {
                         is StrokeCmd.Sample -> {
+                            run.samples.add(Triple(cmd.x, cmd.y, cmd.pressure))
                             if (!started) {
                                 session.begin(cmd.x, cmd.y, cmd.pressure, cmd.timestampMs)
                                 started = true
@@ -3208,9 +3223,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val bmp = CompositorEngine.composite(
                 doc = tempDoc,
                 lutCatalog = lutMap,
-                maxDim = adaptiveBudget.previewMaxDimLive,
+                maxDim = adaptiveBudget.previewMaxDimHq,
                 showFallbackWireframe = state.showFallbackWireframe,
-                maxPixels = adaptiveBudget.previewMaxPixelsLive,
+                maxPixels = adaptiveBudget.previewMaxPixelsHq,
                 job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job],
                 cancelChannel = 1
             )
@@ -3223,18 +3238,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Commits the working bitmap once, on the main thread, as a single document update. */
     private suspend fun commitStroke(session: com.example.engine.brush.BrushStrokeSession, run: StrokeRun) {
         val working = session.takeWorkingBitmap() ?: return
-        // Frame akhir goresan diambil dari cache pratinjau (bawah + target + atas) di area
-        // penuh, supaya tidak perlu composite ringan tambahan sebelum pass HQ.
-        val committedFrame: android.graphics.Bitmap? = try {
-            val st = _uiState.value
-            val d0 = st.openDocuments.firstOrNull { it.id == run.docId }
-            val l0 = d0?.layers?.firstOrNull { it.id == run.layerId }
-            if (d0 != null && l0 != null && !working.isRecycled) {
-                withContext(Dispatchers.Default) { renderCommittedStrokePreview(st, d0, l0, working) }
-            } else null
-        } catch (e: OutOfMemoryError) {
-            null
-        }
         withContext(Dispatchers.Main.immediate) {
             val doc = _uiState.value.openDocuments.firstOrNull { it.id == run.docId }
             val idx = doc?.layers?.indexOfFirst { it.id == run.layerId && it.kind == LayerKind.RASTER } ?: -1
@@ -3253,15 +3256,23 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             committedStrokeSeq = run.seq
             pendingStrokeFrame.set(null)
             syncDocInState(updatedDoc, markDirty = true)
+            if (_uiState.value.isRecordingAction) {
+                recordActionIfActive(
+                    "Brush Stroke",
+                    "Strk",
+                    ActionOp.RecordedBrushStroke(run.params.preset.name, run.samples.size, run.params.isEraser, run.params.isSmudge),
+                    "${run.params.preset.name} · ${run.samples.size} titik",
+                    targetLayerId = run.layerId
+                )
+            }
             if (!run.params.isEraser && !run.params.isSmudge) {
                 rememberUsedColor(run.params.colorArgb)
             }
             if (_uiState.value.activeDocId == updatedDoc.id) {
-                if (committedFrame != null && !committedFrame.isRecycled) {
-                    _uiState.update { if (it.activeDocId == updatedDoc.id) it.copy(renderedPreview = committedFrame) else it }
-                }
-                // Tinta dan frame goresan tetap tampil sampai gambar gabungan ini selesai.
-                scheduleRender(updatedDoc, immediate = true, preRenderedQuick = committedFrame)
+                // Tinta dan frame goresan tetap tampil sampai gambar gabungan HQ selesai.
+                // Frame "quick" beresolusi rendah sebelumnya langsung menggantikan tinta dan
+                // membuat semua jenis kuas tampak blur/bergerigi tepat saat jari dilepas.
+                scheduleRender(updatedDoc, immediate = true)
             } else {
                 run.ink?.let { liveInk.remove(it) }
             }
@@ -3323,21 +3334,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (l.id == targetId) l.copy(bitmap = null)
                 else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
             }
-
-    /** Menggambar frame akhir goresan dari cache pratinjau bila kuncinya masih cocok. */
-    private fun renderCommittedStrokePreview(
-        state: KromaUiState,
-        doc: KromaDocument,
-        layer: LayerNode,
-        working: android.graphics.Bitmap
-    ): android.graphics.Bitmap? {
-        if (state.diffHeatmapEnabled || state.activeTextEditor != null) return null
-        val cached = strokePreviewCache ?: return null
-        if (cached.first != strokePreviewKey(state, doc, layer.id)) return null
-        val preview = cached.second
-        preview.invalidateAll()
-        return preview.render(working, (layer.opacity * layer.fill).coerceIn(0f, 1f))
-    }
 
     /** Menggabung layer selain target satu kali; dipakai ulang selama layer lain tidak berubah. */
     private suspend fun prepareStrokePreview(): com.example.engine.brush.StrokePreview? {
@@ -3853,6 +3849,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     editor.bold,
                     editor.italic
                 )
+                if (existingIndex < 0) {
+                    recordActionIfActive("Add Text", "Text", ActionOp.AddTextOp(editor.text, editor.fontSizePx, editor.textColor), cleanName, targetLayerId = targetId)
+                }
                 showHud(hudText)
             } finally {
                 pendingCommitQueueLineIndex = null
@@ -5432,6 +5431,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun endSpotHealStroke() {
         if (!spotHealStrokeStarted) return
         spotHealStrokeStarted = false
+        if (_uiState.value.isRecordingAction) recordActionIfActive("Spot Heal", "Heal", ActionOp.RecordedRetouchStroke("Spot Heal", 0))
         spotHealWorkingBitmap = null
         spotHealTargetLayerIdx = -1
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
@@ -5520,6 +5520,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun endCloneStroke() {
         if (!cloneStrokeStarted) return
         cloneStrokeStarted = false
+        if (_uiState.value.isRecordingAction) recordActionIfActive("Clone Stamp", "Clon", ActionOp.RecordedRetouchStroke("Clone Stamp", 0))
         cloneStrokeDstStart = null
         cloneStrokeSrcStart = null
         cloneSourceSnapshot = null
@@ -5598,6 +5599,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun endToneRetouchStroke() {
         if (!toneStrokeStarted) return
         toneStrokeStarted = false
+        if (_uiState.value.isRecordingAction) recordActionIfActive("Tone Retouch", "Tone", ActionOp.RecordedRetouchStroke("Tone Retouch", 0))
         toneWorkingBitmap = null
         toneTargetLayerIdx = -1
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
@@ -6116,7 +6118,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             height
                         ),
                         opacity = 1f,
-                        isImport = true
+                        isImport = true,
+                        sourceUri = uri.toString()
                     )
                 )
             }
@@ -7316,6 +7319,23 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             })
             syncDocInState(next, markDirty = true) { it.copy(freeTransform = null) }
             scheduleRender(next, immediate = true)
+            if (session.isImport) {
+                recordActionIfActive(
+                    name = "Import Image",
+                    eventId = "Impt",
+                    op = ActionOp.ImportImageLayer(
+                        sourceUri = session.sourceUri.orEmpty(),
+                        left = session.geometry.left,
+                        top = session.geometry.top,
+                        width = session.geometry.width,
+                        height = session.geometry.height,
+                        scale = session.geometry.scale,
+                        rotationDeg = session.geometry.angleDeg
+                    ),
+                    paramsSummary = "${session.sourceUri ?: "image"} @ ${session.geometry.left.toInt()},${session.geometry.top.toInt()}",
+                    targetLayerId = session.layerId
+                )
+            }
         }
     }
 
@@ -7376,12 +7396,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun invertSelection() {
         val cur = _uiState.value.selectionState ?: CanvasSelection(shape = SelectionShape.ALL)
         _uiState.update { it.copy(selectionState = cur.copy(inverted = !cur.inverted)) }
+        recordActionIfActive("Invert Selection", "InvS", ActionOp.InvertSelection, "Invert")
         showHud("Seleksi dibalik")
     }
 
     fun expandSelection(deltaPx: Float) {
         val cur = _uiState.value.selectionState ?: return
         _uiState.update { it.copy(selectionState = cur.copy(expandPx = (cur.expandPx + deltaPx).coerceIn(-80f, 120f))) }
+        recordActionIfActive(if (deltaPx >= 0) "Expand Selection" else "Contract Selection", "ModS", ActionOp.ModifySelection(deltaPx), "${deltaPx.toInt()} px")
         showHud(if (deltaPx >= 0) "Seleksi diperluas" else "Seleksi diperkecil")
     }
 
@@ -7396,7 +7418,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         pushHistory(doc, "Ganti nama layer")
         val next = doc.copy(layers = doc.layers.map { if (it.id == layerId) it.copy(name = clean) else it })
         syncDocInState(next, markDirty = true)
-        recordActionIfActive("Rename Layer", "setd", ActionOp.RenameLayer(clean), clean)
+        recordActionIfActive("Rename Layer", "setd", ActionOp.RenameLayer(clean), clean, targetLayerId = layerId)
         showHud("Nama diubah: $clean")
     }
 
@@ -7405,6 +7427,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         pushHistory(doc, "Kunci layer")
         val next = doc.copy(layers = doc.layers.map { if (it.id == layerId) it.copy(locked = !it.locked) else it })
         syncDocInState(next, markDirty = true)
+        val nowLocked = next.layers.firstOrNull { it.id == layerId }?.locked == true
+        recordActionIfActive(if (nowLocked) "Lock Layer" else "Unlock Layer", "Lock", ActionOp.SetLayerLock(nowLocked), if (nowLocked) "Locked" else "Unlocked", targetLayerId = layerId)
     }
 
     fun toggleMultiSelectLayer(layerId: String) {
@@ -7766,7 +7790,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 "Transform Layer",
                 "Trnf",
                 ActionOp.TransformLayer(offsetX, offsetY, scaleX, scaleY, rotationDeg),
-                "${offsetX},${offsetY} · ${rotationDeg.toInt()}°"
+                "${offsetX},${offsetY} · ${rotationDeg.toInt()}°",
+                targetLayerId = layerId
             )
         }
     }
@@ -7891,6 +7916,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             syncDocInState(next, markDirty = true)
             scheduleRender(next, immediate = true)
+            if (_uiState.value.isRecordingAction) recordActionIfActive("Flood Fill", "Fill", ActionOp.FillColor(fillColor, fillOpacity), "Fill", targetLayerId = targetRaster?.id)
             showHud("Area diisi warna")
         }
     }
@@ -7907,6 +7933,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (sel != null) {
                 setSelection(sel)
+                if (_uiState.value.isRecordingAction) recordActionIfActive("Magic Wand", "Wand", ActionOp.MagicWandSelect(normX * (state.document?.width ?: 1).toFloat(), normY * (state.document?.height ?: 1).toFloat(), tolerance), "Magic Wand", targetLayerId = null)
                 showHud("Area diseleksi (tol $tolerance)")
             } else {
                 showHud("Tidak ada area yang cocok")
@@ -7990,10 +8017,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         eventId: String,
         op: ActionOp,
         paramsSummary: String = "",
-        tier: CompatibilityTier = CompatibilityTier.NATIVE_GPU
+        tier: CompatibilityTier = CompatibilityTier.NATIVE_GPU,
+        targetLayerId: String? = null
     ) {
         val state = _uiState.value
         if (!state.isRecordingAction) return
+        if (isActionPlaybackBusy()) return
         val recId = state.recordingActionId ?: state.activeActionSetId
         val targetLayerName = state.document?.layers?.firstOrNull { it.id == state.selectedLayerId }?.name
         val step = ActionStep(
@@ -8003,9 +8032,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             op = op,
             enabled = true,
             paramsSummary = paramsSummary,
-            targetLayerName = targetLayerName
+            targetLayerName = targetLayerName,
+            targetLayerId = targetLayerId ?: state.selectedLayerId
         )
         _uiState.update { s ->
+            if (!s.isRecordingAction) return@update s
             val next = s.actionSets.map { set ->
                 if (set.id != recId) set else set.copy(steps = set.steps + step)
             }
@@ -8032,6 +8063,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startRecordingAction(setId: String? = null) {
+        if (isActionPlaybackBusy()) {
+            showHud("Tunggu playback selesai")
+            return
+        }
         val state = _uiState.value
         var targetId = setId ?: state.activeActionSetId
         if (state.actionSets.none { it.id == targetId }) {
