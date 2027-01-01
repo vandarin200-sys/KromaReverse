@@ -500,6 +500,8 @@ fun ActionsStudioPanel(
             Spacer(Modifier.width(4.dp))
             StudioPillButton(text = "JSON", selected = false, onClick = onExportJson, tag = "action_export_json_btn")
         }
+            }
+        }
     }
 
     if (createDialogOpen) {
