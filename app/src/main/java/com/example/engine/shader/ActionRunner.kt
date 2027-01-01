@@ -968,6 +968,7 @@ object ActionRunner {
                         return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Tidak ada layer raster untuk menghapus seleksi."))
                     }
                     val copy = src.copy(Bitmap.Config.ARGB_8888, true)
+                    copy.setHasAlpha(true) // piksel yang dihapus harus benar-benar transparan
                     val w = copy.width
                     val h = copy.height
                     processRowsChunked(w, h) { y0, rows, px ->
@@ -1026,10 +1027,14 @@ object ActionRunner {
                         contextReference = ctxSmall
                     )
                     ctxSmall?.recycle()
-                    smallSrc.recycle()
                     run {
                         val up = Bitmap.createScaledBitmap(tempOut.bitmap, src.width, src.height, true)
                         if (up !== tempOut.bitmap) tempOut.bitmap.recycle()
+                        // Baru boleh dilepas di sini: mesin bisa mengembalikan smallSrc itu sendiri.
+                        if (smallSrc !== tempOut.bitmap) smallSrc.recycle()
+                        // Foto/screenshot tanpa kanal alpha: tanpa ini area di luar masker tidak
+                        // dianggap transparan dan menimpa gambar asli saat digambar ke hasil.
+                        up.setHasAlpha(true)
                         // Soft upscaled mask keeps the untouched area pixel-identical to the source.
                         val maskSmall = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
                         val mp = IntArray(sw * sh) { if (smallMask[it]) Color.WHITE else Color.TRANSPARENT }

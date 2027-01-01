@@ -51,6 +51,7 @@ Render, UI.
 
 - `configureLayerCache` dipanggil `KromaViewModel` saat init sesuai `AdaptiveBudget`; `clearLayerCaches` dipanggil saat memori rendah dan `onCleared`.
 - `nativeBlendBitmap` lama tetap ada untuk kompatibilitas dengan library native yang belum memuat entry point cancellable.
+- `ActionRunner`: bitmap yang dipakai sebagai lapisan tempel (hasil CAF yang di-upscale) atau yang pikselnya dihapus wajib `setHasAlpha(true)`. Salinan foto/screenshot tetap bertanda tanpa alpha, sehingga area transparannya bisa menimpa gambar asli.
 
 ## Related Modules
 
