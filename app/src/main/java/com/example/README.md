@@ -40,6 +40,8 @@ Mengorkestrasi seluruh modul.
 
 MainActivity sangat besar (~2685 baris).
 
+- Semua pemilih gambar di `MainActivity` memakai pemilih berkas sistem (`OpenDocument`/`OpenMultipleDocuments`, `image/*`), bukan Photo Picker, supaya berkas di penyimpanan bisa dipilih.
+
 ## Related Modules
 
 - [../../../README.md](../../../README.md)

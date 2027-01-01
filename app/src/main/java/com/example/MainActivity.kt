@@ -21,7 +21,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -196,6 +195,8 @@ import com.example.ui.update.UpdateDialog
 import com.example.ui.update.UpdateViewModel
 import com.example.ui.update.showsDialog
 
+private val IMAGE_MIME_TYPES = arrayOf("image/*")
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val launchStartMs = SystemClock.elapsedRealtime()
@@ -328,10 +329,12 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Photo Picker supporting single or multiple images:
-    // 1 image -> preset import dialog, 2+ images -> auto-create a new group containing all images
+    // Pemilih berkas sistem (SAF), bukan Photo Picker: gambar bisa diambil dari penyimpanan
+    // internal, kartu SD, Unduhan, Drive, maupun aplikasi galeri. Tanpa izin tambahan.
+    // Bisa satu atau banyak gambar sekaligus.
+    // 1 gambar -> dialog preset impor, 2 atau lebih -> grup baru berisi semuanya
     val homePhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia()
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         when {
             uris.size == 1 -> pendingImportPhotoUri = uris.first()
@@ -339,9 +342,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Photo Picker for adding multiple images directly into the active group
+    // Pemilih berkas untuk menambah banyak gambar langsung ke grup aktif
     val groupAddPhotosPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia()
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         val gid = state.activeGroupId
         if (uris.isNotEmpty() && gid != null) {
@@ -349,9 +352,9 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         }
     }
 
-    // Zero-permission Photo Picker for adding a photo layer inside the Editor
+    // Pemilih berkas untuk menambah layer foto di Editor
     val editorPhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importPhotoUriAsLayer(context, uri)
     }
@@ -455,7 +458,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     }
 
     val referencePhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.loadReferencePhotoUri(context, uri)
     }
@@ -509,7 +512,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
     }
 
     val patternPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importPatternUri(context, uri)
     }
@@ -575,7 +578,7 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                 onCreateBlank = vm::createBlankProject,
                 onImportImage = {
                     withStoragePermission {
-                        homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        homePhotoPicker.launch(IMAGE_MIME_TYPES)
                     }
                 },
                 onImportFile = { homeFileImporter.launch(arrayOf("*/*")) },
@@ -616,13 +619,13 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     onCreateBlank = { vm.createBlankProject(960, 1280, "Untitled") },
                     onImportNewPhoto = {
                         withStoragePermission {
-                            homePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            homePhotoPicker.launch(IMAGE_MIME_TYPES)
                         }
                     },
                     onImportFile = { editorFileImporter.launch(arrayOf("*/*")) },
                     onImportPhoto = {
                         withStoragePermission {
-                            editorPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            editorPhotoPicker.launch(IMAGE_MIME_TYPES)
                         }
                     },
                     onInstallFont = { fontImporter.launch(arrayOf("*/*")) },
@@ -657,17 +660,17 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                     },
                     onImportPattern = {
                         withStoragePermission {
-                            patternPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            patternPicker.launch(IMAGE_MIME_TYPES)
                         }
                     },
                     onPickReferencePhoto = {
                         withStoragePermission {
-                            referencePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            referencePhotoPicker.launch(IMAGE_MIME_TYPES)
                         }
                     },
                     onAddImagesToActiveGroup = {
                         withStoragePermission {
-                            groupAddPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            groupAddPhotosPicker.launch(IMAGE_MIME_TYPES)
                         }
                     },
                     onExportActiveGroupAll = { group, format ->
