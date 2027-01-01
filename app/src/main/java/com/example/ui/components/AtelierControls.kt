@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.BackHand
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Straighten
@@ -95,21 +97,19 @@ fun StudioMicroHeader(
     canRedo: Boolean,
     compareActive: Boolean,
     selectionActive: Boolean,
-    handActive: Boolean,
-    shapeActive: Boolean,
+    canPaste: Boolean,
     rulerActive: Boolean,
     openDocCount: Int,
     showSelectionButton: Boolean = true,
-    showHandButton: Boolean = true,
-    showShapeButton: Boolean = true,
+    showCopyButtons: Boolean = true,
     toolbarState: ToolbarRenderState? = null,
     toolbarCallbacks: ToolbarCallbacks? = null,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleCompare: () -> Unit,
     onToggleSelection: () -> Unit,
-    onToggleHand: () -> Unit,
-    onToggleShape: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
     onOpenCanvasSettings: () -> Unit,
     onOpenOverflow: () -> Unit,
     modifier: Modifier = Modifier
@@ -219,41 +219,38 @@ fun StudioMicroHeader(
                         }
                     }
 
-                    if (showHandButton) {
+                    if (showCopyButtons) {
                         HeaderBarButton(
                             enabled = true,
-                            active = handActive,
-                            contentDescription = "Alat tangan (geser kanvas)",
-                            testTag = "header_hand_button",
+                            active = false,
+                            contentDescription = "Salin seleksi atau isi layer",
+                            testTag = "header_copy_button",
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleHand()
+                                onCopy()
                             },
                             modifier = Modifier.weight(1f)
                         ) { tint ->
                             Icon(
-                                imageVector = Icons.Rounded.BackHand,
+                                imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = null,
                                 tint = tint,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-
-                    if (showShapeButton) {
                         HeaderBarButton(
-                            enabled = true,
-                            active = shapeActive,
-                            contentDescription = "Alat bentuk",
-                            testTag = "header_shape_button",
+                            enabled = canPaste,
+                            active = false,
+                            contentDescription = "Tempel hasil salinan",
+                            testTag = "header_paste_button",
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleShape()
+                                onPaste()
                             },
                             modifier = Modifier.weight(1f)
                         ) { tint ->
                             Icon(
-                                imageVector = Icons.Rounded.Category,
+                                imageVector = Icons.Rounded.ContentPaste,
                                 contentDescription = null,
                                 tint = tint,
                                 modifier = Modifier.size(18.dp)

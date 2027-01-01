@@ -373,6 +373,37 @@ fun BottomToolBar(
                 HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
+            // Shape tool contextual strip: pilih bentuk & mode isi/garis
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
+                activeTool == CanvasTool.SHAPE -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(Color.Transparent)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StudioPillButton(
+                        text = if (shapeFilled) "Isi" else "Garis",
+                        selected = shapeFilled,
+                        onClick = onToggleShapeFilled,
+                        tag = "shape_fill_toggle"
+                    )
+                    ShapeDrawMode.entries.forEach { mode ->
+                        StudioPillButton(
+                            text = mode.label,
+                            selected = shapeDrawMode == mode,
+                            onClick = { onSelectShapeMode(mode) },
+                            tag = "shape_mode_${mode.name.lowercase()}"
+                        )
+                    }
+                }
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
+            }
+
             // Independent 4-Edge Crop confirm bar
             !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded && activeTool == CanvasTool.CROP -> {
                 Row(
@@ -612,12 +643,6 @@ fun BottomToolBar(
                         text = { Text("Save PDF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
                         onClick = { backMenuOpen = false; onExport(ExportFormat.PDF) },
                         modifier = Modifier.testTag("menu_save_pdf")
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp)) },
-                        text = { Text("Save GIF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
-                        onClick = { backMenuOpen = false; onExport(ExportFormat.GIF) },
-                        modifier = Modifier.testTag("menu_save_gif")
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null, tint = AccentIvory, modifier = Modifier.size(18.dp)) },

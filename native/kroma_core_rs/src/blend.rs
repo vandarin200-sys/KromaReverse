@@ -1,6 +1,28 @@
 //! Exact 1:1 Rust port of all 28 Photoshop blend modes + Blend-If compositing
 //! from `app/src/main/cpp/kroma_native.cpp` and `CompositorEngine.kt`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Monotonic render tokens per channel (bit 40 encodes the channel). A newer composite
+/// on the same channel bumps its slot so any older native blend call aborts at its next
+/// row check. Channel 0 = UI preview renders, channel 1 = brush worker fallback renders.
+static CANCEL_TOKENS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+#[inline]
+fn token_channel(token: u64) -> usize {
+    ((token >> 40) & 1) as usize
+}
+
+#[inline]
+pub fn set_cancel_token(token: u64) {
+    CANCEL_TOKENS[token_channel(token)].store(token, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn cancel_token(token: u64) -> u64 {
+    CANCEL_TOKENS[token_channel(token)].load(Ordering::Relaxed)
+}
+
 #[inline]
 pub fn clamp01(v: f32) -> f32 {
     if v < 0.0 {
@@ -331,6 +353,7 @@ pub fn blend_bitmap(
     under_black: f32,
     under_white: f32,
     feather: f32,
+    cancel_token: u64,
 ) {
     if opacity <= 0.001 || w == 0 || h == 0 || src_w == 0 || src_h == 0 {
         return;
@@ -346,6 +369,10 @@ pub fn blend_bitmap(
     let x_end = (ox + src_w as i32).min(w as i32).max(0) as usize;
 
     for y in y_start..y_end {
+        // Cooperative cancellation: stop early when a newer render has started.
+        if cancel_token != 0 && (y & 31) == 0 && cancel_token(cancel_token) != cancel_token {
+            return;
+        }
         let sy = (y as i32 - oy) as usize;
         let row_off = y * w;
         let src_row = sy * src_w;
@@ -463,6 +490,7 @@ mod tests {
             0.0,
             1.0,
             0.08,
+            0,
         );
         let out2 = bitmap_accum[0] as u32;
         let ab = 0.5_f32;

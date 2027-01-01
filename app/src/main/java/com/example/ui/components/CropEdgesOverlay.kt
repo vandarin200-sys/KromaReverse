@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -241,6 +242,36 @@ fun CropEdgesOverlay(
                     strokeWidth = if (activeEdge == CropEdge.RIGHT) 3.5.dp.toPx() else borderWidth
                 )
 
+                // Pegangan digambar di ruang rotasi yang sama dengan bingkai,
+                // jadi selalu menempel di sisi bingkai saat kanvas diputar.
+                val gripLong = 36.dp.toPx()
+                val gripShort = 10.dp.toPx()
+                val gripRadius = CornerRadius(gripShort * 0.5f, gripShort * 0.5f)
+                val gripStroke = 1.5.dp.toPx()
+                fun grip(cx: Float, cy: Float, horizontal: Boolean, active: Boolean) {
+                    val w = if (horizontal) gripLong else gripShort
+                    val h = if (horizontal) gripShort else gripLong
+                    val topLeft = Offset(cx - w * 0.5f, cy - h * 0.5f)
+                    val gripSize = Size(w, h)
+                    drawRoundRect(
+                        color = if (active) AccentCoral else AccentIvory,
+                        topLeft = topLeft,
+                        size = gripSize,
+                        cornerRadius = gripRadius
+                    )
+                    drawRoundRect(
+                        color = if (active) StudioCardElevated else StudioBackdrop,
+                        topLeft = topLeft,
+                        size = gripSize,
+                        cornerRadius = gripRadius,
+                        style = Stroke(gripStroke)
+                    )
+                }
+                grip((frameLeft + frameRight) * 0.5f, frameTop, true, activeEdge == CropEdge.TOP)
+                grip((frameLeft + frameRight) * 0.5f, frameBottom, true, activeEdge == CropEdge.BOTTOM)
+                grip(frameLeft, (frameTop + frameBottom) * 0.5f, false, activeEdge == CropEdge.LEFT)
+                grip(frameRight, (frameTop + frameBottom) * 0.5f, false, activeEdge == CropEdge.RIGHT)
+
                 // Touch-guard unused cropMask warning suppression (referenced for clarity)
                 if (outerRight < outerLeft || outerBottom < outerTop) {
                     drawPath(cropMask, Color.Transparent)
@@ -259,7 +290,6 @@ fun CropEdgesOverlay(
             screenCenter = topPos,
             halfHitPx = halfHit,
             horizontal = true,
-            active = activeEdge == CropEdge.TOP,
             onDragStart = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 activeEdge = CropEdge.TOP
@@ -276,7 +306,6 @@ fun CropEdgesOverlay(
             screenCenter = bottomPos,
             halfHitPx = halfHit,
             horizontal = true,
-            active = activeEdge == CropEdge.BOTTOM,
             onDragStart = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 activeEdge = CropEdge.BOTTOM
@@ -293,7 +322,6 @@ fun CropEdgesOverlay(
             screenCenter = leftPos,
             halfHitPx = halfHit,
             horizontal = false,
-            active = activeEdge == CropEdge.LEFT,
             onDragStart = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 activeEdge = CropEdge.LEFT
@@ -310,7 +338,6 @@ fun CropEdgesOverlay(
             screenCenter = rightPos,
             halfHitPx = halfHit,
             horizontal = false,
-            active = activeEdge == CropEdge.RIGHT,
             onDragStart = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 activeEdge = CropEdge.RIGHT
@@ -356,11 +383,11 @@ private fun EdgeGripHandle(
     screenCenter: Offset,
     halfHitPx: Float,
     horizontal: Boolean,
-    active: Boolean,
     onDragStart: () -> Unit,
     onDragDeltaScreen: (dx: Float, dy: Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
+    // Area sentuh tak terlihat; bentuk pegangan digambar di Canvas bingkai.
     Box(
         modifier = Modifier
             .offset {
@@ -381,21 +408,6 @@ private fun EdgeGripHandle(
                     }
                 )
             }
-            .testTag("crop_handle_${edge.name.lowercase()}"),
-        contentAlignment = Alignment.Center
-    ) {
-        val pillW = if (horizontal) 36.dp else 10.dp
-        val pillH = if (horizontal) 10.dp else 36.dp
-        Box(
-            modifier = Modifier
-                .size(width = pillW, height = pillH)
-                .clip(RoundedCornerShape(50))
-                .background(if (active) AccentCoral else AccentIvory)
-                .border(
-                    width = 1.5.dp,
-                    color = if (active) StudioCardElevated else StudioBackdrop,
-                    shape = RoundedCornerShape(50)
-                )
-        )
-    }
+            .testTag("crop_handle_${edge.name.lowercase()}")
+    )
 }

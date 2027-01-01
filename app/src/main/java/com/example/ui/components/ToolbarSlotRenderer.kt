@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.BackHand
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
@@ -92,8 +94,7 @@ data class ToolbarRenderState(
     val canRedo: Boolean = false,
     val compareActive: Boolean = false,
     val selectionActive: Boolean = false,
-    val handActive: Boolean = false,
-    val shapeActive: Boolean = false,
+    val canPaste: Boolean = false,
     val rulerActive: Boolean = false,
     val openDocCount: Int = 1,
     val activeGroupId: String? = null,
@@ -122,8 +123,8 @@ data class ToolbarCallbacks(
     val onRedo: () -> Unit = {},
     val onToggleCompare: () -> Unit = {},
     val onToggleSelection: () -> Unit = {},
-    val onToggleHand: () -> Unit = {},
-    val onToggleShape: () -> Unit = {},
+    val onCopy: () -> Unit = {},
+    val onPaste: () -> Unit = {},
     val onOpenRuler: () -> Unit = {},
     val onOpenStyles: () -> Unit = {},
     val onOpenGroupGallery: () -> Unit = {},
@@ -144,8 +145,8 @@ fun iconForToolbarEntry(entry: ToolbarEntry): ImageVector = when (entry) {
     is ToolbarEntry.Slot -> when (entry.slot) {
         ToolbarSlot.COMPARE -> Icons.Rounded.Compare
         ToolbarSlot.SELECTION -> Icons.Rounded.CropFree
-        ToolbarSlot.HAND -> Icons.Rounded.BackHand
-        ToolbarSlot.SHAPE -> Icons.Rounded.Category
+        ToolbarSlot.COPY -> Icons.Rounded.ContentCopy
+        ToolbarSlot.PASTE -> Icons.Rounded.ContentPaste
         ToolbarSlot.RULER -> Icons.Rounded.Straighten
         ToolbarSlot.STYLE -> Icons.Rounded.Style
         ToolbarSlot.GROUP_GALLERY -> Icons.Rounded.PhotoLibrary
@@ -171,8 +172,6 @@ fun visibleToolbarEntries(
     when (entry) {
         is ToolbarEntry.Slot -> when (entry.slot) {
             ToolbarSlot.SELECTION -> visibility.isAnyVisible(SelectionGroupTools)
-            ToolbarSlot.HAND -> visibility.isAnyVisible(TransformGroupTools)
-            ToolbarSlot.SHAPE -> visibility.isAnyVisible(ShapeOrFillGroupTools)
             ToolbarSlot.GROUP_GALLERY -> hasActiveGroup
             else -> true
         }
@@ -209,24 +208,59 @@ fun DynamicToolbarRow(
             .padding(horizontal = 6.dp)
     }
 
-    Row(
-        modifier = rowModifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (useScroll) Arrangement.spacedBy(2.dp) else Arrangement.SpaceBetween
-    ) {
-        visibleEntries.forEach { entry ->
-            val slotModifier = if (useScroll) {
-                Modifier.width(48.dp)
-            } else {
-                Modifier.weight(1f)
+    if (isTopBar) {
+        // Toolbar atas: alat mengisi bagian kiri, tombol kanan (menu "…") berdiri sendiri di ujung kanan.
+        val rightEntries = visibleEntries.filter { it is ToolbarEntry.Slot && it.slot == ToolbarSlot.DOCUMENTS }
+        val leftEntries = visibleEntries.filterNot { it in rightEntries }
+        Row(
+            modifier = rowModifier,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                leftEntries.forEach { entry ->
+                    ToolbarEntryCell(
+                        entry = entry,
+                        state = state,
+                        callbacks = callbacks,
+                        isTopBar = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
-            ToolbarEntryCell(
-                entry = entry,
-                state = state,
-                callbacks = callbacks,
-                isTopBar = isTopBar,
-                modifier = slotModifier
-            )
+            rightEntries.forEach { entry ->
+                ToolbarEntryCell(
+                    entry = entry,
+                    state = state,
+                    callbacks = callbacks,
+                    isTopBar = true,
+                    modifier = Modifier.width(46.dp)
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = rowModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (useScroll) Arrangement.spacedBy(2.dp) else Arrangement.SpaceBetween
+        ) {
+            visibleEntries.forEach { entry ->
+                val slotModifier = if (useScroll) {
+                    Modifier.width(48.dp)
+                } else {
+                    Modifier.weight(1f)
+                }
+                ToolbarEntryCell(
+                    entry = entry,
+                    state = state,
+                    callbacks = callbacks,
+                    isTopBar = isTopBar,
+                    modifier = slotModifier
+                )
+            }
         }
     }
 }
@@ -353,44 +387,44 @@ private fun ToolbarEntryCell(
                 )
             }
 
-            ToolbarSlot.HAND -> ToolbarIconButton(
+            ToolbarSlot.COPY -> ToolbarIconButton(
                 enabled = true,
-                active = state.handActive,
+                active = false,
                 isTopBar = isTopBar,
                 isEdgeFloating = isEdgeFloating,
                 isLeftEdge = isLeftEdge,
-                contentDescription = "Alat tangan (geser kanvas)",
-                testTag = "header_hand_button",
+                contentDescription = "Salin seleksi atau isi layer",
+                testTag = "header_copy_button",
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    callbacks.onToggleHand()
+                    callbacks.onCopy()
                 },
                 modifier = modifier
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.BackHand,
+                    imageVector = Icons.Rounded.ContentCopy,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
-            ToolbarSlot.SHAPE -> ToolbarIconButton(
-                enabled = true,
-                active = state.shapeActive,
+            ToolbarSlot.PASTE -> ToolbarIconButton(
+                enabled = state.canPaste,
+                active = false,
                 isTopBar = isTopBar,
                 isEdgeFloating = isEdgeFloating,
                 isLeftEdge = isLeftEdge,
-                contentDescription = "Alat bentuk",
-                testTag = "header_shape_button",
+                contentDescription = "Tempel hasil salinan",
+                testTag = "header_paste_button",
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    callbacks.onToggleShape()
+                    callbacks.onPaste()
                 },
                 modifier = modifier
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.Category,
+                    imageVector = Icons.Rounded.ContentPaste,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(18.dp)
@@ -717,12 +751,6 @@ private fun ToolbarEntryCell(
                         text = { Text("Save PDF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
                         onClick = { menuOpen = false; callbacks.onExport(ExportFormat.PDF) },
                         modifier = Modifier.testTag("menu_save_pdf")
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp)) },
-                        text = { Text("Save GIF", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
-                        onClick = { menuOpen = false; callbacks.onExport(ExportFormat.GIF) },
-                        modifier = Modifier.testTag("menu_save_gif")
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null, tint = AccentIvory, modifier = Modifier.size(18.dp)) },

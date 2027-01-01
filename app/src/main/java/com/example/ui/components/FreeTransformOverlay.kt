@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
@@ -31,8 +32,6 @@ import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridOn
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Transform
@@ -77,6 +76,7 @@ import com.example.engine.retouch.SelectionEngine
 import com.example.engine.retouch.TPoint
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIvory
+import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.NumericReadoutStyle
@@ -321,6 +321,29 @@ fun FreeTransformOverlay(
                 .background(StudioSheet.copy(alpha = 0.94f))
                 .testTag("free_transform_panel")
         ) {
+            // Pegangan atas: ketuk atau geser untuk membuka/menutup panel, seperti menu lain.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .testTag("free_transform_handle")
+                    .clickable { expanded = !expanded }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { _, dragAmount ->
+                            if (dragAmount < -14f) expanded = true
+                            else if (dragAmount > 14f) expanded = false
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (expanded) InkMuted.copy(alpha = 0.55f) else AccentIvory.copy(alpha = 0.85f))
+                )
+            }
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onCancel, enabled = !session.busy, modifier = Modifier.testTag("free_transform_cancel")) {
                     Icon(Icons.Rounded.Close, contentDescription = "Batal", tint = InkSecondary)
@@ -339,13 +362,6 @@ fun FreeTransformOverlay(
                         Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
                         Text(item.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = tint, maxLines = 1)
                     }
-                }
-                IconButton(onClick = { expanded = !expanded }) {
-                    Icon(
-                        if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Opsi",
-                        tint = InkSecondary
-                    )
                 }
                 IconButton(onClick = onApply, enabled = !session.busy, modifier = Modifier.testTag("free_transform_apply")) {
                     Icon(Icons.Rounded.Check, contentDescription = "Terapkan", tint = AccentIvory)

@@ -27,6 +27,33 @@ object NativePixelEngine {
         false
     }
 
+    /** Monotonic tokens per channel. Older native blends abort when the channel token changes. */
+    private val tokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeTokenMain: Long = 0L
+    @Volatile private var activeTokenWorker: Long = 0L
+    @Volatile private var cancellableSupported: Boolean = isNativeLoaded
+
+    /** Starts a new cancellable render scope on [channel] (0 = UI preview, 1 = brush worker). */
+    fun newRenderToken(channel: Int = 0): Long {
+        val ch = channel and 1
+        val token = (ch.toLong() shl 40) or tokenCounter.incrementAndGet()
+        if (ch == 0) activeTokenMain = token else activeTokenWorker = token
+        if (cancellableSupported) {
+            try {
+                nativeSetCancelToken(token)
+            } catch (_: UnsatisfiedLinkError) {
+                cancellableSupported = false
+            }
+        }
+        return token
+    }
+
+    fun isTokenActive(token: Long): Boolean {
+        if (token == 0L) return true
+        val ch = ((token ushr 40) and 1L).toInt()
+        return if (ch == 0) activeTokenMain == token else activeTokenWorker == token
+    }
+
     val engineVersion: String
         get() = if (isNativeLoaded) {
             try {
@@ -66,9 +93,39 @@ object NativePixelEngine {
         mode: BlendMode,
         mask: FloatArray?,
         clippedToBelow: Boolean,
-        blendIfStyle: LayerStyleSpec?
+        blendIfStyle: LayerStyleSpec?,
+        token: Long = 0L
     ): Boolean {
         if (!isNativeLoaded) return false
+        if (token != 0L && cancellableSupported) {
+            try {
+                nativeBlendBitmapCancellable(
+                    accumArr = accum,
+                    w = w,
+                    h = h,
+                    srcArr = src,
+                    srcW = srcW,
+                    srcH = srcH,
+                    ox = ox,
+                    oy = oy,
+                    opacity = opacity,
+                    blendModeOrdinal = mode.ordinal,
+                    maskArr = mask,
+                    clippedToBelow = clippedToBelow,
+                    hasBlendIf = blendIfStyle != null,
+                    thisBlack = blendIfStyle?.blendIfThisBlack ?: 0f,
+                    thisWhite = blendIfStyle?.blendIfThisWhite ?: 1f,
+                    underBlack = blendIfStyle?.blendIfUnderBlack ?: 0f,
+                    underWhite = blendIfStyle?.blendIfUnderWhite ?: 1f,
+                    feather = blendIfStyle?.blendIfFeather ?: 0.08f,
+                    token = token
+                )
+                return true
+            } catch (_: UnsatisfiedLinkError) {
+                // Older native library without the cancellable entry point: fall back once.
+                cancellableSupported = false
+            }
+        }
         nativeBlendBitmap(
             accumArr = accum,
             w = w,
@@ -151,6 +208,30 @@ object NativePixelEngine {
     }
 
     private external fun nativeVersion(): String
+
+    private external fun nativeSetCancelToken(token: Long)
+
+    private external fun nativeBlendBitmapCancellable(
+        accumArr: IntArray,
+        w: Int,
+        h: Int,
+        srcArr: IntArray,
+        srcW: Int,
+        srcH: Int,
+        ox: Int,
+        oy: Int,
+        opacity: Float,
+        blendModeOrdinal: Int,
+        maskArr: FloatArray?,
+        clippedToBelow: Boolean,
+        hasBlendIf: Boolean,
+        thisBlack: Float,
+        thisWhite: Float,
+        underBlack: Float,
+        underWhite: Float,
+        feather: Float,
+        token: Long
+    )
 
     private external fun nativeBlendConstant(
         accumArr: IntArray,

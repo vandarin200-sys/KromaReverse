@@ -23,8 +23,8 @@ enum class ToolbarSlot(
     // Default Top Toolbar items (Undo/Redo handled by 2-finger / 3-finger tap gestures)
     COMPARE("Bandingkan", ToolbarBar.TOP, "Sebelum / sesudah"),
     SELECTION("Seleksi", ToolbarBar.TOP, "Grup alat seleksi"),
-    HAND("Tangan", ToolbarBar.TOP, "Geser / zoom kanvas"),
-    SHAPE("Bentuk", ToolbarBar.TOP, "Bentuk, isi & vektor"),
+    COPY("Salin", ToolbarBar.TOP, "Salin seleksi atau isi layer"),
+    PASTE("Tempel", ToolbarBar.TOP, "Tempel hasil salinan"),
     RULER("Penggaris", ToolbarBar.TOP, "Penggaris & grid"),
     STYLE("Style (FX)", ToolbarBar.TOP, "Layar penuh style & efek"),
     GROUP_GALLERY("Galeri Grup", ToolbarBar.TOP, "Daftar gambar dalam grup aktif"),

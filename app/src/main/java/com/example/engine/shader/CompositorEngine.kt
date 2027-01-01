@@ -46,6 +46,31 @@ object CompositorEngine {
             (value.pixels.size * 4).coerceAtLeast(1)
     }
 
+    /**
+     * Byte-bounded cache of rasterized layer content buffers (IntArray in preview space).
+     * Keyed by layer identity + bitmap generation + preview size + placement, so an unchanged
+     * layer is not re-read from its Bitmap on every composite. Entries are treated as read-only.
+     */
+    private var rasterLayerCache = object : android.util.LruCache<String, IntArray>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: IntArray): Int = value.size.toLong().times(4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
+    }
+
+    /** Resizes the per-layer content cache; existing entries are dropped. */
+    @Synchronized
+    fun configureLayerCache(maxBytes: Int) {
+        val limit = maxBytes.coerceIn(8 * 1024 * 1024, 128 * 1024 * 1024)
+        if (limit == rasterLayerCache.maxSize()) return
+        rasterLayerCache = object : android.util.LruCache<String, IntArray>(limit) {
+            override fun sizeOf(key: String, value: IntArray): Int = value.size.toLong().times(4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
+        }
+    }
+
+    @Synchronized
+    fun clearLayerCaches() {
+        rasterLayerCache.evictAll()
+        textLayerCache.evictAll()
+    }
+
     /** Renders the document at optional preview scale (e.g., maxDim=640 for real-time scrubbing). */
     fun composite(
         doc: KromaDocument,
@@ -54,7 +79,8 @@ object CompositorEngine {
         showFallbackWireframe: Boolean = true,
         excludedLayerIds: Set<String> = emptySet(),
         maxPixels: Long = 6_000_000L,
-        job: Job? = null
+        job: Job? = null,
+        cancelChannel: Int = 0
     ): Bitmap {
         val scale = SelectionEngine.computeSmartPreviewScale(
             doc.width,
@@ -65,6 +91,8 @@ object CompositorEngine {
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 
+        // Cancellable renders get a fresh token; a newer composite aborts older native blends.
+        val renderToken = if (job != null) NativePixelEngine.newRenderToken(cancelChannel) else 0L
         val accum = IntArray(w * h)
         val fallbackOverlays = mutableListOf<Pair<LayerNode, RectF>>()
         val validGroupIds = doc.layers.filter { it.kind == LayerKind.GROUP }.map { it.id }.toSet()
@@ -114,9 +142,16 @@ object CompositorEngine {
                     mode = mode,
                     mask = mask,
                     clippedToBelow = false,
-                    blendIfStyle = blendIfStyle
+                    blendIfStyle = blendIfStyle,
+                    token = renderToken
                 )
-            ) return
+            ) {
+                if (renderToken != 0L && !NativePixelEngine.isTokenActive(renderToken)) {
+                    job?.ensureActive()
+                    throw kotlinx.coroutines.CancellationException("Render superseded")
+                }
+                return
+            }
             val isNormal = mode == BlendMode.NORMAL || mode == BlendMode.PASS_THROUGH
             val n = w * h
             for (i in 0 until n) {
@@ -254,9 +289,23 @@ object CompositorEngine {
             }
         }
 
+        fun cachedContent(key: String, build: () -> IntArray): IntArray {
+            synchronized(rasterLayerCache) { rasterLayerCache.get(key) }?.let { return it }
+            val rendered = build()
+            val bytes = rendered.size.toLong() * 4L
+            if (bytes <= rasterLayerCache.maxSize() / 4L) {
+                synchronized(rasterLayerCache) { rasterLayerCache.put(key, rendered) }
+            }
+            return rendered
+        }
+
         fun buildContent(layer: LayerNode): IntArray? = when (layer.kind) {
-            LayerKind.SOLID_COLOR -> IntArray(w * h) { (0xFF shl 24) or (layer.solidColor and 0x00FFFFFF) }
-            LayerKind.GRADIENT_FILL -> {
+            LayerKind.SOLID_COLOR -> cachedContent("solid|${layer.solidColor}|${w}x$h") {
+                IntArray(w * h) { (0xFF shl 24) or (layer.solidColor and 0x00FFFFFF) }
+            }
+            LayerKind.GRADIENT_FILL -> cachedContent(
+                "grad|${layer.gradientAngleDeg}|${layer.gradientColors.contentHashCode()}|${w}x$h"
+            ) {
                 val bmp = renderGradientLayer(w, h, layer.gradientColors, layer.gradientAngleDeg)
                 val px = IntArray(w * h)
                 bmp.getPixels(px, 0, w, 0, 0, w, h)
@@ -269,7 +318,9 @@ object CompositorEngine {
                     textContent(layer, ts, includeBg = true, includeGlyphs = true)
                 } else {
                     val src = layer.bitmap?.takeIf { !it.isRecycled } ?: return null
-                    bufferFromBitmap(src, layer, unit = scale)
+                    val cacheKey = "${layer.id}|${layer.kind.ordinal}|${src.generationId}|${src.width}x${src.height}|" +
+                        "${w}x$h|$scale|${layer.offsetX}|${layer.offsetY}|${layer.scaleX}|${layer.scaleY}|${layer.rotationDeg}"
+                    cachedContent(cacheKey) { bufferFromBitmap(src, layer, unit = scale) }
                 }
             }
             else -> null

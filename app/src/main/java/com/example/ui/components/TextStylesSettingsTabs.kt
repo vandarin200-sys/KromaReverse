@@ -585,9 +585,6 @@ fun TextScriptSettingsTab(
         TmSwitchRow("Prefix Matching", "Deteksi prefix otomatis dari naskah", s.prefixMatchingEnabled, "set_prefix_matching") { v ->
             callbacks.onUpdateSettings { it.copy(prefixMatchingEnabled = v) }
         }
-        TmSwitchRow("Ignore Prefix", "Lewati prefix yang ditandai abaikan (mis. //)", s.ignorePrefixEnabled, "set_ignore_prefix") { v ->
-            callbacks.onUpdateSettings { it.copy(ignorePrefixEnabled = v) }
-        }
         TmSwitchRow("Auto Style Selection", "Terapkan style yang terhubung dengan prefix", s.autoStyleSelection, "set_auto_style") { v ->
             callbacks.onUpdateSettings { it.copy(autoStyleSelection = v) }
         }

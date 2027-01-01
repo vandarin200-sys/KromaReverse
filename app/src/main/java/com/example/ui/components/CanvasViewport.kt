@@ -97,6 +97,7 @@ import com.example.engine.model.LoupeState
 import com.example.engine.model.PixelDiffMetrics
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.ShapePaths
 import com.example.engine.model.ZoomAction
 import com.example.engine.model.ZoomCommandEvent
 import com.example.engine.retouch.SelectionEngine
@@ -1647,27 +1648,31 @@ fun CanvasViewport(
                     CanvasTool.SHAPE -> {
                         val previewColor = Color(brushColor).copy(alpha = (brushOpacity * 0.85f).coerceIn(0.2f, 1f))
                         val strokeW = (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat())).coerceAtLeast(0.5f)
-                        when (shapeDrawMode) {
-                            ShapeDrawMode.RECT -> {
-                                if (shapeFilled) {
-                                    drawRoundRect(previewColor, Offset(x0, y0), Size(w, h), CornerRadius(6f, 6f))
-                                } else {
-                                    drawRoundRect(previewColor, Offset(x0, y0), Size(w, h), CornerRadius(6f, 6f), style = Stroke(strokeW))
+                        if (shapeDrawMode == ShapeDrawMode.LINE) {
+                            val sx = docRect.left + sPt.first * docRect.width
+                            val sy = docRect.top + sPt.second * docRect.height
+                            val ex = docRect.left + ePt.first * docRect.width
+                            val ey = docRect.top + ePt.second * docRect.height
+                            drawLine(previewColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = strokeW, cap = StrokeCap.Round)
+                        } else {
+                            val shapePath = ShapePaths.build(shapeDrawMode, x0, y0, x0 + w, y0 + h)
+                            if (shapePath != null) {
+                                val alpha = (brushOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(1, 255)
+                                val argb = android.graphics.Color.argb(
+                                    alpha,
+                                    android.graphics.Color.red(brushColor),
+                                    android.graphics.Color.green(brushColor),
+                                    android.graphics.Color.blue(brushColor)
+                                )
+                                drawIntoCanvas { composeCanvas ->
+                                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                                    paint.color = argb
+                                    paint.style = if (shapeFilled) android.graphics.Paint.Style.FILL else android.graphics.Paint.Style.STROKE
+                                    paint.strokeWidth = strokeW
+                                    paint.strokeCap = android.graphics.Paint.Cap.ROUND
+                                    paint.strokeJoin = android.graphics.Paint.Join.ROUND
+                                    composeCanvas.nativeCanvas.drawPath(shapePath, paint)
                                 }
-                            }
-                            ShapeDrawMode.ELLIPSE -> {
-                                if (shapeFilled) {
-                                    drawOval(previewColor, Offset(x0, y0), Size(w, h))
-                                } else {
-                                    drawOval(previewColor, Offset(x0, y0), Size(w, h), style = Stroke(strokeW))
-                                }
-                            }
-                            ShapeDrawMode.LINE -> {
-                                val sx = docRect.left + sPt.first * docRect.width
-                                val sy = docRect.top + sPt.second * docRect.height
-                                val ex = docRect.left + ePt.first * docRect.width
-                                val ey = docRect.top + ePt.second * docRect.height
-                                drawLine(previewColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = strokeW, cap = StrokeCap.Round)
                             }
                         }
                     }

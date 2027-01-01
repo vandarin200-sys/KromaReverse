@@ -170,11 +170,9 @@ import com.example.ui.components.TextCanvasOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
 import com.example.ui.components.EdgeFloatingToolsColumn
-import com.example.ui.components.TimelapseSheet
 import com.example.ui.components.ToolbarCallbacks
 import com.example.ui.components.ToolbarRenderState
 import com.example.ui.components.ToolGridPopover
-import com.example.ui.components.TransformLayerDialog
 import com.example.ui.components.SelectionGroupTools
 import com.example.ui.components.ShapeOrFillGroupTools
 import com.example.ui.components.TransformGroupTools
@@ -434,13 +432,6 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
         if (uri != null) vm.exportToUri(context, uri, ExportFormat.GIF, docId)
     }
 
-    var pendingTimelapseDelayCs by remember { mutableIntStateOf(22) }
-    val timelapseGifExporter = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/gif")
-    ) { uri ->
-        if (uri != null) vm.exportTimelapseGifToUri(context, uri, pendingTimelapseDelayCs)
-    }
-
     var pendingGroupZip by remember { mutableStateOf<Triple<String, String, ExportFormat>?>(null) }
     val groupZipExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -673,11 +664,6 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
                         withStoragePermission {
                             referencePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
-                    },
-                    onExportTimelapseGif = { delayCs ->
-                        pendingTimelapseDelayCs = delayCs
-                        val base = state.document?.name?.substringBeforeLast('.')?.replace(' ', '_') ?: "kroma_timelapse"
-                        timelapseGifExporter.launch("${base}_timelapse.gif")
                     },
                     onAddImagesToActiveGroup = {
                         withStoragePermission {
@@ -924,7 +910,6 @@ private fun KromaStudioScreen(
     onExportBrushesJson: (String?) -> Unit,
     onImportPattern: () -> Unit,
     onPickReferencePhoto: () -> Unit,
-    onExportTimelapseGif: (Int) -> Unit,
     onAddImagesToActiveGroup: () -> Unit,
     onExportActiveGroupAll: (ProjectGroup, ExportFormat) -> Unit,
     onExportActiveGroupZip: (ProjectGroup, ExportFormat) -> Unit,
@@ -975,8 +960,7 @@ private fun KromaStudioScreen(
         canRedo = state.canRedo,
         compareActive = state.compareSplitEnabled,
         selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
-        handActive = isTransformGroupTool(state.activeTool),
-        shapeActive = isShapeOrFillGroupTool(state.activeTool),
+        canPaste = state.selectionClipboard != null,
         rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
         openDocCount = state.openDocuments.size,
         activeGroupId = state.activeGroupId,
@@ -1005,16 +989,8 @@ private fun KromaStudioScreen(
             val next = if (isSelectionGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
             vm.selectTool(next)
         },
-        onToggleHand = {
-            val fallback = state.toolVisibility.firstVisibleIn(TransformGroupTools) ?: CanvasTool.PAN
-            val next = if (isTransformGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-            vm.selectTool(next)
-        },
-        onToggleShape = {
-            val fallback = state.toolVisibility.firstVisibleIn(ShapeOrFillGroupTools) ?: CanvasTool.SHAPE
-            val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-            vm.selectTool(next)
-        },
+        onCopy = vm::copyContentToClipboard,
+        onPaste = vm::pasteContentFromClipboard,
         onOpenRuler = { vm.toggleRulerPopover() },
         onOpenStyles = { vm.selectTab(DrawerTab.STYLES) },
         onOpenGroupGallery = { vm.toggleGroupGallery(true) },
@@ -1059,7 +1035,6 @@ private fun KromaStudioScreen(
                     event.isCtrlPressed && event.key == Key.A -> { vm.selectAll(); true }
                     event.isCtrlPressed && event.key == Key.D -> { vm.deselect(); true }
                     event.isCtrlPressed && event.key == Key.J -> { vm.duplicateSelectedLayer(); true }
-                    event.isCtrlPressed && event.key == Key.T -> { vm.toggleTransformDialog(true); true }
                     !event.isCtrlPressed && event.key == Key.B -> { vm.selectTool(CanvasTool.BRUSH); true }
                     !event.isCtrlPressed && event.key == Key.E -> { vm.selectTool(CanvasTool.ERASER); true }
                     !event.isCtrlPressed && event.key == Key.V -> { vm.pickTool(CanvasTool.PAN); true }
@@ -1070,6 +1045,15 @@ private fun KromaStudioScreen(
             }
     ) {
         val isExpandedWidth = maxWidth >= 760.dp
+        // Menu/sheet yang menutupi atau menutup area kanvas ikut menonaktifkan toolbar tepi,
+        // supaya sentuhan tidak tembus ke tombol di belakang menu.
+        val sideToolsBlocked = state.activeTextEditor != null || state.freeTransform != null ||
+            state.toolPopoverOpen || state.colorPickerOpen || state.brushPickerOpen ||
+            state.jitterColorPickerOpen || state.rulerPopoverOpen || overflowSheetOpen ||
+            state.showAppSettingsSheet || state.showCanvasSettingsSheet || state.showHistorySheet ||
+            state.showComicSheet ||
+            state.retouchSettingsOpen || state.groupGalleryOpen || state.removeProcessing.active ||
+            (!isExpandedWidth && state.drawerExpanded)
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Dark status-bar band so system icons remain crisp over bright/white comic strips
@@ -1335,7 +1319,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 62.dp, start = 10.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                                if (!sideToolsBlocked && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.leftBarOrder,
                                         state = toolbarRenderState,
@@ -1346,7 +1330,7 @@ private fun KromaStudioScreen(
                                             .padding(top = 56.dp, bottom = 8.dp)
                                     )
                                 }
-                                if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                                if (!sideToolsBlocked && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                     EdgeFloatingToolsColumn(
                                         entries = state.toolVisibility.rightBarOrder,
                                         state = toolbarRenderState,
@@ -1363,13 +1347,11 @@ private fun KromaStudioScreen(
                                         canRedo = state.canRedo,
                                         compareActive = state.compareSplitEnabled,
                                         selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
-                                        handActive = isTransformGroupTool(state.activeTool),
-                                        shapeActive = isShapeOrFillGroupTool(state.activeTool),
+                                        canPaste = state.selectionClipboard != null,
                                         rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
                                         openDocCount = state.openDocuments.size,
                                         showSelectionButton = state.toolVisibility.isAnyVisible(SelectionGroupTools),
-                                        showHandButton = state.toolVisibility.isAnyVisible(TransformGroupTools),
-                                        showShapeButton = state.toolVisibility.isAnyVisible(ShapeOrFillGroupTools),
+                                        showCopyButtons = true,
                                         toolbarState = toolbarRenderState,
                                         toolbarCallbacks = toolbarCallbacks,
                                         onUndo = vm::undo,
@@ -1380,16 +1362,8 @@ private fun KromaStudioScreen(
                                             val next = if (isSelectionGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
                                             vm.selectTool(next)
                                         },
-                                        onToggleHand = {
-                                            val fallback = state.toolVisibility.firstVisibleIn(TransformGroupTools) ?: CanvasTool.PAN
-                                            val next = if (isTransformGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-                                            vm.selectTool(next)
-                                        },
-                                        onToggleShape = {
-                                            val fallback = state.toolVisibility.firstVisibleIn(ShapeOrFillGroupTools) ?: CanvasTool.SHAPE
-                                            val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-                                            vm.selectTool(next)
-                                        },
+                                        onCopy = vm::copyContentToClipboard,
+                                        onPaste = vm::pasteContentFromClipboard,
                                         onOpenCanvasSettings = { vm.toggleRulerPopover() },
                                         onOpenOverflow = { overflowSheetOpen = true },
                                         modifier = Modifier.align(Alignment.TopCenter)
@@ -1678,7 +1652,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 62.dp, start = 10.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.leftBarOrder.isNotEmpty()) {
+                            if (!sideToolsBlocked && state.toolVisibility.leftBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.leftBarOrder,
                                     state = toolbarRenderState,
@@ -1689,7 +1663,7 @@ private fun KromaStudioScreen(
                                         .padding(top = 56.dp, bottom = 8.dp)
                                 )
                             }
-                            if (state.activeTextEditor == null && state.freeTransform == null && state.toolVisibility.rightBarOrder.isNotEmpty()) {
+                            if (!sideToolsBlocked && state.toolVisibility.rightBarOrder.isNotEmpty()) {
                                 EdgeFloatingToolsColumn(
                                     entries = state.toolVisibility.rightBarOrder,
                                     state = toolbarRenderState,
@@ -1706,13 +1680,11 @@ private fun KromaStudioScreen(
                                     canRedo = state.canRedo,
                                     compareActive = state.compareSplitEnabled,
                                     selectionActive = state.selectionState != null || isSelectionGroupTool(state.activeTool),
-                                    handActive = isTransformGroupTool(state.activeTool),
-                                    shapeActive = isShapeOrFillGroupTool(state.activeTool),
+                                    canPaste = state.selectionClipboard != null,
                                     rulerActive = state.drawingRuler.isAnyActive || state.canvasAppearance.showRuler || state.rulerPopoverOpen,
                                     openDocCount = state.openDocuments.size,
                                     showSelectionButton = state.toolVisibility.isAnyVisible(SelectionGroupTools),
-                                    showHandButton = state.toolVisibility.isAnyVisible(TransformGroupTools),
-                                    showShapeButton = state.toolVisibility.isAnyVisible(ShapeOrFillGroupTools),
+                                    showCopyButtons = true,
                                     toolbarState = toolbarRenderState,
                                     toolbarCallbacks = toolbarCallbacks,
                                     onUndo = vm::undo,
@@ -1723,16 +1695,8 @@ private fun KromaStudioScreen(
                                         val next = if (isSelectionGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
                                         vm.selectTool(next)
                                     },
-                                    onToggleHand = {
-                                        val fallback = state.toolVisibility.firstVisibleIn(TransformGroupTools) ?: CanvasTool.PAN
-                                        val next = if (isTransformGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-                                        vm.selectTool(next)
-                                    },
-                                    onToggleShape = {
-                                        val fallback = state.toolVisibility.firstVisibleIn(ShapeOrFillGroupTools) ?: CanvasTool.SHAPE
-                                        val next = if (isShapeOrFillGroupTool(state.activeTool)) CanvasTool.BRUSH else fallback
-                                        vm.selectTool(next)
-                                    },
+                                    onCopy = vm::copyContentToClipboard,
+                                    onPaste = vm::pasteContentFromClipboard,
                                     onOpenCanvasSettings = { vm.toggleRulerPopover() },
                                     onOpenOverflow = { overflowSheetOpen = true },
                                     modifier = Modifier.align(Alignment.TopCenter)
@@ -2312,10 +2276,6 @@ private fun KromaStudioScreen(
                     overflowSheetOpen = false
                     vm.toggleHistorySheet(true)
                 }
-                SheetActionRow(Icons.Rounded.OpenWith, "Transformasi Numerik (Ctrl+T)", InkPrimary) {
-                    overflowSheetOpen = false
-                    vm.toggleTransformDialog(true)
-                }
                 SheetActionRow(Icons.Rounded.Settings, "Pengaturan & Visibilitas Tools", InkPrimary) {
                     overflowSheetOpen = false
                     vm.toggleAppSettingsSheet(true)
@@ -2339,10 +2299,6 @@ private fun KromaStudioScreen(
                     overflowSheetOpen = false
                     vm.toggleReferenceWindow()
                 }
-                SheetActionRow(Icons.Rounded.Movie, "Timelapse & Ekspor GIF", InkPrimary) {
-                    overflowSheetOpen = false
-                    vm.openTimelapseSheet()
-                }
 
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
 
@@ -2361,10 +2317,6 @@ private fun KromaStudioScreen(
                 SheetActionRow(Icons.Rounded.PictureAsPdf, "Simpan sebagai PDF", InkPrimary) {
                     overflowSheetOpen = false
                     onExport(ExportFormat.PDF)
-                }
-                SheetActionRow(Icons.Rounded.GifBox, "Simpan sebagai GIF", InkPrimary) {
-                    overflowSheetOpen = false
-                    onExport(ExportFormat.GIF)
                 }
                 SheetActionRow(Icons.Rounded.Layers, "Simpan sebagai PSD", InkPrimary) {
                     overflowSheetOpen = false
@@ -2405,25 +2357,6 @@ private fun KromaStudioScreen(
         )
     }
 
-    if (state.showTransformDialog) {
-        val targetLayer = state.document?.layers?.firstOrNull { it.id == state.selectedLayerId }
-            ?: state.document?.layers?.lastOrNull()
-        if (targetLayer != null) {
-            TransformLayerDialog(
-                layer = targetLayer,
-                docWidth = state.document?.width ?: 1,
-                docHeight = state.document?.height ?: 1,
-                onFlipH = vm::flipSelectedLayerHorizontal,
-                onFlipV = vm::flipSelectedLayerVertical,
-                onOpenPerspectiveTransform = vm::startQuadTransform,
-                onApply = { ox, oy, sx, sy, rot ->
-                    vm.updateLayerTransform(targetLayer.id, ox, oy, sx, sy, rot, recordUndo = true)
-                },
-                onDismiss = { vm.toggleTransformDialog(false) }
-            )
-        }
-    }
-
     if (state.showComicSheet) {
         ComicToolsSheet(
             initialTab = state.comicSheetTab,
@@ -2433,15 +2366,6 @@ private fun KromaStudioScreen(
         )
     }
 
-    if (state.showTimelapseSheet) {
-        TimelapseSheet(
-            frames = state.timelapseFrames,
-            docName = state.document?.name ?: "Kroma",
-            onExportGif = onExportTimelapseGif,
-            onClearFrames = vm::clearTimelapseFrames,
-            onDismiss = vm::dismissTimelapseSheet
-        )
-    }
 }
 
 @Composable
@@ -2539,7 +2463,6 @@ private fun DrawerContent(
                     onPasteLayer = vm::pasteLayer,
                     onClearLayer = vm::clearLayer,
                     onSearchChange = vm::updateLayerSearchQuery,
-                    onOpenTransform = { vm.toggleTransformDialog(true) },
                     onFreeTransform = { vm.pickTool(CanvasTool.PAN) },
                     onSelectAll = vm::selectAll,
                     onDeselect = vm::deselect,

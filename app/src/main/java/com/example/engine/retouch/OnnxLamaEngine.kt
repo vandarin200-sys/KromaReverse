@@ -56,8 +56,10 @@ object OnnxLamaEngine {
 
     // Closing a session while `run` is executing crashes natively, so closing is deferred.
     private var runningCount = 0
-    private val activeRunOptions = mutableSetOf<OrtSession.RunOptions>()
+    private val activeRunOptions = mutableMapOf<OrtSession.RunOptions, String>()
     private val retiredSessions = mutableListOf<OrtSession>()
+    // NNAPI drivers on several devices are not safe for concurrent run on one session.
+    private val nnapiRunLock = Any()
 
     fun modelsDir(context: Context): File =
         File(context.filesDir, MODELS_DIR).apply { if (!exists()) mkdirs() }
@@ -385,7 +387,9 @@ object OnnxLamaEngine {
         // but cap the pool to limit heat and memory pressure.
         val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         val candidates = ArrayList<String>(3)
-        if (useNnapi && nnapiUsable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        // NNAPI di Android 8.1/9 sering crash di driver vendor; mulai dari Android 10.
+        val nnapiAllowed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        if (useNnapi && nnapiUsable && nnapiAllowed) {
             candidates += PROVIDER_NNAPI
         }
         if (xnnpackUsable) candidates += PROVIDER_XNNPACK
@@ -395,7 +399,11 @@ object OnnxLamaEngine {
         var provider = PROVIDER_CPU
         var inputNames: List<String> = emptyList()
         for (candidate in candidates) {
-            val opened = tryOpenSession(env, modelPath, candidate, cores) ?: continue
+            val opened = tryOpenSession(env, modelPath, candidate, cores)
+            if (opened == null) {
+                if (candidate == PROVIDER_NNAPI) nnapiUsable = false
+                continue
+            }
             val names = opened.inputNames.toList()
             if (names.size < 2) {
                 runCatching { opened.close() }
@@ -431,17 +439,25 @@ object OnnxLamaEngine {
         val opts = OrtSession.SessionOptions()
         return try {
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            opts.setIntraOpNumThreads(cores)
-            opts.setInterOpNumThreads(1)
-            opts.setMemoryPatternOptimization(true)
             when (provider) {
-                PROVIDER_NNAPI -> opts.addNnapi()
-                PROVIDER_XNNPACK -> opts.addXnnpack(
-                    mapOf(
-                        "intra_op_num_threads" to cores.toString(),
-                        "inter_op_num_threads" to "1"
-                    )
-                )
+                PROVIDER_NNAPI -> {
+                    // Pola memori ORT tidak didukung penuh oleh NNAPI EP dan dapat crash saat run.
+                    opts.setMemoryPatternOptimization(false)
+                    opts.addNnapi()
+                }
+                else -> {
+                    opts.setIntraOpNumThreads(cores)
+                    opts.setInterOpNumThreads(1)
+                    opts.setMemoryPatternOptimization(true)
+                    if (provider == PROVIDER_XNNPACK) {
+                        opts.addXnnpack(
+                            mapOf(
+                                "intra_op_num_threads" to cores.toString(),
+                                "inter_op_num_threads" to "1"
+                            )
+                        )
+                    }
+                }
             }
             env.createSession(modelPath, opts)
         } catch (_: Throwable) {
@@ -507,7 +523,12 @@ object OnnxLamaEngine {
                     val side = lease.netSize.toLong()
                     imgTensor = OnnxTensor.createTensor(lease.env, FloatBuffer.wrap(image), longArrayOf(1L, 3L, side, side))
                     maskTensor = OnnxTensor.createTensor(lease.env, FloatBuffer.wrap(mask), longArrayOf(1L, 1L, side, side))
-                    results = lease.session.run(mapOf(lease.imgName to imgTensor, lease.maskName to maskTensor), lease.options)
+                    val inputs = mapOf(lease.imgName to imgTensor, lease.maskName to maskTensor)
+                    results = if (lease.provider == PROVIDER_NNAPI) {
+                        synchronized(nnapiRunLock) { lease.session.run(inputs, lease.options) }
+                    } else {
+                        lease.session.run(inputs, lease.options)
+                    }
                     val named = results.get(lease.outName)
                     val tensor = (if (named.isPresent) named.get() else results.get(0)) as? OnnxTensor
                     val out = tensor?.floatBuffer?.let { buffer -> FloatArray(buffer.remaining()).also { buffer.get(it) } }
@@ -565,7 +586,7 @@ object OnnxLamaEngine {
         val currentEnv = ortEnv ?: return null
         val options = OrtSession.RunOptions()
         runningCount++
-        activeRunOptions.add(options)
+        activeRunOptions[options] = activeProvider
         SessionLease(
             current, currentEnv,
             activeInputImageName, activeInputMaskName, activeOutputName,
@@ -577,10 +598,14 @@ object OnnxLamaEngine {
         runningCount--
         activeRunOptions.remove(lease.options)
         runCatching { lease.options.close() }
-        // A genuine model failure drops the session (and blocks that accelerator); cancel keeps it warm.
+        // A genuine model failure drops the session (and blocks that accelerator); cancel keeps
+        // CPU/XNNPACK warm. NNAPI is dropped after cancel too because some drivers stay broken
+        // after a terminated run and crash on the next one.
         if (failed && !cancelled) {
             if (lease.provider == PROVIDER_XNNPACK) xnnpackUsable = false
             if (lease.provider == PROVIDER_NNAPI) nnapiUsable = false
+            if (activeSession === lease.session) releaseLocked()
+        } else if (cancelled && lease.provider == PROVIDER_NNAPI) {
             if (activeSession === lease.session) releaseLocked()
         }
         if (runningCount == 0) closeRetiredLocked()
@@ -594,7 +619,11 @@ object OnnxLamaEngine {
 
     /** Interrupts in-flight `session.run` calls so Cancel does not wait for the model to finish. */
     fun terminateActiveRuns() = synchronized(lock) {
-        activeRunOptions.forEach { runCatching { it.setTerminate(true) } }
+        // NNAPI runs are one native call and some drivers crash when terminated mid-run;
+        // let them finish and drop the session in releaseLease instead.
+        activeRunOptions.forEach { (options, provider) ->
+            if (provider != PROVIDER_NNAPI) runCatching { options.setTerminate(true) }
+        }
     }
 
     /**

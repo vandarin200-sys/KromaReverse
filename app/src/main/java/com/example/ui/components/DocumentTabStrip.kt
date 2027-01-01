@@ -384,10 +384,6 @@ fun DocumentTabStrip(
                     contextDoc = null
                     onExportDocument(target.id, ExportFormat.PDF)
                 }
-                SheetActionRow(Icons.Rounded.Image, "Simpan sebagai GIF", InkPrimary) {
-                    contextDoc = null
-                    onExportDocument(target.id, ExportFormat.GIF)
-                }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
                 SheetActionRow(Icons.Rounded.Close, "Tutup dokumen", AccentCoral) {
                     contextDoc = null

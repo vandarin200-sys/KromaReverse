@@ -84,7 +84,7 @@ data class RemoveToolSettings(
     val sampleAllLayers: Boolean = true,
     val cloneFlow: Float = 1.0f,
     val cloneAligned: Boolean = true,
-    val autoPreviewBeforeCommit: Boolean = true
+    val autoPreviewBeforeCommit: Boolean = false
 )
 
 /** Verified, directly downloadable offline neural inpainting model compatible with [OnnxLamaEngine]. */

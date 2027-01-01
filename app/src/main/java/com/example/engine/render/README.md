@@ -41,7 +41,8 @@ Compositor, ViewModel.
 
 ## Notes
 
-Belum terverifikasi detail.
+- `HistoryPreviewCache` memakai kesamaan nilai pada kunci (`docKey` = signature isi dokumen dari `KromaViewModel.historySignature`, plus `renderKey`), bukan identitas objek, sehingga pratinjau tetap cocok setelah `doc.copy()`.
+- `TileGrid` dan `DocumentInvalidationManager` masih berupa model pasif; compositor belum menggambar per tile. Lihat peta.md bagian potensi bottleneck.
 
 ## Related Modules
 

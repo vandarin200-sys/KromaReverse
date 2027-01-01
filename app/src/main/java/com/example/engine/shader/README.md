@@ -32,6 +32,9 @@ Compositor, layer style renderer, AGSL blend shaders, text renderer/warp, native
 
 Core rendering path.
 
+- `CompositorEngine.composite` menyimpan cache konten layer raster per kunci `layer.id + bitmap.generationId + ukuran preview + penempatan` (LruCache berbatas byte, diatur lewat `configureLayerCache`). Layer yang tidak berubah tidak dibaca ulang dari Bitmap.
+- Setiap composite yang punya `Job` memakai token render per kanal (`NativePixelEngine.newRenderToken(channel)`; 0 = preview UI, 1 = worker kuas). Composite yang lebih baru pada kanal yang sama menaikkan token sehingga blend native lama berhenti lebih awal lewat `nativeBlendBitmapCancellable`.
+
 ## Dependencies
 
 Android graphics, AGSL.
@@ -46,7 +49,8 @@ Render, UI.
 
 ## Notes
 
-Belum terverifikasi detail.
+- `configureLayerCache` dipanggil `KromaViewModel` saat init sesuai `AdaptiveBudget`; `clearLayerCaches` dipanggil saat memori rendah dan `onCleared`.
+- `nativeBlendBitmap` lama tetap ada untuk kompatibilitas dengan library native yang belum memuat entry point cancellable.
 
 ## Related Modules
 

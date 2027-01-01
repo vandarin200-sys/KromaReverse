@@ -15,6 +15,79 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeVe
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeSetCancelToken(
+    _env: JNIEnv,
+    _class: JClass,
+    token: jlong,
+) {
+    crate::blend::set_cancel_token(token.max(0) as u64);
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeBlendBitmapCancellable(
+    env: JNIEnv,
+    _class: JClass,
+    accum_arr: JIntArray,
+    w: jint,
+    h: jint,
+    src_arr: JIntArray,
+    src_w: jint,
+    src_h: jint,
+    ox: jint,
+    oy: jint,
+    opacity: jfloat,
+    blend_mode_ordinal: jint,
+    mask_arr: JFloatArray,
+    clipped_to_below: jboolean,
+    has_blend_if: jboolean,
+    this_black: jfloat,
+    this_white: jfloat,
+    under_black: jfloat,
+    under_white: jfloat,
+    feather: jfloat,
+    token: jlong,
+) {
+    if w <= 0 || h <= 0 || src_w <= 0 || src_h <= 0 || accum_arr.is_null() || src_arr.is_null() {
+        return;
+    }
+    let accum_len = (w as usize).saturating_mul(h as usize);
+    let src_len = (src_w as usize).saturating_mul(src_h as usize);
+    let cancel = token.max(0) as u64;
+    with_int_buffer_in(&SCRATCH_ACCUM, &env, &accum_arr, Some(accum_len), |accum| {
+        with_int_buffer_in(&SCRATCH_SRC, &env, &src_arr, Some(src_len), |src| {
+            with_float_buffer(&env, &mask_arr, |mask| {
+                blend_bitmap(
+                    accum,
+                    w as usize,
+                    h as usize,
+                    src,
+                    src_w as usize,
+                    src_h as usize,
+                    ox,
+                    oy,
+                    opacity,
+                    blend_mode_ordinal,
+                    mask,
+                    clipped_to_below != JNI_FALSE,
+                    has_blend_if != JNI_FALSE,
+                    this_black,
+                    this_white,
+                    under_black,
+                    under_white,
+                    feather,
+                    cancel,
+                );
+            });
+        });
+        // Only write back a complete result; an aborted blend must not corrupt the accumulator.
+        if cancel == 0 || crate::blend::cancel_token(cancel) == cancel {
+            let _ = env.set_int_array_region(&accum_arr, 0, accum);
+        }
+    });
+}
+
+#[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeBlendConstant(
     env: JNIEnv,
@@ -91,6 +164,7 @@ pub extern "system" fn Java_com_example_engine_shader_NativePixelEngine_nativeBl
                     under_black,
                     under_white,
                     feather,
+                    0,
                 );
             });
         });

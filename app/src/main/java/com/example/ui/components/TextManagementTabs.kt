@@ -496,29 +496,6 @@ fun FullTextScriptTab(
             }
         }
 
-        // Quick-insert formatting chips (Page Header, Markdown Bold/Italic, Conditional marker)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf(
-                "+Hal" to "\nPage ${(tm.pages.maxOfOrNull { it.pageNumber } ?: 0) + 1}\n",
-                "**Bold**" to " **teks** ",
-                "*Italic*" to " *teks* ",
-                "{{SHOUT}}" to " {{SHOUT: TEKS}} "
-            ).forEach { (lbl, snippet) ->
-                TmActionChip(
-                    label = lbl,
-                    testTag = "fulltext_insert_$lbl"
-                ) {
-                    val base = tm.fullScriptText
-                    callbacks.onUpdateFullScript(if (base.isEmpty()) snippet.trimStart() else base + snippet)
-                }
-            }
-        }
-
         // Multiline syntax-highlighted script editor
         val editorHeight = if (tm.panelExpanded) 186.dp else 108.dp
         Box(

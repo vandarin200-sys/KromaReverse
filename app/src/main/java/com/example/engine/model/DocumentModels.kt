@@ -841,7 +841,15 @@ enum class CanvasTool(val label: String) {
 enum class ShapeDrawMode(val label: String) {
     RECT("Kotak"),
     ELLIPSE("Elips"),
-    LINE("Garis")
+    LINE("Garis"),
+    TRIANGLE("Segitiga"),
+    DIAMOND("Belah Ketupat"),
+    PENTAGON("Segi Lima"),
+    HEXAGON("Segi Enam"),
+    STAR("Bintang"),
+    HEART("Hati"),
+    ARROW("Panah"),
+    CROSS("Plus")
 }
 
 enum class ActiveInspector {

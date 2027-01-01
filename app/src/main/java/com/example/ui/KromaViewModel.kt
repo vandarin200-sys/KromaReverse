@@ -11,6 +11,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.example.engine.brush.BrushEngine
 import com.example.engine.brush.EraserEngine
 import com.example.engine.brush.BrushStabilizer
@@ -124,6 +126,7 @@ import com.example.engine.model.PatternStyleKind
 import com.example.engine.model.PixelDiffMetrics
 import com.example.engine.model.SelectionShape
 import com.example.engine.model.ShapeDrawMode
+import com.example.engine.model.ShapePaths
 import com.example.engine.model.StudioQuickAction
 import com.example.engine.model.StylePatternItem
 import com.example.engine.model.TextBoxState
@@ -325,6 +328,9 @@ data class KromaUiState(
     // Advanced Layer management, multi-select, clipboard & search
     val selectedLayerIds: Set<String> = emptySet(),
     val layerClipboard: List<LayerNode>? = null,
+    // Salinan piksel untuk tombol Salin / Tempel di toolbar atas
+    val selectionClipboard: Bitmap? = null,
+    val selectionClipboardOffset: Pair<Int, Int>? = null,
     val layerSearchQuery: String = "",
     // Selection & editing dynamics
     val selectionState: CanvasSelection? = null,
@@ -435,9 +441,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var focusTick = 1L
     private val maxWarmTabs = adaptiveBudget.maxWarmTabs
     private var renderJob: Job? = null
+    /** Satu composite pada satu waktu: render baru menunggu render lama yang sudah dibatalkan selesai. */
+    private val renderCompositeMutex = Mutex()
     /** Pratinjau resolusi ringan per status riwayat, supaya undo/redo langsung tampil. */
     private val historyPreviews =
         com.example.engine.render.HistoryPreviewCache(adaptiveBudget.maxProxyCacheBytes)
+    /** Bitmap undo/redo yang sedang dipakai untuk menggambar mask pada satu goresan (copy-on-write). */
+    private var maskStrokeBitmap: Bitmap? = null
+    private var maskStrokeDocId: String? = null
+    private var maskStrokeLayerId: String? = null
+    private var maskStrokeSource: Bitmap? = null
     /** Monotonic render version; stale results are discarded. */
     private var renderVersionCounter: Long = 0L
     private val projectAutosaveJobs = mutableMapOf<String, Job>()
@@ -567,6 +580,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 // RUNNING_CRITICAL / UI_HIDDEN: drop all non-active warm proxies, trim pools & caches
                 warmProxyCache.retainOnly(activeId)
                 historyPreviews.clear()
+                com.example.engine.shader.CompositorEngine.clearLayerCaches()
                 BufferPool.clear()
                 trimBrushPreviewCache(clearAll = true)
                 filterPreviewRenderedBitmap = null
@@ -599,6 +613,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 // RUNNING_LOW: keep at most 1 WARM proxy and halve pool/brush caches
                 OnnxLamaEngine.release()
                 historyPreviews.clear()
+                com.example.engine.shader.CompositorEngine.clearLayerCaches()
                 BufferPool.trimTo(adaptiveBudget.maxBufferPoolBytes / 2L)
                 trimBrushPreviewCache(clearAll = false)
                 timelapseByDoc.keys.toList().filter { it != activeId }.forEach { timelapseByDoc.remove(it) }
@@ -643,6 +658,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         OnnxLamaEngine.release()
         warmProxyCache.clear()
         historyPreviews.clear()
+        com.example.engine.shader.CompositorEngine.clearLayerCaches()
         sessionDocCache.clear()
         undoStacks.clear()
         redoStacks.clear()
@@ -722,6 +738,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         BufferPool.configureMaxBytes(adaptiveBudget.maxBufferPoolBytes)
+        com.example.engine.shader.CompositorEngine.configureLayerCache((adaptiveBudget.maxBufferPoolBytes * 3L).coerceIn(16L * 1024L * 1024L, 96L * 1024L * 1024L).toInt())
         configureBrushPreviewCacheBytes(adaptiveBudget.maxBrushCacheBytes)
         viewModelScope.launch {
             val ctx = getApplication<Application>()
@@ -1296,6 +1313,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        trimHistoryByBytes(next)
         if (markDirty) scheduleProjectAutosave(next.id)
     }
 
@@ -1372,6 +1390,68 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     /** Kunci pengaturan render yang memengaruhi hasil gambar gabungan. */
     private fun previewRenderKey(state: KromaUiState): Any = state.luts to state.showFallbackWireframe
 
+    /**
+     * Signature isi dokumen untuk kunci cache pratinjau riwayat. Dua snapshot dengan isi yang sama
+     * (layer, bitmap generation, mask, posisi, blend, style, teks, penyesuaian) menghasilkan kunci sama.
+     */
+    private fun historySignature(doc: KromaDocument): String = buildString(256) {
+        append(doc.id).append('|').append(doc.width).append('x').append(doc.height).append('|')
+        for (l in doc.layers) {
+            append(l.id).append(',').append(l.kind.ordinal).append(',')
+            append(l.bitmap?.generationId ?: -1).append(',').append(l.bitmap?.width ?: 0).append('x').append(l.bitmap?.height ?: 0).append(',')
+            append(l.mask?.enabled ?: 0).append(',').append(l.mask?.inverted ?: 0).append(',').append(l.mask?.bitmap?.generationId ?: -1).append(',')
+            append(l.visible).append(',').append(l.opacity).append(',').append(l.fill).append(',')
+            append(l.blendMode.ordinal).append(',').append(l.parentId ?: "").append(',').append(l.clippedToBelow).append(',')
+            append(l.offsetX).append(',').append(l.offsetY).append(',').append(l.scaleX).append(',').append(l.scaleY).append(',').append(l.rotationDeg).append(',')
+            append(l.effectsVisible).append(',').append(l.style.hashCode()).append(',')
+            append(l.adjustment?.hashCode() ?: 0).append(',').append(l.solidColor).append(',')
+            append(l.gradientAngleDeg).append(',').append(l.gradientColors.contentHashCode()).append(',')
+            append(l.textState?.hashCode() ?: 0).append(';')
+        }
+    }
+
+    /**
+     * Batasi memori undo/redo berdasarkan byte bitmap yang hanya dirujuk riwayat (tidak dipakai
+     * dokumen aktif). Entri paling lama dibuang lebih dulu; minimal satu entri selalu disisakan.
+     */
+    private fun trimHistoryByBytes(currentDoc: KromaDocument) {
+        val stack = undoStacks[currentDoc.id] ?: return
+        if (stack.size <= 1) return
+        val budget = (adaptiveBudget.maxProxyCacheBytes * 2L).coerceAtLeast(16L * 1024L * 1024L)
+        val live = java.util.IdentityHashMap<Bitmap, Boolean>()
+        fun addDocRefs(doc: KromaDocument) {
+            for (l in doc.layers) {
+                l.bitmap?.takeIf { !it.isRecycled }?.let { live[it] = true }
+                l.mask?.bitmap?.takeIf { !it.isRecycled }?.let { live[it] = true }
+            }
+        }
+        addDocRefs(currentDoc)
+        val xStack = undoStackFor(currentDoc.id)
+        val yStack = redoStackFor(currentDoc.id)
+        val costs = java.util.IdentityHashMap<Bitmap, Long>()
+        fun historyBytes(): Long {
+            costs.clear()
+            for (snap in xStack) for (l in snap.layers) {
+                l.bitmap?.takeIf { !it.isRecycled && !live.containsKey(it) }?.let { costs[it] = it.byteCount.toLong() }
+                l.mask?.bitmap?.takeIf { !it.isRecycled && !live.containsKey(it) }?.let { costs[it] = it.byteCount.toLong() }
+            }
+            for (snap in yStack) for (l in snap.layers) {
+                l.bitmap?.takeIf { !it.isRecycled && !live.containsKey(it) }?.let { costs[it] = it.byteCount.toLong() }
+                l.mask?.bitmap?.takeIf { !it.isRecycled && !live.containsKey(it) }?.let { costs[it] = it.byteCount.toLong() }
+            }
+            var total = 0L
+            for (v in costs.values) total += v
+            return total
+        }
+        var guard = 0
+        while (xStack.size > 1 && guard++ < 64 && historyBytes() > budget) {
+            xStack.removeFirst()
+            undoQueueMetaFor(currentDoc.id).let { if (it.isNotEmpty()) it.removeFirst() }
+            val labels = historyLabelsFor(currentDoc.id)
+            if (labels.size > 1) labels.removeAt(1)
+        }
+    }
+
     /** Simpan hasil gabungan (diperkecil bila terlalu besar) agar status ini bisa tampil seketika. */
     private suspend fun rememberHistoryPreview(doc: KromaDocument, renderKey: Any, full: Bitmap) {
         val small = withContext(Dispatchers.Default) {
@@ -1390,7 +1470,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         } ?: return
-        historyPreviews.put(doc, renderKey, small)
+        historyPreviews.put(historySignature(doc), renderKey, small)
     }
 
     /**
@@ -1402,7 +1482,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         // Saat ada layer yang disembunyikan sementara (edit teks/transform), cache tidak cocok.
         val hasExcludedLayer = state.activeTextEditor?.editingLayerId != null ||
             state.transformingTextLayerId != null
-        val cached = if (hasExcludedLayer) null else historyPreviews.get(doc, previewRenderKey(state))
+        val cached = if (hasExcludedLayer) null else historyPreviews.get(historySignature(doc), previewRenderKey(state))
         if (cached != null) {
             // Buang tinta/frame goresan lama agar tidak menimpa gambar yang dipulihkan.
             if (activeStroke == null && strokeWorkerJob?.isActive != true) {
@@ -1413,7 +1493,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.activeDocId == doc.id) it.copy(renderedPreview = cached) else it
             }
         }
-        scheduleRender(doc, immediate = true, quickPassFirst = cached == null)
+        scheduleRender(doc, immediate = true, quickPassFirst = cached == null, isHistoryStep = true)
     }
 
     fun jumpToHistory(targetIndex: Int) {
@@ -1459,9 +1539,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         immediate: Boolean = false,
         excludedOverride: Set<String>? = null,
         isLivePreview: Boolean = false,
-        quickPassFirst: Boolean = false
+        quickPassFirst: Boolean = false,
+        isHistoryStep: Boolean = false,
+        preRenderedQuick: android.graphics.Bitmap? = null
     ) {
         renderJob?.cancel()
+        // Bump token kanal UI lebih dulu supaya blend native render lama berhenti sebelum
+        // render baru menunggu kunci composite.
+        com.example.engine.shader.NativePixelEngine.newRenderToken(0)
         val thisRenderVersion = ++renderVersionCounter
         // Gambar gabungan ini memuat semua goresan yang sudah ter-commit sampai titik ini.
         val includedStrokeSeq = committedStrokeSeq
@@ -1483,21 +1568,25 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
                 val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
-                if (quickPassFirst) {
-                    val quick = withContext(Dispatchers.Default) {
-                        CompositorEngine.composite(
-                            doc = doc,
-                            lutCatalog = lutMap,
-                            maxDim = adaptiveBudget.previewMaxDimLive,
-                            showFallbackWireframe = wireframe,
-                            excludedLayerIds = excludedIds,
-                            maxPixels = adaptiveBudget.previewMaxPixelsLive,
-                            job = coroutineContext[Job]
-                        )
+                if (quickPassFirst || preRenderedQuick != null) {
+                    // Hasil goresan yang baru di-commit bisa langsung dipakai dari cache pratinjau
+                    // tanpa composite ulang; pass HQ tetap berjalan sesudahnya.
+                    val quick = preRenderedQuick ?: withContext(Dispatchers.Default) {
+                        renderCompositeMutex.withLock {
+                            CompositorEngine.composite(
+                                doc = doc,
+                                lutCatalog = lutMap,
+                                maxDim = adaptiveBudget.previewMaxDimLive,
+                                showFallbackWireframe = wireframe,
+                                excludedLayerIds = excludedIds,
+                                maxPixels = adaptiveBudget.previewMaxPixelsLive,
+                                job = coroutineContext[Job]
+                            )
+                        }
                     }
                     if (thisRenderVersion != renderVersionCounter) return@launch
                     if (excludedIds.isEmpty()) {
-                        historyPreviews.put(doc, previewRenderKey(curState), quick)
+                        historyPreviews.put(historySignature(doc), previewRenderKey(curState), quick)
                     }
                     liveInk.removeAll { it.seq <= includedStrokeSeq }
                     if (activeStroke == null && (strokeWorkerJob?.isActive != true || includedStrokeSeq == strokeSeq)) {
@@ -1508,28 +1597,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val result = withContext(Dispatchers.Default) {
-                    val t0 = System.nanoTime()
-                    val bmp = CompositorEngine.composite(
-                        doc = doc,
-                        lutCatalog = lutMap,
-                        maxDim = targetMaxDim,
-                        showFallbackWireframe = wireframe,
-                        excludedLayerIds = excludedIds,
-                        maxPixels = targetMaxPixels,
-                        job = coroutineContext[Job]
-                    )
-                    val hist = if (isLivePreview || activeStroke != null) null else CompositorEngine.computeHistogram(bmp)
-                    val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                    val diff = if (!isLivePreview && _uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
-                        DiffValidator.compare(bmp, doc.referenceComposite, doc.sourceFormat)
-                    } else null
-                    Triple(bmp, hist, Pair(dur, diff))
+                    renderCompositeMutex.withLock {
+                        val t0 = System.nanoTime()
+                        val bmp = CompositorEngine.composite(
+                            doc = doc,
+                            lutCatalog = lutMap,
+                            maxDim = targetMaxDim,
+                            showFallbackWireframe = wireframe,
+                            excludedLayerIds = excludedIds,
+                            maxPixels = targetMaxPixels,
+                            job = coroutineContext[Job]
+                        )
+                        val hist = if (isLivePreview || activeStroke != null || isHistoryStep) null else CompositorEngine.computeHistogram(bmp)
+                        val dur = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                        val diff = if (!isLivePreview && !isHistoryStep && _uiState.value.diffHeatmapEnabled && doc.referenceComposite != null) {
+                            DiffValidator.compare(bmp, doc.referenceComposite, doc.sourceFormat)
+                        } else null
+                        Triple(bmp, hist, Pair(dur, diff))
+                    }
                 }
                 if (excludedIds.isEmpty()) {
                     warmProxyCache.put(doc.id, result.first)
-                    if (!isLivePreview) {
-                        captureTimelapseFrameIfDue(doc.id, result.first)
-                    }
                 }
                 // Buang hasil yang sudah kedaluwarsa: versi render tidak lagi yang terbaru.
                 if (thisRenderVersion != renderVersionCounter) return@launch
@@ -2782,6 +2870,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (state.brushPaintMaskMode || state.selectionLayerSelected) {
             pushHistory(doc)
             strokeUndoRecorded = true
+            resetMaskStrokeBuffer()
             paintMaskSegment(sx, sy, sx, sy)
             return
         }
@@ -2891,7 +2980,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         brushStabilizerEngine.clear()
         strokePredictor?.invalidate()
         strokePredictor = null
+        resetMaskStrokeBuffer()
         _uiState.value.document?.let { com.example.engine.render.DocumentInvalidationManager.submit(it.id, com.example.engine.render.DocumentInvalidationManager.InvalidationType.PIXEL_DIRTY) }
+    }
+
+    /** Lepas buffer mask goresan aktif tanpa me-recycle, karena dokumen masih merujuknya. */
+    private fun resetMaskStrokeBuffer() {
+        maskStrokeBitmap = null
+        maskStrokeDocId = null
+        maskStrokeLayerId = null
+        maskStrokeSource = null
     }
 
     /** Membatalkan goresan yang sedang berjalan tanpa commit. */
@@ -2906,6 +3004,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         strokeFrame.value = null
         strokePredictor?.invalidate()
         strokePredictor = null
+        resetMaskStrokeBuffer()
     }
 
     private fun rollbackInitialStroke() {
@@ -2993,10 +3092,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val session = com.example.engine.brush.BrushStrokeSession(run.params, base, sourceOwned = base !== original)
         var started = false
         var finished = false
-        var previewPrepared = run.ink != null
+        var previewPrepared = false
         var preview: com.example.engine.brush.StrokePreview? = null
         val dirty = android.graphics.RectF()
+        val pendingDirty = android.graphics.RectF()
         var lastFallbackMs = 0L
+        // Interval frame fallback menyesuaikan lama composite supaya worker tetap sempat mengecat.
+        var fallbackIntervalMs = 8L
         try {
             loop@ while (true) {
                 val received = channel.receiveCatching()
@@ -3023,12 +3125,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     session.finish()
                     finished = true
                 }
+                // Siapkan cache bawah/atas juga untuk mode LiveInkStroke supaya frame commit siap.
+                if (started && !previewPrepared && !run.cancelled) {
+                    previewPrepared = true
+                    preview = prepareStrokePreview()
+                }
                 if (started && run.ink == null && !run.cancelled) {
-                    if (!previewPrepared) {
-                        previewPrepared = true
-                        preview = prepareStrokePreview()
+                    val gotDirty = session.takeDirty(dirty)
+                    if (gotDirty) {
+                        if (pendingDirty.isEmpty) pendingDirty.set(dirty) else pendingDirty.union(dirty)
                     }
-                    val hasDirty = session.takeDirty(dirty)
+                    val hasDirty = !pendingDirty.isEmpty
                     val state = _uiState.value
                     val doc = state.document?.takeIf { it.id == run.docId }
                     val layer = doc?.layers?.firstOrNull { it.id == run.layerId }
@@ -3036,13 +3143,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     if (hasDirty && doc != null && layer != null && working != null && !working.isRecycled) {
                         val live = preview
                         if (live != null) {
-                            live.markDirty(dirty)
+                            live.markDirty(pendingDirty)
+                            pendingDirty.setEmpty()
                             publishStrokeFrame(run, StrokeFrame(doc.id, live.render(working, layer.opacity * layer.fill)))
                         } else {
                             val now = System.currentTimeMillis()
-                            if (now - lastFallbackMs >= 8L || end) {
+                            if (now - lastFallbackMs >= fallbackIntervalMs || end) {
                                 lastFallbackMs = now
-                                renderFallbackStrokeFrame(run, doc, layer.id, working)
+                                pendingDirty.setEmpty()
+                                val tookMs = renderFallbackStrokeFrame(run, doc, layer.id, working)
+                                fallbackIntervalMs = (tookMs * 2L).coerceIn(8L, 250L)
                             }
                         }
                     }
@@ -3083,9 +3193,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         doc: KromaDocument,
         layerId: String,
         working: Bitmap
-    ) {
+    ): Long {
+        val t0 = System.currentTimeMillis()
         val idx = doc.layers.indexOfFirst { it.id == layerId }
-        if (idx < 0) return
+        if (idx < 0) return 0L
         val tempLayers = doc.layers.toMutableList()
         tempLayers[idx] = tempLayers[idx].copy(
             bitmap = working, offsetX = 0, offsetY = 0, scaleX = 1f, scaleY = 1f, rotationDeg = 0f
@@ -3100,17 +3211,30 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 maxDim = adaptiveBudget.previewMaxDimLive,
                 showFallbackWireframe = state.showFallbackWireframe,
                 maxPixels = adaptiveBudget.previewMaxPixelsLive,
-                job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job],
+                cancelChannel = 1
             )
-            if (bmp.isRecycled) return
-            publishStrokeFrame(run, StrokeFrame(doc.id, bmp))
+            if (!bmp.isRecycled) publishStrokeFrame(run, StrokeFrame(doc.id, bmp))
         } catch (e: OutOfMemoryError) {
         }
+        return System.currentTimeMillis() - t0
     }
 
     /** Commits the working bitmap once, on the main thread, as a single document update. */
     private suspend fun commitStroke(session: com.example.engine.brush.BrushStrokeSession, run: StrokeRun) {
         val working = session.takeWorkingBitmap() ?: return
+        // Frame akhir goresan diambil dari cache pratinjau (bawah + target + atas) di area
+        // penuh, supaya tidak perlu composite ringan tambahan sebelum pass HQ.
+        val committedFrame: android.graphics.Bitmap? = try {
+            val st = _uiState.value
+            val d0 = st.openDocuments.firstOrNull { it.id == run.docId }
+            val l0 = d0?.layers?.firstOrNull { it.id == run.layerId }
+            if (d0 != null && l0 != null && !working.isRecycled) {
+                withContext(Dispatchers.Default) { renderCommittedStrokePreview(st, d0, l0, working) }
+            } else null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
         withContext(Dispatchers.Main.immediate) {
             val doc = _uiState.value.openDocuments.firstOrNull { it.id == run.docId }
             val idx = doc?.layers?.indexOfFirst { it.id == run.layerId && it.kind == LayerKind.RASTER } ?: -1
@@ -3133,8 +3257,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 rememberUsedColor(run.params.colorArgb)
             }
             if (_uiState.value.activeDocId == updatedDoc.id) {
+                if (committedFrame != null && !committedFrame.isRecycled) {
+                    _uiState.update { if (it.activeDocId == updatedDoc.id) it.copy(renderedPreview = committedFrame) else it }
+                }
                 // Tinta dan frame goresan tetap tampil sampai gambar gabungan ini selesai.
-                scheduleRender(updatedDoc, immediate = true)
+                scheduleRender(updatedDoc, immediate = true, preRenderedQuick = committedFrame)
             } else {
                 run.ink?.let { liveInk.remove(it) }
             }
@@ -3189,6 +3316,29 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         eraserRevealJob = key to job
     }
 
+    /** Kunci cache pratinjau goresan; bitmap layer target sengaja tidak ikut karena selalu digambar penuh. */
+    private fun strokePreviewKey(state: KromaUiState, doc: KromaDocument, targetId: String): List<Any?> =
+        listOf(doc.id, doc.width, doc.height, state.showFallbackWireframe) +
+            doc.layers.map { l ->
+                if (l.id == targetId) l.copy(bitmap = null)
+                else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
+            }
+
+    /** Menggambar frame akhir goresan dari cache pratinjau bila kuncinya masih cocok. */
+    private fun renderCommittedStrokePreview(
+        state: KromaUiState,
+        doc: KromaDocument,
+        layer: LayerNode,
+        working: android.graphics.Bitmap
+    ): android.graphics.Bitmap? {
+        if (state.diffHeatmapEnabled || state.activeTextEditor != null) return null
+        val cached = strokePreviewCache ?: return null
+        if (cached.first != strokePreviewKey(state, doc, layer.id)) return null
+        val preview = cached.second
+        preview.invalidateAll()
+        return preview.render(working, (layer.opacity * layer.fill).coerceIn(0f, 1f))
+    }
+
     /** Menggabung layer selain target satu kali; dipakai ulang selama layer lain tidak berubah. */
     private suspend fun prepareStrokePreview(): com.example.engine.brush.StrokePreview? {
         val state = _uiState.value
@@ -3199,11 +3349,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         // Live preview budget keeps per-frame blending cheap; the crisp HQ composite follows on commit.
         val maxDim = adaptiveBudget.previewMaxDimLive
         val maxPixels = minOf(adaptiveBudget.previewMaxPixelsLive, 2_200_000L)
-        val key: List<Any?> = listOf(doc.id, doc.width, doc.height, state.showFallbackWireframe) +
-            doc.layers.map { l ->
-                if (l.id == targetId) l.copy(bitmap = null)
-                else listOf(l, l.bitmap?.generationId, l.mask?.bitmap?.generationId)
-            }
+        val key = strokePreviewKey(state, doc, targetId)
         strokePreviewCache?.let { (cachedKey, cached) ->
             // Isi layer target bisa sudah berubah (undo, goresan batal), jadi selalu gambar penuh.
             if (cachedKey == key) return cached.also { it.invalidateAll() }
@@ -3253,9 +3399,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (layerIdx < 0) return
         val layer = doc.layers[layerIdx]
         val existingMask = layer.mask?.bitmap
-        val maskBmp = if (existingMask != null && existingMask.isMutable && !existingMask.isRecycled) {
-            existingMask
-        } else {
+        val reusable = maskStrokeBitmap?.takeIf {
+            !it.isRecycled && maskStrokeDocId == doc.id && maskStrokeLayerId == targetId && maskStrokeSource === existingMask
+        }
+        // Copy-on-write: snapshot undo mungkin masih memegang bitmap mask lama, jadi jangan
+        // pernah melukis ke bitmap yang sudah ada. Salin sekali per goresan.
+        val maskBmp = reusable ?: run {
             val fresh = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
             val c = Canvas(fresh)
             if (existingMask != null && !existingMask.isRecycled) {
@@ -3263,6 +3412,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 c.drawColor(Color.WHITE)
             }
+            maskStrokeBitmap = fresh
+            maskStrokeDocId = doc.id
+            maskStrokeLayerId = targetId
+            maskStrokeSource = existingMask
             fresh
         }
 
@@ -7376,6 +7529,160 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showHud("Layer ditempel")
     }
 
+    /**
+     * Salin piksel dari layer terpilih. Jika ada seleksi (kotak, elips, laso, tongkat),
+     * hanya area seleksi yang disalin; tanpa seleksi, seluruh isi layer disalin.
+     */
+    fun copyContentToClipboard() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val layer = doc.layers.firstOrNull { it.id == state.selectedLayerId } ?: doc.layers.lastOrNull()
+        if (layer == null) {
+            showHud("Tidak ada layer untuk disalin")
+            return
+        }
+        if (layer.kind != LayerKind.RASTER && layer.kind != LayerKind.TYPE_LAYER) {
+            showHud("Layer ini tidak bisa disalin")
+            return
+        }
+        if (layer.locked || !layer.visible) {
+            showHud(if (layer.locked) "Layer terkunci" else "Layer disembunyikan")
+            return
+        }
+        val sel = state.selectionState
+        viewModelScope.launch {
+            val copied = withContext(Dispatchers.Default) {
+                runCatching { buildClipboardPixels(doc, layer, sel) }.getOrNull()
+            }
+            if (copied == null) {
+                showHud("Tidak ada piksel untuk disalin")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(selectionClipboard = copied.first, selectionClipboardOffset = copied.second)
+            }
+            showHud("Disalin · ${copied.first.width} × ${copied.first.height} px")
+        }
+    }
+
+    private fun buildClipboardPixels(
+        doc: KromaDocument,
+        layer: LayerNode,
+        sel: CanvasSelection?
+    ): Pair<Bitmap, Pair<Int, Int>>? {
+        val full: Bitmap = if (layer.kind == LayerKind.TYPE_LAYER) {
+            val ts = layer.textState ?: return null
+            TextRenderer.renderLayerBitmap(
+                doc.width,
+                doc.height,
+                ts.copy(freeform = null, opacity = 1f, visible = true)
+            )
+        } else {
+            val src = layer.bitmap?.takeIf { !it.isRecycled } ?: return null
+            FreeTransformRenderer.materialize(layer, src, doc.width, doc.height)
+        }
+        val w = full.width
+        val h = full.height
+        val masked = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(masked)
+        val path = selectionClipPath(sel, w.toFloat(), h.toFloat())
+        if (path != null) {
+            canvas.save()
+            if (sel?.inverted == true) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    canvas.clipOutPath(path)
+                } else {
+                    @Suppress("DEPRECATION")
+                    canvas.clipPath(path, android.graphics.Region.Op.DIFFERENCE)
+                }
+            } else {
+                canvas.clipPath(path)
+            }
+        }
+        canvas.drawBitmap(full, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        if (path != null) canvas.restore()
+        if (full !== layer.bitmap) full.recycle()
+        val bounds = FreeTransformRenderer.contentBounds(masked)
+        if (bounds == null) {
+            masked.recycle()
+            return null
+        }
+        val cropped = Bitmap.createBitmap(masked, bounds.left, bounds.top, bounds.width(), bounds.height())
+        if (cropped !== masked) masked.recycle()
+        return cropped to (bounds.left to bounds.top)
+    }
+
+    private fun selectionClipPath(sel: CanvasSelection?, w: Float, h: Float): android.graphics.Path? {
+        if (sel == null) return null
+        return when (sel.shape) {
+            SelectionShape.ALL -> null
+            SelectionShape.RECT -> android.graphics.Path().apply {
+                val r = sel.normalizedRect()
+                addRect(r.left * w, r.top * h, r.right * w, r.bottom * h, android.graphics.Path.Direction.CW)
+            }
+            SelectionShape.ELLIPSE -> android.graphics.Path().apply {
+                val r = sel.normalizedRect()
+                addOval(r.left * w, r.top * h, r.right * w, r.bottom * h, android.graphics.Path.Direction.CW)
+            }
+            SelectionShape.LASSO -> if (sel.polygonNorm.size >= 3) {
+                android.graphics.Path().apply {
+                    val p0 = sel.polygonNorm.first()
+                    moveTo(p0.first * w, p0.second * h)
+                    for (i in 1 until sel.polygonNorm.size) {
+                        val p = sel.polygonNorm[i]
+                        lineTo(p.first * w, p.second * h)
+                    }
+                    close()
+                }
+            } else null
+        }
+    }
+
+    /** Tempel hasil salinan terakhir sebagai layer raster baru di posisi asalnya. */
+    fun pasteContentFromClipboard() {
+        val state = _uiState.value
+        val doc = state.document ?: return
+        val clip = state.selectionClipboard?.takeIf { !it.isRecycled } ?: run {
+            showHud("Belum ada yang disalin")
+            return
+        }
+        if (state.freeTransform != null || state.quadTransform.active) {
+            showHud("Terapkan transformasi yang aktif dulu")
+            return
+        }
+        val pasted = try {
+            clip.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+        if (pasted == null) {
+            showHud("Memori tidak cukup untuk menempel")
+            return
+        }
+        val (oxRaw, oyRaw) = state.selectionClipboardOffset ?: (0 to 0)
+        val ox = oxRaw.coerceIn(1 - pasted.width, doc.width - 1)
+        val oy = oyRaw.coerceIn(1 - pasted.height, doc.height - 1)
+        val newLayer = LayerNode(
+            name = "Tempelan ${doc.layers.size + 1}",
+            kind = LayerKind.RASTER,
+            bitmap = pasted,
+            offsetX = ox,
+            offsetY = oy,
+            blendMode = BlendMode.NORMAL,
+            opacity = 1f
+        )
+        val selectedIdx = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
+        val nextLayers = doc.layers.toMutableList()
+        if (selectedIdx >= 0) nextLayers.add(selectedIdx + 1, newLayer) else nextLayers.add(newLayer)
+        val next = doc.copy(layers = nextLayers)
+        pushHistory(doc, "Tempel")
+        syncDocInState(next, markDirty = true) {
+            it.copy(selectedLayerId = newLayer.id, selectedLayerIds = emptySet())
+        }
+        scheduleRender(next, immediate = true)
+        showHud("Ditempel sebagai layer baru")
+    }
+
     fun clearLayer(layerId: String) {
         val doc = _uiState.value.document ?: return
         val target = doc.layers.firstOrNull { it.id == layerId } ?: return
@@ -7643,18 +7950,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        val rect = android.graphics.RectF(x0, y0, x1, y1)
-        when (mode) {
-            ShapeDrawMode.RECT -> c.drawRoundRect(rect, 12f, 12f, p)
-            ShapeDrawMode.ELLIPSE -> c.drawOval(rect, p)
-            ShapeDrawMode.LINE -> c.drawLine(sx, sy, ex, ey, p)
+        if (mode == ShapeDrawMode.LINE) {
+            p.style = Paint.Style.STROKE
+            c.drawLine(sx, sy, ex, ey, p)
+        } else {
+            val path = ShapePaths.build(mode, x0, y0, x1, y1)
+            if (path != null) c.drawPath(path, p)
         }
 
-        val label = when (mode) {
-            ShapeDrawMode.RECT -> "Gambar kotak"
-            ShapeDrawMode.ELLIPSE -> "Gambar elips"
-            ShapeDrawMode.LINE -> "Gambar garis"
-        }
+        val label = "Gambar ${mode.label.lowercase()}"
         pushHistory(doc, label)
         val next = if (target != null) {
             doc.copy(layers = doc.layers.map { if (it.id == target.id) it.copy(bitmap = baseBmp) else it })

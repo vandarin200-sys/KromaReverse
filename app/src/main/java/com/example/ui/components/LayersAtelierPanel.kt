@@ -174,7 +174,6 @@ fun LayersAtelierPanel(
     onPasteLayer: () -> Unit = {},
     onClearLayer: (String) -> Unit = {},
     onSearchChange: (String) -> Unit = {},
-    onOpenTransform: () -> Unit = {},
     onFreeTransform: () -> Unit = {},
     onSelectAll: () -> Unit = {},
     onDeselect: () -> Unit = {},
@@ -649,10 +648,6 @@ fun LayersAtelierPanel(
                                 )
                             },
                             onClick = { moreMenuOpen = false; selected?.let { onToggleLock(it.id) } }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Transform Numerik", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },
-                            onClick = { moreMenuOpen = false; onOpenTransform() }
                         )
                         DropdownMenuItem(
                             text = { Text("Duplikat Layer", style = MaterialTheme.typography.bodyMedium, color = InkPrimary) },

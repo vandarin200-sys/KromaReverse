@@ -153,6 +153,13 @@ File entry point aplikasi: `app/src/main/java/com/example/MainActivity.kt` (Acti
 - `CompositorEngine.kt`, `LayerStyleRenderer.kt`, `NativePixelEngine.kt`.
 - AGSL blend shaders: `AgslBlendShaders.kt`.
 - Native Rust shader ops: `native/kroma_core_rs/src/shader_ops.rs`.
+- Cache konten layer raster berbatas byte di `CompositorEngine` (kunci `generationId` bitmap) dan token render per kanal (0 = preview UI, 1 = worker kuas) untuk membatalkan blend native lama (`nativeBlendBitmapCancellable`).
+- `KromaViewModel.scheduleRender` memakai `Mutex` agar hanya satu composite berjalan pada satu waktu; langkah undo/redo melewati histogram dan diff.
+- Commit goresan memakai frame akhir dari `StrokePreview` (cache bawah/atas, area penuh) sebagai hasil ringan lewat `preRenderedQuick`, jadi satu composite ringan per goresan tidak perlu dijalankan lagi. Cache ini juga disiapkan untuk mode `LiveInkStroke`.
+- Fallback goresan (tanpa `StrokePreview`) menumpuk area kotor dan menyesuaikan interval frame dengan lama composite (`tookMs * 2`, 8–250 ms) supaya worker tetap sempat mengecat.
+- NNAPI di `OnnxLamaEngine` hanya dicoba di Android 10+, run NNAPI diserialkan dengan kunci, pola memori ORT dimatikan untuk NNAPI, sesi NNAPI dibuang setelah gagal atau dibatalkan, dan NNAPI tidak dihentikan paksa lewat `terminateActiveRuns`.
+- Riwayat undo memangkas entri berdasarkan byte bitmap yang hanya dirujuk riwayat; pratinjau riwayat dikunci oleh signature isi dokumen.
+- Mask dilukis dengan copy-on-write per goresan supaya snapshot undo tidak berubah.
 
 ### Image Processing
 
