@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Dialog
+import androidx.compose.material3.DialogProperties
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -159,8 +161,20 @@ fun ActionsStudioPanel(
         filteredActions.groupBy { it.folderName.ifBlank { "Default Set" } }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Header ala halaman Style: judul + tombol close + menu
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(StudioBackdrop)
+                    .padding(12.dp)
+                    .testTag("actions_studio_screen"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Header ala halaman Style: judul + tombol close + menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -757,7 +771,10 @@ private fun ActionSetCard(
             }
         }
     }
+        }
+    }
 }
+
 
 @Composable
 private fun StepParamEditorDialog(
