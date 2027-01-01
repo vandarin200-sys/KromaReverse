@@ -16,6 +16,7 @@ Daftar file (ringkas): `CanvasViewport.kt`, `LayersAtelierPanel.kt`, `BrushPicke
 
 - `CanvasViewport.kt` — Input pointer canvas.
 - `LayersAtelierPanel.kt` — Panel layer.
+- `ActionsStudioPanel.kt` — Layar Actions: tombol aksi, grid action, dan daftar langkah.
 - `ToolbarSlotRenderer.kt` / `ToolbarLayoutEditor.kt`.
 
 ## Architecture
