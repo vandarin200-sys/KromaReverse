@@ -274,10 +274,35 @@ object ActionRunner {
         var maskH: Int = 0,
         var sourceSelection: CanvasSelection? = null
     ) {
+        var placeSkipped = false
+
         fun clearMask() {
             mask = null
             maskW = 0
             maskH = 0
+            sourceSelection = null
+        }
+
+        /** Konten digeser ke tengah kanvas baru, jadi seleksi aktif ikut digeser (tidak hilang). */
+        fun shiftMaskForCanvas(oldW: Int, oldH: Int, newW: Int, newH: Int) {
+            if (mask == null) return
+            val scale = minOf(1f, 1280f / max(newW, newH))
+            val w = max(1, (newW * scale).roundToInt())
+            val h = max(1, (newH * scale).roundToInt())
+            val offX = (newW - oldW) * 0.5f
+            val offY = (newH - oldH) * 0.5f
+            val shifted = BooleanArray(w * h)
+            for (y in 0 until h) {
+                val oy = (y + 0.5f) * newH / h - offY
+                if (oy < 0f || oy >= oldH) continue
+                for (x in 0 until w) {
+                    val ox = (x + 0.5f) * newW / w - offX
+                    if (ox >= 0f && ox < oldW) shifted[y * w + x] = sampleAt(ox.toInt(), oy.toInt(), oldW, oldH)
+                }
+            }
+            mask = shifted
+            maskW = w
+            maskH = h
             sourceSelection = null
         }
 
@@ -414,6 +439,7 @@ object ActionRunner {
                 StepExecutionResult(updatedDoc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
             is ActionOp.UnsupportedAdobeStep -> {
+                if (step.eventId.trim().equals("placeEvent", ignoreCase = true)) ctx.placeSkipped = true
                 val notice = FallbackNotice(
                     id = "atn_${step.eventId}_${step.id.take(4)}",
                     sourceFormat = "ATN/${step.eventId}",
@@ -553,8 +579,11 @@ object ActionRunner {
             }
 
             is ActionOp.RenameLayer -> {
-                val idx = resolveTargetIndex(doc, step, activeLayerId)
+                val idx = resolveTargetIndex(doc, step, activeLayerId, ctx)
                 if (idx < 0) return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
+                ctx.activeLayerName = op.newName
+                ctx.selectedLayerNames.clear()
+                ctx.selectedLayerNames.add(op.newName)
                 val layers = doc.layers.mapIndexed { i, l -> if (i == idx) l.copy(name = op.newName) else l }
                 StepExecutionResult(doc.copy(layers = layers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -848,8 +877,11 @@ object ActionRunner {
                 val mask = BooleanArray(mw * mh)
                 val limit = op.limit.coerceIn(0, 255)
                 val fuzz = op.fuzziness.coerceIn(0, 128)
+                // Seperti Photoshop: bila sudah ada seleksi, Color Range hanya memilih di dalamnya.
+                val base = if (ctx.hasMaskSelection()) ctx.toFullMask(mw, mh, doc.width, doc.height) else null
                 var hitCount = 0
                 for (i in px.indices) {
+                    if (base != null && !base[i]) continue
                     val c = px[i]
                     val a = Color.alpha(c)
                     val luma = if (a < 8) 255 else (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)).roundToInt()
@@ -867,17 +899,16 @@ object ActionRunner {
                 ctx.maskW = mw
                 ctx.maskH = mh
                 ctx.sourceSelection = null
-                val sel = if (hitCount > 0) CanvasSelection(shape = SelectionShape.ALL) else null
-                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = sel, selectionChanged = true)
+                if (hitCount == 0) ctx.clearMask()
+                // Masker piksel tidak bisa dinyatakan sebagai CanvasSelection; jangan diganti "pilih semua".
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = null, selectionChanged = true)
             }
 
             is ActionOp.ModifySelection -> {
                 val srcMask = ctx.mask
                 if (srcMask == null || ctx.maskW <= 0 || ctx.maskH <= 0) {
-                    return StepExecutionResult(
-                        doc,
-                        step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Belum ada seleksi aktif.")
-                    )
+                    // Photoshop juga berhenti di sini; bila diteruskan, langkah Fill mengenai seluruh layer.
+                    return errorResult(doc, step, startNs, "Tidak ada area terpilih. Buat seleksi dulu, atau warna yang dicari tidak ada di seleksi.")
                 }
                 val mw = ctx.maskW
                 val mh = ctx.maskH
@@ -956,7 +987,7 @@ object ActionRunner {
                 ctx.maskW = mw
                 ctx.maskH = mh
                 ctx.sourceSelection = null
-                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = CanvasSelection(shape = SelectionShape.ALL), selectionChanged = true)
+                StepExecutionResult(doc, step.copy(status = ActionStepStatus.EMULATED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = null, selectionChanged = true)
             }
 
             is ActionOp.DeleteSelectionOrLayer -> {
@@ -1081,7 +1112,7 @@ object ActionRunner {
                     l.copy(bitmap = canvasBmp)
                 }
                 if (newW != doc.width || newH != doc.height) {
-                    ctx.clearMask()
+                    ctx.shiftMaskForCanvas(doc.width, doc.height, newW, newH)
                 }
                 StepExecutionResult(doc.copy(width = newW, height = newH, layers = nextLayers), step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null))
             }
@@ -1144,6 +1175,9 @@ object ActionRunner {
             }
 
             is ActionOp.AlignLayer -> {
+                if (ctx.placeSkipped) {
+                    return StepExecutionResult(doc, step.copy(status = ActionStepStatus.SKIPPED_FALLBACK, lastDurationMs = elapsedMs(startNs), lastError = "Dilewati karena gambar yang akan dirapikan belum diimpor."))
+                }
                 val idx = resolveTargetIndex(doc, step, activeLayerId, ctx)
                 val layer = doc.layers.getOrNull(idx)
                     ?: return errorResult(doc, step, startNs, "Layer target tidak ditemukan.")
