@@ -185,6 +185,7 @@ fun TextCanvasOverlay(
     viewportTransform: CanvasViewportTransform = CanvasViewportTransform(),
     onUpdate: ((TextBoxState) -> TextBoxState) -> Unit,
     drawTextContent: Boolean = true,
+    previewExcludedLayerIds: Set<String> = emptySet(),
     onTransformStart: (() -> Unit)? = null,
     onTransformEnd: (() -> Unit)? = null,
     onTapInside: (() -> Unit)? = null,
@@ -251,17 +252,9 @@ fun TextCanvasOverlay(
             liveState = null
         }
     }
-    LaunchedEffect(activeHandle, drawTextContent, liveState != null) {
-        if (liveState != null && !drawTextContent && activeHandle == TextTransformHandle.NONE) {
-            kotlinx.coroutines.delay(200)
-            if (!latestDrawTextContent && activeHandle == TextTransformHandle.NONE) {
-                liveState = null
-            }
-        }
-    }
-
     val effectiveState = liveState ?: state
-    val effectiveDrawText = drawTextContent || liveState != null
+    val isExcludedFromPreview = state.editingLayerId != null && state.editingLayerId in previewExcludedLayerIds
+    val effectiveDrawText = isExcludedFromPreview
 
     fun resolveDocRect(vpW: Float, vpH: Float): Rect {
         val vt = latestTransform
@@ -308,7 +301,7 @@ fun TextCanvasOverlay(
                     val downDoc = toDocScreen(down.position)
 
                     val measured = TextRenderer.measure(s, rect.width, fallbackPlaceholder = "Teks")
-                    val boxPadPx = with(density) { 6.dp.toPx() }
+                    val boxPadPx = with(density) { 6.dp.toPx() + if (s.italic) 4.dp.toPx() else 0f }
                     val halfW = measured.widthPx * 0.5f + boxPadPx
                     val halfH = measured.heightPx * 0.5f + boxPadPx
                     val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
@@ -592,7 +585,7 @@ fun TextCanvasOverlay(
         val scaledW = measuredW * abs(drawState.scaleX)
         val scaledH = measuredH * abs(drawState.scaleY)
         // Compute box corners & handles
-        val boxPadPx = 6.dp.toPx()
+        val boxPadPx = 6.dp.toPx() + if (drawState.italic) 4.dp.toPx() else 0f
         val halfW = scaledW * 0.5f + boxPadPx
         val halfH = scaledH * 0.5f + boxPadPx
         val widthGap = 24.dp.toPx()

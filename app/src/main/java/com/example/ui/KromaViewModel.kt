@@ -229,6 +229,7 @@ data class KromaUiState(
     val cacheStatuses: Map<String, DocCacheStatus> = emptyMap(),
     val document: KromaDocument? = null,
     val renderedPreview: Bitmap? = null,
+    val previewExcludedLayerIds: Set<String> = emptySet(),
     val beforePreview: Bitmap? = null,
     val histogram: FloatArray = FloatArray(48),
     val selectedLayerId: String? = null,
@@ -1628,7 +1629,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         strokeFrame.value = null
                     }
                     _uiState.update {
-                        if (it.activeDocId == doc.id) it.copy(renderedPreview = quick) else it
+                        if (it.activeDocId == doc.id) it.copy(renderedPreview = quick, previewExcludedLayerIds = excludedIds) else it
                     }
                 }
                 val result = withContext(Dispatchers.Default) {
@@ -1664,6 +1665,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         renderedPreview = if (it.activeDocId == doc.id) result.first else it.renderedPreview,
+                        previewExcludedLayerIds = if (it.activeDocId == doc.id) excludedIds else it.previewExcludedLayerIds,
                         histogram = if (it.activeDocId == doc.id) (result.second ?: it.histogram) else it.histogram,
                         lastRenderMs = result.third.first,
                         diffMetrics = result.third.second ?: it.diffMetrics,
@@ -4001,6 +4003,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         lastUsedBold = editor.bold,
                         lastUsedItalic = editor.italic,
                         renderedPreview = if (s.activeDocId == finalDoc.id) finalComposed else s.renderedPreview,
+                        previewExcludedLayerIds = if (s.activeDocId == finalDoc.id) emptySet() else s.previewExcludedLayerIds,
                         histogram = if (s.activeDocId == finalDoc.id) finalHist else s.histogram,
                         cacheStatuses = s.cacheStatuses + (finalDoc.id to DocCacheStatus.READY),
                         isRendering = false
@@ -5020,6 +5023,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         activeTextTransform = null,
                         transformingTextLayerId = null,
                         renderedPreview = if (s.activeDocId == finalDoc.id) composed else s.renderedPreview,
+                        previewExcludedLayerIds = if (s.activeDocId == finalDoc.id) emptySet() else s.previewExcludedLayerIds,
                         histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
                         cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
                         isRendering = false

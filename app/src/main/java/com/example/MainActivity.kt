@@ -1164,6 +1164,7 @@ private fun KromaStudioScreen(
                                                 viewportTransform = viewportTransform,
                                                 onUpdate = vm::updateTextEditor,
                                                 drawTextContent = true,
+                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                 onTapOutside = { nx, ny -> vm.onTextTappedAt(nx, ny) }
                                             )
                                             TextOutlinesOverlay(
@@ -1208,6 +1209,7 @@ private fun KromaStudioScreen(
                                                     viewportTransform = viewportTransform,
                                                     onUpdate = vm::updateTextLayerTransform,
                                                     drawTextContent = isTransforming,
+                                                    previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                     onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
                                                     onTransformEnd = vm::commitTextLayerTransform,
                                                     onTapInside = if (state.activeTool == CanvasTool.TEXT) {
@@ -1519,6 +1521,7 @@ private fun KromaStudioScreen(
                                             viewportTransform = viewportTransform,
                                             onUpdate = vm::updateTextEditor,
                                             drawTextContent = true,
+                                            previewExcludedLayerIds = state.previewExcludedLayerIds,
                                             onTapOutside = { _, _ -> vm.commitTextEditor() }
                                         )
                                     } else if (
@@ -1554,6 +1557,7 @@ private fun KromaStudioScreen(
                                                 viewportTransform = viewportTransform,
                                                 onUpdate = vm::updateTextLayerTransform,
                                                 drawTextContent = isTransforming,
+                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                 onTransformStart = { vm.beginTextLayerTransform(selTextLayer.id) },
                                                 onTransformEnd = vm::commitTextLayerTransform,
                                                 onTapInside = if (state.activeTool == CanvasTool.TEXT) {
