@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ fun TextOutlinesOverlay(
     doc: KromaDocument,
     selectedLayerId: String?,
     editingLayerId: String?,
+    textSelectionDetached: Boolean = false,
     zoom: Float,
     panOffset: androidx.compose.ui.geometry.Offset,
     viewportTransform: com.example.engine.model.CanvasViewportTransform,
@@ -71,24 +73,41 @@ fun TextOutlinesOverlay(
             for (layer in doc.layers) {
                 if (layer.kind != LayerKind.TYPE_LAYER) continue
                 if (!layer.visible || layer.locked) continue
-                if (layer.id == selectedLayerId || layer.id == editingLayerId) continue
+                if (layer.id == editingLayerId) continue
+                if (layer.id == selectedLayerId && !textSelectionDetached) continue
                 val ts = layer.textState ?: continue
                 if (ts.text.isEmpty()) continue
                 if (!TextHitTest.isPickable(layer, byId)) continue
-                val measured = measuredSizes[layer.id] ?: TextRenderer.measure(ts, rect.width, "Teks")
-                val halfW = measured.widthPx * 0.5f * abs(ts.scaleX)
-                val halfH = measured.heightPx * 0.5f * abs(ts.scaleY)
-                val matrix = ts.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
-                withTransform({
-                    translate(matrix.centerX, matrix.centerY)
-                    rotate(degrees = ts.rotationDeg, pivot = androidx.compose.ui.geometry.Offset.Zero)
-                }) {
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.35f),
-                        topLeft = androidx.compose.ui.geometry.Offset(-halfW, -halfH),
-                        size = Size(halfW * 2f, halfH * 2f),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
+                val measured = measuredSizes[layer.id] ?: TextRenderer.measure(ts, doc.width.toFloat().coerceAtLeast(1f), "Teks")
+                val docScale = rect.width / doc.width.toFloat().coerceAtLeast(1f)
+                val halfW = measured.widthPx * 0.5f * docScale * abs(ts.scaleX)
+                val halfH = measured.heightPx * 0.5f * docScale * abs(ts.scaleY)
+                val ff = ts.freeform
+                if (ff != null) {
+                    val path = Path()
+                    val c0 = ff.cornerDoc(0)
+                    path.moveTo(rect.left + (c0.x / doc.width.toFloat().coerceAtLeast(1f)) * rect.width,
+                        rect.top + (c0.y / doc.height.toFloat().coerceAtLeast(1f)) * rect.height)
+                    for (i in 1..3) {
+                        val c = ff.cornerDoc(i)
+                        path.lineTo(rect.left + (c.x / doc.width.toFloat().coerceAtLeast(1f)) * rect.width,
+                            rect.top + (c.y / doc.height.toFloat().coerceAtLeast(1f)) * rect.height)
+                    }
+                    path.close()
+                    drawPath(path, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
+                } else {
+                    val matrix = ts.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
+                    withTransform({
+                        translate(matrix.centerX, matrix.centerY)
+                        rotate(degrees = ts.rotationDeg, pivot = androidx.compose.ui.geometry.Offset.Zero)
+                    }) {
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.35f),
+                            topLeft = androidx.compose.ui.geometry.Offset(-halfW, -halfH),
+                            size = Size(halfW * 2f, halfH * 2f),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
                 }
             }
         }

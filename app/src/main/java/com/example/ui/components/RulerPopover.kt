@@ -34,7 +34,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -540,6 +542,7 @@ private fun RulerColorRow(
     onToggle: () -> Unit,
     onSelectColor: (Int) -> Unit
 ) {
+    var showCustom by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier
@@ -594,6 +597,21 @@ private fun RulerColorRow(
                         }
                     }
                 }
+                Surface(
+                    modifier = Modifier.size(30.dp).clickable { showCustom = true },
+                    shape = CircleShape,
+                    color = StudioCard,
+                    border = BorderStroke(1.dp, AccentCoral)
+                ) {
+                    Box(contentAlignment = Alignment.Center) { Text("+", color = AccentIvory, style = MaterialTheme.typography.titleMedium) }
+                }
+            }
+            if (showCustom) {
+                TextColorPickerDialog(
+                    color = colorArgb,
+                    onColorChange = onSelectColor,
+                    onDismiss = { showCustom = false }
+                )
             }
         }
     }

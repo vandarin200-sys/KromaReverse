@@ -52,3 +52,6 @@ Belum terverifikasi detail.
 
 - [../README.md](../README.md)
 - [../render/README.md](../render/README.md)
+## Catatan Perubahan Terbaru (v1.2.35-fix)
+
+- TextHitTest, TextOutlinesOverlay, dan overlay teks diperbarui untuk hit-test dan tampilan kotak teks.

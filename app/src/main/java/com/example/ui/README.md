@@ -46,3 +46,6 @@ KromaViewModel sangat besar.
 - [../README.md](../README.md)
 - [../MainActivity.kt](../MainActivity.kt)
 - [components/README.md](components/README.md)
+## Catatan Perubahan Terbaru (v1.2.35-fix)
+
+- TextHitTest, TextOutlinesOverlay, dan overlay teks diperbarui untuk hit-test dan tampilan kotak teks.

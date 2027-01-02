@@ -116,6 +116,7 @@ fun GroupEditorDialog(
     var selectedColor by remember(editingGroup?.id) {
         mutableIntStateOf(editingGroup?.colorArgb ?: GroupAccentSwatches.first())
     }
+    var showColorPicker by remember { mutableStateOf(false) }
     val trimmed = nameText.trim()
     val valid = trimmed.isNotEmpty()
     val previewColor = Color(selectedColor)
@@ -179,38 +180,33 @@ fun GroupEditorDialog(
 
                 Text("Warna label", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
 
-                FlowRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GroupAccentSwatches.forEachIndexed { idx, argb ->
-                        val color = Color(argb)
-                        val active = selectedColor == argb
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                                .border(
-                                    width = if (active) 2.5.dp else 1.dp,
-                                    color = if (active) Color.White else StudioDivider,
-                                    shape = CircleShape
-                                )
-                                .clickable { selectedColor = argb }
-                                .testTag("group_color_swatch_$idx"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (active) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Warna dipilih",
-                                    tint = if (argb == 0xFFF4F4F1.toInt()) StudioBackdrop else Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedColor))
+                            .border(1.dp, StudioDivider, CircleShape)
+                            .clickable { showColorPicker = true }
+                    )
+                    Text(
+                        text = String.format("#%06X", selectedColor and 0xFFFFFF),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = InkPrimary
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TmActionChip(label = "Pilih warna", testTag = "group_color_picker_btn") { showColorPicker = true }
+                }
+
+                if (showColorPicker) {
+                    TextColorPickerDialog(
+                        color = selectedColor,
+                        onColorChange = { selectedColor = it },
+                        onDismiss = { showColorPicker = false }
+                    )
                 }
 
                 if (editingGroup != null && onDelete != null) {

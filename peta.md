@@ -301,3 +301,7 @@ Potensi bottleneck: rendering canvas pada UI thread untuk stroke aktif (LiveInk)
 
 - [README.md (root)](README.md)
 - [AGENTS.md](AGENTS.md)
+
+## Perubahan v1.2.35-fix
+
+- Perbaikan gestur, ketukan, keamanan simpan, kotak teks, hit-test freeform, dan unit test TextHitTest.

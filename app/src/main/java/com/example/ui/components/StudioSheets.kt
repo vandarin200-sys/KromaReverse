@@ -33,7 +33,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -90,6 +92,7 @@ fun CanvasSettingsSheet(
     onDismiss: () -> Unit
 ) {
     var customZoomText by remember(zoomPercent) { mutableStateOf(zoomPercent.toString()) }
+    var showWorkspaceColorPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -179,6 +182,36 @@ fun CanvasSettingsSheet(
                         Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = if (sel) InkPrimary else InkMuted)
                     }
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(appearance.workspaceColor))
+                        .border(1.dp, StudioDivider, CircleShape)
+                )
+                Text("Warna kustom", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    modifier = Modifier.clickable { showWorkspaceColorPicker = true },
+                    shape = RoundedCornerShape(8.dp),
+                    color = StudioCard,
+                    border = BorderStroke(1.dp, AccentCoral)
+                ) {
+                    Text("Pilih", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = AccentIvory, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (showWorkspaceColorPicker) {
+                TextColorPickerDialog(
+                    color = appearance.workspaceColor,
+                    onColorChange = { c -> onUpdateAppearance { it.copy(workspaceColor = c) } },
+                    onDismiss = { showWorkspaceColorPicker = false }
+                )
             }
 
             HorizontalDivider(color = StudioDivider)

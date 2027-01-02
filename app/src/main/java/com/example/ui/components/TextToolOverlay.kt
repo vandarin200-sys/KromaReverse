@@ -308,8 +308,9 @@ fun TextCanvasOverlay(
                     val downDoc = toDocScreen(down.position)
 
                     val measured = TextRenderer.measure(s, rect.width, fallbackPlaceholder = "Teks")
-                    val halfW = measured.widthPx * 0.5f
-                    val halfH = measured.heightPx * 0.5f
+                    val boxPadPx = with(density) { 6.dp.toPx() }
+                    val halfW = measured.widthPx * 0.5f + boxPadPx
+                    val halfH = measured.heightPx * 0.5f + boxPadPx
                     val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
 
                     // Tombol geser berada di bawah kotak, cermin dari tombol putar di atas.
@@ -347,7 +348,7 @@ fun TextCanvasOverlay(
                             }
                             if (activeCount >= 2) forwardToCanvas(ev, latestCanvasGestures)
                             val ch = ev.changes.firstOrNull { it.id == down.id }
-                            if (ch != null && activeCount == 1) {
+                            if (ch != null && activeCount == 1 && maxPointers == 1) {
                                 val delta = ch.position - lastPos
                                 totalMoved += delta.getDistance()
                                 lastPos = ch.position
@@ -406,9 +407,8 @@ fun TextCanvasOverlay(
                             if (pressedCount == 0) break
                             if (pressedCount >= 2) {
                                 abortedMultitouch = true
-                                // Jari kedua menyusul cepat: maksudnya mengatur canvas, batalkan geseran awal.
-                                val second = event.changes.maxOf { it.uptimeMillis }
-                                if (second - downAt < 250L) currentLocal = s
+                                // Jari kedua: selalu kembalikan ke state awal, jangan ada perubahan yang masuk undo.
+                                currentLocal = s
                                 latestCanvasGestures?.onStart?.invoke()
                                 var ev = event
                                 do {
@@ -592,8 +592,9 @@ fun TextCanvasOverlay(
         val scaledW = measuredW * abs(drawState.scaleX)
         val scaledH = measuredH * abs(drawState.scaleY)
         // Compute box corners & handles
-        val halfW = scaledW * 0.5f
-        val halfH = scaledH * 0.5f
+        val boxPadPx = 6.dp.toPx()
+        val halfW = scaledW * 0.5f + boxPadPx
+        val halfH = scaledH * 0.5f + boxPadPx
         val widthGap = 24.dp.toPx()
         val handleR = 13.dp.toPx()
         val isCompactBox = minOf(scaledW, scaledH) < 56.dp.toPx()

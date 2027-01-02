@@ -169,6 +169,7 @@ fun AppSettingsSheet(
         mutableStateOf<ToolVisibilityGroup?>(groupedToolEntries.firstOrNull()?.first)
     }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var showWorkspaceColorPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -438,6 +439,37 @@ private fun GeneralSettingsTab(
                     )
                 }
             }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(appearance.workspaceColor))
+                    .border(1.dp, StudioDivider, CircleShape)
+            )
+            Text("Warna kustom", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+            Spacer(Modifier.weight(1f))
+            Surface(
+                modifier = Modifier.clickable { showWorkspaceColorPicker = true },
+                shape = RoundedCornerShape(8.dp),
+                color = StudioCard,
+                border = BorderStroke(1.dp, AccentCoral)
+            ) {
+                Text("Pilih", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = AccentIvory, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (showWorkspaceColorPicker) {
+            TextColorPickerDialog(
+                color = appearance.workspaceColor,
+                onColorChange = { c -> onUpdateAppearance { it.copy(workspaceColor = c) } },
+                onDismiss = { showWorkspaceColorPicker = false }
+            )
         }
 
         HorizontalDivider(color = StudioDivider.copy(alpha = 0.5f))

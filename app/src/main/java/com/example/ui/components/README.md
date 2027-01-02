@@ -43,3 +43,6 @@ Banyak file; detail Belum terverifikasi.
 
 - [../README.md](../README.md)
 - [../../engine/README.md](../../engine/README.md)
+## Catatan Perubahan Terbaru (v1.2.35-fix)
+
+- TextHitTest, TextOutlinesOverlay, dan overlay teks diperbarui untuk hit-test dan tampilan kotak teks.

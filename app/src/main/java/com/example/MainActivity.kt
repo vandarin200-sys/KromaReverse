@@ -1166,6 +1166,15 @@ private fun KromaStudioScreen(
                                                 drawTextContent = true,
                                                 onTapOutside = { nx, ny -> vm.onTextTappedAt(nx, ny) }
                                             )
+                                            TextOutlinesOverlay(
+                                                doc = docForText,
+                                                selectedLayerId = state.selectedLayerId,
+                                                editingLayerId = state.activeTextEditor?.editingLayerId,
+                                                textSelectionDetached = state.textSelectionDetached,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform
+                                            )
                                         } else if (
                                             state.placementState == null &&
                                             state.freeTransform == null &&
@@ -1217,6 +1226,7 @@ private fun KromaStudioScreen(
                                                 doc = docForText,
                                                 selectedLayerId = state.selectedLayerId,
                                                 editingLayerId = state.activeTextEditor?.editingLayerId,
+                                                textSelectionDetached = state.textSelectionDetached,
                                                 zoom = canvasZoom,
                                                 panOffset = canvasPanOffset,
                                                 viewportTransform = viewportTransform
@@ -1481,6 +1491,7 @@ private fun KromaStudioScreen(
                                 onEndToneRetouch = vm::endToneRetouchStroke,
                                 onCancelToneRetouch = vm::cancelToneRetouchStroke,
                                 onTapText = vm::handleTextToolCanvasTap,
+                                onDoubleTapText = vm::handlePanTextDoubleTap,
                                 onTapFill = vm::floodFillAt,
                                 onCommitLassoFill = vm::lassoFillPolygon,
                                 onTapMagicSelect = vm::magicSelectAt,
@@ -1557,6 +1568,15 @@ private fun KromaStudioScreen(
                                                 }
                                             )
                                         }
+                                        TextOutlinesOverlay(
+                                            doc = docForText,
+                                            selectedLayerId = state.selectedLayerId,
+                                            editingLayerId = state.activeTextEditor?.editingLayerId,
+                                            textSelectionDetached = state.textSelectionDetached,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform
+                                        )
                                         val promptPt = state.pendingAddTextNorm
                                         if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
                                             AddTextPromptPill(

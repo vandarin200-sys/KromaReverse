@@ -3535,6 +3535,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             isAttachedToText && hitExisting != null -> {
                 if (hitExisting.id == currentSelectedText.id) {
                     editTextLayer(hitExisting.id)
+                } else if (state.activeTool == CanvasTool.TEXT) {
+                    // Pindah ke teks lain sekaligus membuka editor.
+                    onTextTapped(hitExisting.id)
                 } else {
                     _uiState.update {
                         it.copy(
@@ -3557,22 +3560,32 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
             }
             hitExisting != null -> {
-                // Re-attach the tapped text layer's dashed rectangle
-                _uiState.update {
-                    it.copy(
-                        selectedLayerId = hitExisting.id,
-                        textSelectionDetached = false,
-                        pendingAddTextNorm = null
-                    )
+                if (state.activeTool == CanvasTool.TEXT) {
+                    // Satu ketukan langsung membuka editor teks yang diketuk.
+                    onTextTapped(hitExisting.id)
+                } else {
+                    // Re-attach the tapped text layer's dashed rectangle
+                    _uiState.update {
+                        it.copy(
+                            selectedLayerId = hitExisting.id,
+                            textSelectionDetached = false,
+                            pendingAddTextNorm = null
+                        )
+                    }
                 }
             }
             else -> {
                 if (state.activeTool == CanvasTool.TEXT) {
-                    // Show floating "Tambah Teks" tooltip at tapped spot
-                    _uiState.update {
-                        it.copy(
-                            pendingAddTextNorm = TextScriptEngine.safeNormCenter(normX) to TextScriptEngine.safeNormCenter(normY)
-                        )
+                    if (state.pendingAddTextNorm != null) {
+                        // Ketuk kosong kedua kali: tutup tombol "Tambah Teks".
+                        dismissAddTextPrompt()
+                    } else {
+                        // Show floating "Tambah Teks" tooltip at tapped spot
+                        _uiState.update {
+                            it.copy(
+                                pendingAddTextNorm = TextScriptEngine.safeNormCenter(normX) to TextScriptEngine.safeNormCenter(normY)
+                            )
+                        }
                     }
                 } else {
                     _uiState.update {
@@ -3882,13 +3895,83 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     state.textManagement.lines.any { it.index == idx && !it.processed }
                 }
                 pendingCommitQueueLineIndex = newlyCompletedQueueLine
-                if (!unchanged) pushHistory(prevSnapshot, historyLabel)
-                warmProxyCache.put(nextDoc.id, composed)
-                rememberHistoryPreview(nextDoc, previewRenderKey(state), composed)
-                if (_uiState.value.document !== doc) {
+
+                // Jika dokumen berubah selama komposit, terapkan perubahan layer target ke dokumen TERBARU.
+                val latestDocAtCommit = _uiState.value.document
+                val docChangedDuringCommit = latestDocAtCommit != null && latestDocAtCommit !== doc
+
+                val targetLayerStillExists = if (existingIndex >= 0) {
+                    (latestDocAtCommit ?: doc).layers.any { it.id == targetId }
+                } else true
+
+                if (docChangedDuringCommit && existingIndex >= 0 && !targetLayerStillExists) {
+                    showHud("Layer teks sudah dihapus")
+                    _uiState.update { it.copy(activeTextEditor = null) }
                     return@launch
                 }
-                syncDocInState(nextDoc, markDirty = true) { s ->
+
+                val finalDoc: KromaDocument
+                val finalComposed: android.graphics.Bitmap
+                val finalHist: FloatArray
+                if (docChangedDuringCommit) {
+                    val baseDoc = latestDocAtCommit!!
+                    val rebuiltDoc = if (existingIndex >= 0) {
+                        baseDoc.copy(
+                            layers = baseDoc.layers.map { l ->
+                                if (l.id == targetId) {
+                                    l.copy(
+                                        name = layerName,
+                                        bitmap = null,
+                                        textState = editor.copy(editingLayerId = targetId),
+                                        visible = editor.visible
+                                    )
+                                } else l
+                            }
+                        )
+                    } else {
+                        val newState = editor.copy(id = editor.id, editingLayerId = targetId)
+                        val newLayer = LayerNode(
+                            id = targetId,
+                            name = layerName,
+                            kind = LayerKind.TYPE_LAYER,
+                            bitmap = null,
+                            textState = newState,
+                            blendMode = BlendMode.NORMAL,
+                            opacity = 1f,
+                            visible = newState.visible
+                        )
+                        val idx = baseDoc.layers.indexOfFirst { it.id == state.selectedLayerId }
+                        val nextLayers = baseDoc.layers.toMutableList()
+                        if (idx >= 0) nextLayers.add(idx + 1, newLayer) else nextLayers.add(newLayer)
+                        baseDoc.copy(layers = nextLayers)
+                    }
+                    val recomposed = withContext(Dispatchers.Default) {
+                        CompositorEngine.composite(
+                            doc = rebuiltDoc,
+                            lutCatalog = lutMap,
+                            maxDim = adaptiveBudget.previewMaxDimHq,
+                            showFallbackWireframe = wireframe,
+                            excludedLayerIds = emptySet(),
+                            maxPixels = adaptiveBudget.previewMaxPixelsHq
+                        )
+                    }
+                    val recomputedHist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(recomposed) }
+                    finalDoc = rebuiltDoc
+                    finalComposed = recomposed
+                    finalHist = recomputedHist
+                    if (!unchanged) pushHistory(prevSnapshot, historyLabel)
+                    warmProxyCache.put(finalDoc.id, finalComposed)
+                    rememberHistoryPreview(finalDoc, previewRenderKey(state), finalComposed)
+                } else {
+                    finalDoc = nextDoc
+                    finalComposed = composed
+                    finalHist = hist
+                    if (!unchanged) pushHistory(prevSnapshot, historyLabel)
+                    warmProxyCache.put(finalDoc.id, finalComposed)
+                    rememberHistoryPreview(finalDoc, previewRenderKey(state), finalComposed)
+                }
+
+                syncDocInState(finalDoc, markDirty = true) { s ->
                     s.copy(
                         activeTextEditor = null,
                         selectedLayerId = targetId,
@@ -3900,9 +3983,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         lastUsedFontWeight = editor.fontWeight,
                         lastUsedBold = editor.bold,
                         lastUsedItalic = editor.italic,
-                        renderedPreview = if (s.activeDocId == nextDoc.id) composed else s.renderedPreview,
-                        histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
-                        cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
+                        renderedPreview = if (s.activeDocId == finalDoc.id) finalComposed else s.renderedPreview,
+                        histogram = if (s.activeDocId == finalDoc.id) finalHist else s.histogram,
+                        cacheStatuses = s.cacheStatuses + (finalDoc.id to DocCacheStatus.READY),
                         isRendering = false
                     )
                 }
@@ -4874,9 +4957,32 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val lutMap = state.luts.associateBy { it.id }
                 val wireframe = state.showFallbackWireframe
+                val latestDocForTransform = _uiState.value.document
+                val layerStillExists = latestDocForTransform?.layers?.any { it.id == layerId } ?: doc.layers.any { it.id == layerId }
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
+                    return@launch
+                }
+                if (!layerStillExists) {
+                    showHud("Layer teks sudah dihapus")
+                    textTransformInitialDoc = null
+                    _uiState.update { it.copy(activeTextTransform = null, transformingTextLayerId = null) }
+                    return@launch
+                }
+                val finalDoc = if (latestDocForTransform != null && latestDocForTransform !== nextDoc) {
+                    latestDocForTransform.copy(
+                        layers = latestDocForTransform.layers.map { l ->
+                            if (l.id == layerId) {
+                                l.copy(
+                                    bitmap = null,
+                                    textState = updatedTs.copy(editingLayerId = layerId)
+                                )
+                            } else l
+                        }
+                    )
+                } else nextDoc
                 val composed = withContext(Dispatchers.Default) {
                     CompositorEngine.composite(
-                        doc = nextDoc,
+                        doc = finalDoc,
                         lutCatalog = lutMap,
                         maxDim = adaptiveBudget.previewMaxDimHq,
                         showFallbackWireframe = wireframe,
@@ -4888,18 +4994,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
                     return@launch
                 }
-                if (_uiState.value.document !== doc) {
-                    return@launch
-                }
                 textTransformInitialDoc = null
                 if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
-                warmProxyCache.put(nextDoc.id, composed)
-                rememberHistoryPreview(nextDoc, previewRenderKey(state), composed)
-                syncDocInState(nextDoc, markDirty = changed) { s ->
+                warmProxyCache.put(finalDoc.id, composed)
+                rememberHistoryPreview(finalDoc, previewRenderKey(state), composed)
+                syncDocInState(finalDoc, markDirty = changed) { s ->
                     s.copy(
                         activeTextTransform = null,
                         transformingTextLayerId = null,
-                        renderedPreview = if (s.activeDocId == nextDoc.id) composed else s.renderedPreview,
+                        renderedPreview = if (s.activeDocId == finalDoc.id) composed else s.renderedPreview,
                         histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
                         cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
                         isRendering = false

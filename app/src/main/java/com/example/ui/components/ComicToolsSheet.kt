@@ -27,7 +27,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -115,6 +117,7 @@ fun ComicToolsSheet(
     var bubbleStrokePx by remember { mutableFloatStateOf(5f) }
     var bubbleFillColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
     var bubbleStrokeColor by remember { mutableIntStateOf(0xFF111214.toInt()) }
+    var showFillColorPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -343,7 +346,23 @@ fun ComicToolsSheet(
                                     .clickable { bubbleFillColor = argb }
                             )
                         }
+                        Surface(
+                            modifier = Modifier.size(28.dp).clickable { showFillColorPicker = true },
+                            shape = CircleShape,
+                            color = StudioCard,
+                            border = BorderStroke(1.dp, AccentCoral)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) { Text("+", color = AccentIvory, style = MaterialTheme.typography.titleMedium) }
+                        }
                     }
+                }
+
+                if (showFillColorPicker) {
+                    TextColorPickerDialog(
+                        color = bubbleFillColor,
+                        onColorChange = { bubbleFillColor = it },
+                        onDismiss = { showFillColorPicker = false }
+                    )
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
