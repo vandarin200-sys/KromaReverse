@@ -1198,7 +1198,8 @@ private fun KromaStudioScreen(
                                             val isTransforming = selTextLayer != null &&
                                                 state.transformingTextLayerId == selTextLayer.id &&
                                                 activeTf != null
-                                            val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                            val overlayText = (if (isTransforming) activeTf else selTextLayer?.textState)
+                                                ?.copy(editingLayerId = selTextLayer?.id)
                                             if (selTextLayer != null && overlayText != null) {
                                                 TextCanvasOverlay(
                                                     canvasGestures = canvasGestures,
@@ -1547,7 +1548,8 @@ private fun KromaStudioScreen(
                                         val isTransforming = selTextLayer != null &&
                                             state.transformingTextLayerId == selTextLayer.id &&
                                             activeTf != null
-                                        val overlayText = if (isTransforming) activeTf else selTextLayer?.textState
+                                        val overlayText = (if (isTransforming) activeTf else selTextLayer?.textState)
+                                            ?.copy(editingLayerId = selTextLayer?.id)
                                         if (selTextLayer != null && overlayText != null) {
                                             TextCanvasOverlay(
                                                 canvasGestures = canvasGestures,

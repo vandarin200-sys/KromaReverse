@@ -171,6 +171,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -739,6 +742,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 cacheStatuses = nextStatuses,
                 document = doc,
                 renderedPreview = fastProxy ?: state.renderedPreview,
+                previewExcludedLayerIds = emptySet(),
                 selectedLayerId = doc.layers.firstOrNull { l -> l.id == state.selectedLayerId }?.id
                     ?: doc.layers.lastOrNull()?.id,
                 beforePreview = doc.referenceComposite,
@@ -758,6 +762,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (containsKey(key)) this else this + (key to default)
 
     init {
+        // Render ulang saat teks yang digambar overlay berganti (dipilih, dilepas, ganti alat).
+        viewModelScope.launch {
+            _uiState
+                .map { st -> st.activeDocId to st.document?.let { liveTextLayerId(st, it) } }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val doc = _uiState.value.document ?: return@collect
+                    scheduleRender(doc, immediate = true, quickPassFirst = true)
+                }
+        }
         BufferPool.configureMaxBytes(adaptiveBudget.maxBufferPoolBytes)
         com.example.engine.shader.CompositorEngine.configureLayerCache((adaptiveBudget.maxBufferPoolBytes * 3L).coerceIn(16L * 1024L * 1024L, 96L * 1024L * 1024L).toInt())
         configureBrushPreviewCacheBytes(adaptiveBudget.maxBrushCacheBytes)
@@ -977,6 +992,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 cacheStatuses = s.cacheStatuses - docId,
                 activeDocId = nextActive?.id,
                 document = nextActive,
+                previewExcludedLayerIds = emptySet(),
                 renderedPreview = nextActive?.let { warmProxyCache.get(it.id) ?: it.referenceComposite } ?: s.renderedPreview,
                 selectedLayerId = nextActive?.layers?.lastOrNull()?.id,
                 beforePreview = nextActive?.referenceComposite,
@@ -1516,7 +1532,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 strokeFrame.value = null
             }
             _uiState.update {
-                if (it.activeDocId == doc.id) it.copy(renderedPreview = cached) else it
+                if (it.activeDocId == doc.id) it.copy(renderedPreview = cached, previewExcludedLayerIds = emptySet()) else it
             }
         }
         scheduleRender(doc, immediate = true, quickPassFirst = cached == null, isHistoryStep = true)
@@ -1560,6 +1576,31 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         scheduleRender(doc, immediate = true, isLivePreview = true)
     }
 
+    /**
+     * Layer teks terpilih yang digambar langsung oleh TextCanvasOverlay. Layer ini dikeluarkan
+     * dari composite sejak dipilih, sehingga geser/putar/skala tidak menunggu render ulang.
+     * Hanya untuk teks polos: efek, mask, blend, atau clipping tetap harus lewat composite.
+     */
+    private fun liveTextLayerId(state: KromaUiState, doc: KromaDocument): String? {
+        if (state.activeTool != CanvasTool.TEXT && state.activeTool != CanvasTool.PAN) return null
+        if (state.textSelectionDetached || state.activeTextEditor != null) return null
+        if (state.freeTransform != null || state.placementState != null) return null
+        val index = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
+        val layer = doc.layers.getOrNull(index) ?: return null
+        val ts = layer.textState ?: return null
+        if (layer.kind != LayerKind.TYPE_LAYER || ts.text.isEmpty() || ts.freeform != null) return null
+        val byId = doc.layers.associateBy { it.id }
+        if (!TextHitTest.isPickable(layer, byId)) return null
+        val parents = generateSequence(layer.parentId?.let { byId[it] }) { p -> p.parentId?.let { byId[it] } }
+        val plain = (sequenceOf(layer) + parents).all {
+            it.opacity >= 0.999f && it.fill >= 0.999f && it.mask == null && !it.clippedToBelow &&
+                it.style == com.example.engine.model.LayerStyleSpec() &&
+                (it.blendMode == BlendMode.NORMAL || it.kind == LayerKind.GROUP)
+        }
+        val hasClippedAbove = doc.layers.getOrNull(index + 1)?.clippedToBelow == true
+        return if (plain && !hasClippedAbove) layer.id else null
+    }
+
     private fun scheduleRender(
         doc: KromaDocument,
         immediate: Boolean = false,
@@ -1587,11 +1628,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val lutMap = _uiState.value.luts.associateBy { it.id }
                 val wireframe = _uiState.value.showFallbackWireframe
                 val curState = _uiState.value
-                val excludedIds = excludedOverride ?: setOfNotNull(
+                val baseExcludedIds = excludedOverride ?: setOfNotNull(
                     curState.activeTextEditor?.editingLayerId,
                     curState.transformingTextLayerId,
                     curState.freeTransform?.takeIf { it.docId == doc.id }?.layerId
                 )
+                val excludedIds = baseExcludedIds + setOfNotNull(liveTextLayerId(curState, doc))
                 // Hasil akhir memakai batas piksel saja (bukan batas sisi terpanjang) supaya seluruh
                 // anggaran memori terpakai dan goresan tetap tajam setelah dilepas.
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else maxOf(doc.width, doc.height)
