@@ -89,16 +89,13 @@ fun TextStyleHubTab(
     activeText: TextBoxState,
     callbacks: TextManagementCallbacks
 ) {
-    // Prefix dan Text Style digabung menjadi satu fitur: keduanya ditampilkan
-    // berurutan dalam satu layar, tanpa pemisahan tab.
+    // Prefix digabung ke Gaya Teks: pengaturan prefix dilakukan di editor gaya (field Prefix).
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "Prefix & Gaya Teks",
+            text = "Gaya Teks (termasuk Prefix)",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             color = InkPrimary
         )
-        PrefixManagementTab(tm = tm, callbacks = callbacks)
-        HorizontalDivider(color = StudioDivider)
         TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
     }
 }
