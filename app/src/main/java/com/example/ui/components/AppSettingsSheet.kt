@@ -169,7 +169,6 @@ fun AppSettingsSheet(
         mutableStateOf<ToolVisibilityGroup?>(groupedToolEntries.firstOrNull()?.first)
     }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
-    var showWorkspaceColorPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -394,6 +393,7 @@ private fun GeneralSettingsTab(
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
     onResetLayout: () -> Unit
 ) {
+    var showWorkspaceColorPicker by remember { mutableStateOf(false) }
     // Card 1: Workspace & Backdrop
     SettingsCard(
         icon = Icons.Rounded.Palette,

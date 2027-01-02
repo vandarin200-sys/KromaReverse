@@ -867,13 +867,13 @@ fun CanvasViewport(
 
                             if (multiTouchTransformEngaged) {
                                 if (!canvasGestureStarted) {
-                                    canvasGestures?.onStart?.invoke()
+                                    gestureController?.onStart?.invoke()
                                     canvasGestureStarted = true
                                 }
                                 if (!isInteracting) isInteracting = true
-                                if (canvasGestures != null) {
+                                if (gestureController != null) {
                                     // Gunakan jalur transformasi yang sama dengan overlay teks.
-                                    canvasGestures.onTransform.invoke(centroid, p, z, r)
+                                    gestureController.onTransform.invoke(centroid, p, z, r)
                                     totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(r) * 4f
                                     event.changes.forEach { it.consume() }
                                 } else {
