@@ -329,6 +329,9 @@ fun TextCanvasOverlay(
                         boxHitPadPx = boxHitPad
                     )
                     if (mode == TextTransformHandle.NONE) {
+                        // Konsumsi sentuhan awal agar CanvasViewport di bawah tidak menangani gestur yang sama
+                        // (terutama rotasi/pinch dua jari) dan menyebabkan gerakan ganda/patah-patah.
+                        down.consume()
                         val outsideHandler = latestOnTapOutside
                         val downTime = System.currentTimeMillis()
                         var totalMoved = 0f
@@ -353,6 +356,7 @@ fun TextCanvasOverlay(
                                     latestCanvasGestures?.onStart?.invoke()
                                 }
                                 if (panStarted) {
+                                    ch.consume()
                                     latestCanvasGestures?.onTransform?.invoke(down.position, delta, 1f, 0f)
                                 }
                             }
@@ -366,8 +370,9 @@ fun TextCanvasOverlay(
                         }
                         return@awaitEachGesture
                     }
+                    // Konsumsi sentuhan awal untuk semua handle agar canvas di bawah tidak ikut menangani gestur.
+                    down.consume()
                     if (mode != TextTransformHandle.MOVE || onMoveButton) {
-                        down.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
 
