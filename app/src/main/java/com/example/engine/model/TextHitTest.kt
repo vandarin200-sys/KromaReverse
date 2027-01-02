@@ -25,7 +25,8 @@ object TextHitTest {
         return true
     }
 
-    fun topTextAt(doc: KromaDocument, x: Float, y: Float, padPx: Float): LayerNode? {
+    /** Layer non-grup dari bawah ke atas, sama dengan urutan gambar di compositor. */
+    fun paintOrder(doc: KromaDocument): List<LayerNode> {
         val byId = doc.layers.associateBy { it.id }
         val ordered = mutableListOf<LayerNode>()
 
@@ -46,6 +47,12 @@ object TextHitTest {
             }
         }
         visit(null)
+        return ordered
+    }
+
+    fun topTextAt(doc: KromaDocument, x: Float, y: Float, padPx: Float): LayerNode? {
+        val byId = doc.layers.associateBy { it.id }
+        val ordered = paintOrder(doc)
 
         val docW = doc.width.toFloat().coerceAtLeast(1f)
         val docH = doc.height.toFloat().coerceAtLeast(1f)

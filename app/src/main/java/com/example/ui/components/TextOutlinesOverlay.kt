@@ -28,6 +28,7 @@ fun TextOutlinesOverlay(
     editingLayerId: String?,
     textSelectionDetached: Boolean = false,
     previewExcludedLayerIds: Set<String> = emptySet(),
+    editorActive: Boolean = false,
     zoom: Float,
     panOffset: androidx.compose.ui.geometry.Offset,
     viewportTransform: com.example.engine.model.CanvasViewportTransform,
@@ -40,6 +41,23 @@ fun TextOutlinesOverlay(
         }
     }
     val byId = remember(doc.layers) { doc.layers.associateBy { it.id } }
+    val paintOrder = remember(doc.layers) { TextHitTest.paintOrder(doc) }
+    // Rekam sekali per perubahan layer; per frame cukup memutar ulang, tanpa layout teks lagi.
+    val pictures = remember(doc.layers, doc.width, doc.height, previewExcludedLayerIds) {
+        paintOrder.filter { it.id in previewExcludedLayerIds && it.textState != null }.associate { layer ->
+            val ts = layer.textState!!
+            val picture = android.graphics.Picture()
+            TextRenderer.drawTextBox(
+                canvas = picture.beginRecording(doc.width.coerceAtLeast(1), doc.height.coerceAtLeast(1)),
+                state = ts,
+                centerX = ts.centerNormX * doc.width,
+                centerY = ts.centerNormY * doc.height,
+                refWidthPx = doc.width.toFloat().coerceAtLeast(1f)
+            )
+            picture.endRecording()
+            layer.id to picture
+        }
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val vpW = size.width
@@ -73,6 +91,24 @@ fun TextOutlinesOverlay(
         withTransform({
             if (abs(canvasRot) > 0.02f) rotate(degrees = canvasRot, pivot = rect.center)
         }) {
+            // Teks yang tidak ada di composite dan tidak sedang digambar TextCanvasOverlay.
+            val drawnByCanvasOverlay = when {
+                editorActive -> editingLayerId
+                textSelectionDetached -> null
+                else -> selectedLayerId
+            }
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                for (layer in paintOrder) {
+                    if (layer.id == drawnByCanvasOverlay || !layer.visible) continue
+                    val picture = pictures[layer.id] ?: continue
+                    native.save()
+                    native.translate(rect.left, rect.top)
+                    native.scale(rect.width / doc.width.coerceAtLeast(1), rect.height / doc.height.coerceAtLeast(1))
+                    native.drawPicture(picture)
+                    native.restore()
+                }
+            }
             for (layer in doc.layers) {
                 if (layer.kind != LayerKind.TYPE_LAYER) continue
                 if (!layer.visible || layer.locked) continue
@@ -102,18 +138,6 @@ fun TextOutlinesOverlay(
                     val matrix = ts.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
                     val renderScale = (doc.width.toFloat().coerceAtLeast(1f) / 960f).coerceAtLeast(0.05f)
                     val baselineShiftScreen = ts.baselineShiftPx * renderScale * docScale
-                    // Composite belum memuat layer ini: gambar teksnya agar tidak sempat hilang.
-                    if (layer.id in previewExcludedLayerIds) {
-                        drawIntoCanvas { canvas ->
-                            TextRenderer.drawTextBox(
-                                canvas = canvas.nativeCanvas,
-                                state = ts,
-                                centerX = matrix.centerX,
-                                centerY = rect.top + ts.centerNormY * rect.height,
-                                refWidthPx = rect.width
-                            )
-                        }
-                    }
                     withTransform({
                         translate(matrix.centerX, matrix.centerY + baselineShiftScreen)
                         rotate(degrees = ts.rotationDeg, pivot = androidx.compose.ui.geometry.Offset.Zero)

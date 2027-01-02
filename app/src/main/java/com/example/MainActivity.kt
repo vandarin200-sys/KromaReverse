@@ -1154,6 +1154,17 @@ private fun KromaStudioScreen(
                                     val docForText = state.document
                                     if (docForText != null) {
                                         if (textEd != null) {
+                                            TextOutlinesOverlay(
+                                                doc = docForText,
+                                                selectedLayerId = state.selectedLayerId,
+                                                editingLayerId = state.activeTextEditor?.editingLayerId,
+                                                textSelectionDetached = state.textSelectionDetached,
+                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
+                                                editorActive = state.activeTextEditor != null,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform
+                                            )
                                             TextCanvasOverlay(
                                                 canvasGestures = canvasGestures,
                                                 state = textEd,
@@ -1167,21 +1178,22 @@ private fun KromaStudioScreen(
                                                 previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                 onTapOutside = { nx, ny -> vm.onTextTappedAt(nx, ny) }
                                             )
+                                        } else if (
+                                            state.placementState == null &&
+                                            state.freeTransform == null &&
+                                            (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
+                                        ) {
                                             TextOutlinesOverlay(
                                                 doc = docForText,
                                                 selectedLayerId = state.selectedLayerId,
                                                 editingLayerId = state.activeTextEditor?.editingLayerId,
                                                 textSelectionDetached = state.textSelectionDetached,
                                                 previewExcludedLayerIds = state.previewExcludedLayerIds,
+                                                editorActive = state.activeTextEditor != null,
                                                 zoom = canvasZoom,
                                                 panOffset = canvasPanOffset,
                                                 viewportTransform = viewportTransform
                                             )
-                                        } else if (
-                                            state.placementState == null &&
-                                            state.freeTransform == null &&
-                                            (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
-                                        ) {
                                             val selTextLayer = if (state.textSelectionDetached) {
                                                 null
                                             } else {
@@ -1226,16 +1238,6 @@ private fun KromaStudioScreen(
                                                     }
                                                 )
                                             }
-                                            TextOutlinesOverlay(
-                                                doc = docForText,
-                                                selectedLayerId = state.selectedLayerId,
-                                                editingLayerId = state.activeTextEditor?.editingLayerId,
-                                                textSelectionDetached = state.textSelectionDetached,
-                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
-                                                zoom = canvasZoom,
-                                                panOffset = canvasPanOffset,
-                                                viewportTransform = viewportTransform
-                                            )
                                             val promptPt = state.pendingAddTextNorm
                                             if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
                                                 AddTextPromptPill(
@@ -1514,6 +1516,17 @@ private fun KromaStudioScreen(
                                 val docForText = state.document
                                 if (docForText != null) {
                                     if (textEd != null) {
+                                        TextOutlinesOverlay(
+                                            doc = docForText,
+                                            selectedLayerId = state.selectedLayerId,
+                                            editingLayerId = textEd.editingLayerId,
+                                            textSelectionDetached = state.textSelectionDetached,
+                                            previewExcludedLayerIds = state.previewExcludedLayerIds,
+                                            editorActive = true,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform
+                                        )
                                         TextCanvasOverlay(
                                             canvasGestures = canvasGestures,
                                             state = textEd,
@@ -1532,6 +1545,17 @@ private fun KromaStudioScreen(
                                         state.freeTransform == null &&
                                         (state.activeTool == CanvasTool.TEXT || state.activeTool == CanvasTool.PAN)
                                     ) {
+                                        TextOutlinesOverlay(
+                                            doc = docForText,
+                                            selectedLayerId = state.selectedLayerId,
+                                            editingLayerId = state.activeTextEditor?.editingLayerId,
+                                            textSelectionDetached = state.textSelectionDetached,
+                                            previewExcludedLayerIds = state.previewExcludedLayerIds,
+                                            editorActive = state.activeTextEditor != null,
+                                            zoom = canvasZoom,
+                                            panOffset = canvasPanOffset,
+                                            viewportTransform = viewportTransform
+                                        )
                                         val selTextLayer = if (state.textSelectionDetached) {
                                             null
                                         } else {
@@ -1576,16 +1600,6 @@ private fun KromaStudioScreen(
                                                 }
                                             )
                                         }
-                                        TextOutlinesOverlay(
-                                            doc = docForText,
-                                            selectedLayerId = state.selectedLayerId,
-                                            editingLayerId = state.activeTextEditor?.editingLayerId,
-                                            textSelectionDetached = state.textSelectionDetached,
-                                            previewExcludedLayerIds = state.previewExcludedLayerIds,
-                                            zoom = canvasZoom,
-                                            panOffset = canvasPanOffset,
-                                            viewportTransform = viewportTransform
-                                        )
                                         val promptPt = state.pendingAddTextNorm
                                         if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
                                             AddTextPromptPill(

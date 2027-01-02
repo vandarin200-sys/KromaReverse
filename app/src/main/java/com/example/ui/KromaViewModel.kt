@@ -762,10 +762,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (containsKey(key)) this else this + (key to default)
 
     init {
-        // Render ulang saat teks yang digambar overlay berganti (dipilih, dilepas, ganti alat).
+        // Render ulang saat kumpulan teks yang digambar overlay berubah (ganti alat, layer).
         viewModelScope.launch {
             _uiState
-                .map { st -> st.activeDocId to st.document?.let { liveTextLayerId(st, it) } }
+                .map { st -> st.activeDocId to st.document?.let { liveTextLayerIds(st, it) } }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -924,7 +924,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val prevState = _uiState.value
             val prevDoc = prevState.document
             val prevDirty = prevDoc != null && prevState.dirtyFlags[prevDoc.id] == true
-            val prevPreview = prevState.renderedPreview
+            val prevPreview = fullPreview(prevState)
             if (prevDoc != null && prevDoc.id != record.id && prevDirty) {
                 sessionDocCache[prevDoc.id] = prevDoc
                 val savedProjects = withContext(Dispatchers.IO) {
@@ -964,7 +964,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (targetIdx < 0) return
         val closingDoc = state.openDocuments[targetIdx]
         val isDirty = state.dirtyFlags[docId] == true
-        val preview = if (state.activeDocId == docId) state.renderedPreview else closingDoc.referenceComposite
+        val preview = if (state.activeDocId == docId) fullPreview(state) else closingDoc.referenceComposite
 
         if (state.openDocuments.size <= 1) {
             returnToHome()
@@ -1085,7 +1085,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.currentScreen == AppScreen.HOME) return
         val activeDoc = state.document
-        val activePreview = state.renderedPreview
+        val activePreview = fullPreview(state)
         val savedIdsAtExit = state.recentProjects.mapTo(HashSet()) { it.id }
         val candidatesAtExit = (state.openDocuments + listOfNotNull(activeDoc)).distinctBy { it.id }
         val pendingSaveDocs = candidatesAtExit.filter { d ->
@@ -1121,7 +1121,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 for (d in docsToSave) {
                     val preview = if (d.id == activeDoc?.id) {
                         activePreview?.takeIf { !it.isRecycled }
-                            ?: latest.renderedPreview?.takeIf { !it.isRecycled }
+                            ?: fullPreview(latest)
                             ?: d.referenceComposite?.takeIf { !it.isRecycled }
                     } else {
                         d.referenceComposite?.takeIf { !it.isRecycled }
@@ -1294,7 +1294,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: sessionDocCache[docId]
                 ?: return@launch
             val preview = if (snapshot.activeDocId == docId) {
-                snapshot.renderedPreview?.takeIf { !it.isRecycled }
+                fullPreview(snapshot)
             } else {
                 doc.referenceComposite?.takeIf { !it.isRecycled }
             }
@@ -1324,7 +1324,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val latest = current.openDocuments.firstOrNull { it.id == doc.id }
                     ?: current.document?.takeIf { it.id == doc.id }
                     ?: doc
-                val preview = if (current.activeDocId == doc.id) current.renderedPreview else latest.referenceComposite
+                val preview = if (current.activeDocId == doc.id) fullPreview(current) else latest.referenceComposite
                 val updated = ProjectRepository.saveSnapshot(getApplication(), latest, preview?.takeIf { !it.isRecycled })
                 withContext(Dispatchers.Main) {
                     _uiState.update { it.copy(recentProjects = updated) }
@@ -1577,28 +1577,77 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Layer teks terpilih yang digambar langsung oleh TextCanvasOverlay. Layer ini dikeluarkan
-     * dari composite sejak dipilih, sehingga geser/putar/skala tidak menunggu render ulang.
-     * Hanya untuk teks polos: efek, mask, blend, atau clipping tetap harus lewat composite.
+     * Layer teks yang digambar oleh overlay, bukan composite, selama alat Teks/Pan aktif.
+     * Hanya deretan teks polos paling atas (agar urutan tumpukan tidak berubah), dibatasi
+     * [MAX_LIVE_TEXT_LAYERS], ditambah teks yang sedang dipilih. Dengan begitu memilih dan
+     * menggeser teks tidak memerlukan render ulang.
      */
-    private fun liveTextLayerId(state: KromaUiState, doc: KromaDocument): String? {
-        if (state.activeTool != CanvasTool.TEXT && state.activeTool != CanvasTool.PAN) return null
-        if (state.textSelectionDetached || state.activeTextEditor != null) return null
-        if (state.freeTransform != null || state.placementState != null) return null
-        val index = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
-        val layer = doc.layers.getOrNull(index) ?: return null
-        val ts = layer.textState ?: return null
-        if (layer.kind != LayerKind.TYPE_LAYER || ts.text.isEmpty() || ts.freeform != null) return null
+    private fun liveTextLayerIds(state: KromaUiState, doc: KromaDocument): Set<String> {
+        if (state.activeTool != CanvasTool.TEXT && state.activeTool != CanvasTool.PAN) return emptySet()
+        if (state.freeTransform != null || state.placementState != null) return emptySet()
         val byId = doc.layers.associateBy { it.id }
-        if (!TextHitTest.isPickable(layer, byId)) return null
-        val parents = generateSequence(layer.parentId?.let { byId[it] }) { p -> p.parentId?.let { byId[it] } }
-        val plain = (sequenceOf(layer) + parents).all {
-            it.opacity >= 0.999f && it.fill >= 0.999f && it.mask == null && !it.clippedToBelow &&
-                it.style == com.example.engine.model.LayerStyleSpec() &&
-                (it.blendMode == BlendMode.NORMAL || it.kind == LayerKind.GROUP)
+        fun chain(layer: LayerNode) = generateSequence(layer) { l -> l.parentId?.let { byId[it] } }.take(32)
+        val clippedBases = doc.layers.zipWithNext().filter { it.second.clippedToBelow }.mapTo(HashSet()) { it.first.id }
+
+        fun isPlainText(layer: LayerNode): Boolean {
+            val ts = layer.textState ?: return false
+            if (layer.kind != LayerKind.TYPE_LAYER || ts.text.isEmpty() || ts.freeform != null) return false
+            if (!ts.visible || ts.opacity < 0.996f || layer.id in clippedBases) return false
+            // Warp mengalokasikan bitmap setiap digambar, jadi tetap lewat composite.
+            if (com.example.engine.shader.TextWarpEngine.isActive(
+                    style = ts.warpStyle,
+                    bend = ts.warpBend,
+                    horizontalDistort = ts.warpHorizontalDistort,
+                    verticalDistort = ts.warpVerticalDistort
+                )
+            ) return false
+            if (!TextHitTest.isPickable(layer, byId)) return false
+            return chain(layer).all {
+                it.opacity >= 0.999f && it.fill >= 0.999f && it.mask == null && !it.clippedToBelow &&
+                    it.style == com.example.engine.model.LayerStyleSpec() &&
+                    (it.blendMode == BlendMode.NORMAL || it.kind == LayerKind.GROUP)
+            }
         }
-        val hasClippedAbove = doc.layers.getOrNull(index + 1)?.clippedToBelow == true
-        return if (plain && !hasClippedAbove) layer.id else null
+
+        val live = LinkedHashSet<String>()
+        if (!state.textSelectionDetached) {
+            doc.layers.firstOrNull { it.id == state.selectedLayerId }?.takeIf(::isPlainText)?.let { live += it.id }
+        }
+        for (layer in TextHitTest.paintOrder(doc).asReversed()) {
+            if (live.size >= MAX_LIVE_TEXT_LAYERS) break
+            if (chain(layer).any { !it.visible }) continue
+            if (!isPlainText(layer)) break
+            live += layer.id
+        }
+        return live
+    }
+
+    /**
+     * Pratinjau lengkap untuk thumbnail, fill, magic select, dsb.: teks yang sedang digambar
+     * overlay ditempelkan kembali ke salinan [KromaUiState.renderedPreview].
+     */
+    private fun fullPreview(state: KromaUiState): Bitmap? {
+        val base = state.renderedPreview?.takeIf { !it.isRecycled } ?: return null
+        val hidden = state.document?.let { TextHitTest.paintOrder(it) }.orEmpty()
+            .filter { it.id in state.previewExcludedLayerIds && it.visible && it.textState != null }
+        if (hidden.isEmpty()) return base
+        return try {
+            val copy = base.copy(Bitmap.Config.ARGB_8888, true) ?: return base
+            val canvas = android.graphics.Canvas(copy)
+            for (layer in hidden) {
+                val ts = layer.textState ?: continue
+                com.example.engine.shader.TextRenderer.drawTextBox(
+                    canvas = canvas,
+                    state = ts,
+                    centerX = ts.centerNormX * copy.width,
+                    centerY = ts.centerNormY * copy.height,
+                    refWidthPx = copy.width.toFloat()
+                )
+            }
+            copy
+        } catch (e: OutOfMemoryError) {
+            base
+        }
     }
 
     private fun scheduleRender(
@@ -1633,7 +1682,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     curState.transformingTextLayerId,
                     curState.freeTransform?.takeIf { it.docId == doc.id }?.layerId
                 )
-                val excludedIds = baseExcludedIds + setOfNotNull(liveTextLayerId(curState, doc))
+                val excludedIds = baseExcludedIds + liveTextLayerIds(curState, doc)
                 // Hasil akhir memakai batas piksel saja (bukan batas sisi terpanjang) supaya seluruh
                 // anggaran memori terpakai dan goresan tetap tajam setelah dilepas.
                 val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else maxOf(doc.width, doc.height)
@@ -4942,7 +4991,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun runPixelDiffValidation() {
         val state = _uiState.value
         val doc = state.document ?: return
-        val rendered = state.renderedPreview ?: return
+        val rendered = fullPreview(state) ?: return
         val ref = doc.referenceComposite ?: return
         viewModelScope.launch {
             val metrics = withContext(Dispatchers.Default) {
@@ -8161,7 +8210,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val targetRaster = selected?.takeIf { it.kind == LayerKind.RASTER && it.bitmap != null && !it.bitmap.isRecycled }
-        val refBmp = state.renderedPreview?.takeIf { !it.isRecycled }
+        val refBmp = fullPreview(state)
         val fillColor = state.activeBrushColor
         rememberUsedColor(fillColor)
         val fillOpacity = state.activeBrushOpacity
@@ -8202,7 +8251,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun magicSelectAt(normX: Float, normY: Float) {
         val state = _uiState.value
-        val source = state.renderedPreview?.takeIf { !it.isRecycled }
+        val source = fullPreview(state)
             ?: state.document?.layers?.lastOrNull { it.kind == LayerKind.RASTER && it.bitmap != null && !it.bitmap.isRecycled }?.bitmap
             ?: return
         val tolerance = state.selectionTolerance
@@ -9307,7 +9356,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun snapshotCanvasToReference() {
-        val src = _uiState.value.renderedPreview?.takeIf { !it.isRecycled }
+        val src = fullPreview(_uiState.value)
         if (src == null) {
             showHud("Kanvas belum siap disalin ke referensi")
             return
@@ -9356,7 +9405,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val frames = if (docId != null) {
             val list = timelapseByDoc.getOrPut(docId) { mutableListOf() }
             if (list.isEmpty()) {
-                state.renderedPreview?.takeIf { !it.isRecycled }?.let { bmp ->
+                fullPreview(state)?.let { bmp ->
                     val maxDim = 320
                     val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
                     val scale = (maxDim.toFloat() / longest).coerceAtMost(1f)
@@ -9409,6 +9458,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }.getOrNull()
 
     companion object {
+        private const val MAX_LIVE_TEXT_LAYERS = 60
         private const val TEXT_PREFS_NAME = "kroma_text_prefs"
         private const val PREF_FONT_OPTION = "last_font_option"
         private const val PREF_CUSTOM_FONT_ID = "last_custom_font_id"

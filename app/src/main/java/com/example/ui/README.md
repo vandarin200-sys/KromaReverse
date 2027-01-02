@@ -50,4 +50,4 @@ KromaViewModel sangat besar.
 
 - TextHitTest, TextOutlinesOverlay, dan overlay teks diperbarui untuk hit-test dan tampilan kotak teks.
 - Commit editor dan transform teks langsung diterapkan; composite dirender di belakang dan overlay menggambar teks sementara. Ketuk area kosong menutup editor dan melepas seleksi.
-- Teks polos yang terpilih dikeluarkan dari composite dan digambar langsung oleh TextCanvasOverlay agar geser/putar/skala tanpa jeda.
+- Selama alat Teks/Pan, deretan teks polos teratas (maks. 60) dikeluarkan dari composite dan digambar overlay agar geser/putar/skala tanpa jeda.
