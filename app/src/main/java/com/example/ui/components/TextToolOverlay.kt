@@ -300,11 +300,18 @@ fun TextCanvasOverlay(
                     }
                     val downDoc = toDocScreen(down.position)
 
-                    val measured = TextRenderer.measure(s, rect.width, fallbackPlaceholder = "Teks")
+                    val docW = docWidth.toFloat().coerceAtLeast(1f)
+                    val docScale = rect.width / docW
+                    val measuredDoc = TextRenderer.measure(s, docW, fallbackPlaceholder = "Teks")
+                    val measuredW = measuredDoc.widthPx * docScale
+                    val measuredH = measuredDoc.heightPx * docScale
                     val boxPadPx = with(density) { 6.dp.toPx() + if (s.italic) 4.dp.toPx() else 0f }
-                    val halfW = measured.widthPx * 0.5f + boxPadPx
-                    val halfH = measured.heightPx * 0.5f + boxPadPx
+                    val halfW = measuredW * 0.5f + boxPadPx / abs(s.scaleX).coerceAtLeast(0.05f)
+                    val halfH = measuredH * 0.5f + boxPadPx / abs(s.scaleY).coerceAtLeast(0.05f)
+                    val renderScale = (docW / 960f).coerceAtLeast(0.05f)
+                    val baselineShiftScreen = s.baselineShiftPx * renderScale * docScale
                     val matrix = s.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
+                        .copy(centerY = rect.top + s.centerNormY * rect.height + baselineShiftScreen)
 
                     // Tombol geser berada di bawah kotak, cermin dari tombol putar di atas.
                     val rotatePoint = matrix.rotateHandlePoint(halfH, stemLen)
@@ -380,7 +387,7 @@ fun TextCanvasOverlay(
                     val startScaleX = s.scaleX
                     val startScaleY = s.scaleY
                     // Start from the box width that is actually visible so the handle follows the finger 1:1
-                    val startWidthNorm = measured.widthPx / rect.width
+                    val startWidthNorm = measuredW / rect.width
                     val startCenterX = s.centerNormX
                     val startCenterY = s.centerNormY
                     val startDown = downDoc
@@ -558,6 +565,11 @@ fun TextCanvasOverlay(
             )
         }
 
+        val docW = docWidth.toFloat().coerceAtLeast(1f)
+        val docScale = rect.width / docW
+        val renderScale = (docW / 960f).coerceAtLeast(0.05f)
+        val boxCy = cy + drawState.baselineShiftPx * renderScale * docScale
+
         // Single authoritative live render via shared TextRenderer (Translate * Rotate * Scale)
         // In idle post-commit transform selection mode, skip glyph drawing to prevent duplication with renderedPreview.
         var measuredW = 0f
@@ -576,9 +588,9 @@ fun TextCanvasOverlay(
                 measuredH = m.heightPx
             }
         } else {
-            val m = TextRenderer.measure(drawState, rect.width, fallbackPlaceholder = "Teks")
-            measuredW = m.widthPx
-            measuredH = m.heightPx
+            val m = TextRenderer.measure(drawState, docW, fallbackPlaceholder = "Teks")
+            measuredW = m.widthPx * docScale
+            measuredH = m.heightPx * docScale
         }
 
         // Scaled extents in the rotated local frame (keeps handle circles crisp & un-stretched!)
@@ -594,19 +606,19 @@ fun TextCanvasOverlay(
         val cornerR = if (isCompactBox) 4.2.dp.toPx() else 6.dp.toPx()
 
         withTransform({
-            translate(cx, cy)
+            translate(cx, boxCy)
             rotate(degrees = drawState.rotationDeg, pivot = Offset.Zero)
         }) {
             drawRect(
                 color = Color.White.copy(alpha = 0.88f),
                 topLeft = Offset(-halfW, -halfH),
-                size = Size(scaledW, scaledH),
+                size = Size(halfW * 2f, halfH * 2f),
                 style = Stroke(width = 1.5.dp.toPx())
             )
             drawRect(
                 color = if (snapAngle || activeHandle != TextTransformHandle.NONE) AccentIvory else AccentCoral,
                 topLeft = Offset(-halfW, -halfH),
-                size = Size(scaledW, scaledH),
+                size = Size(halfW * 2f, halfH * 2f),
                 style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashEffect)
             )
 
@@ -707,7 +719,7 @@ fun TextCanvasOverlay(
                 val padX = 8.dp.toPx()
                 val bh = 22.dp.toPx()
                 val bx = cx
-                val by = (cy - halfH - stemLen - 26.dp.toPx()).coerceAtLeast(bh)
+                val by = (boxCy - halfH - stemLen - 26.dp.toPx()).coerceAtLeast(bh)
                 badgeRect.set(bx - tw * 0.5f - padX, by - bh * 0.5f, bx + tw * 0.5f + padX, by + bh * 0.5f)
                 canvas.nativeCanvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgeBgPaint)
                 canvas.nativeCanvas.drawText(badgeText, bx, by + badgeTxtPaint.textSize * 0.35f, badgeTxtPaint)

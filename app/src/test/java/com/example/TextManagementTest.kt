@@ -185,10 +185,15 @@ class TextManagementTest {
     @Test
     fun `repository persists full state and exports imports styles json`() {
         val base = TextManagementRepository.defaultState()
+        assertTrue(base.prefixes.isEmpty())
+        val customPrefixes = listOf(
+            TextScriptPrefix(id = "pfx_user_reg", prefix = "REG:", styleId = "sty_custom"),
+            TextScriptPrefix(id = "pfx_user_sfx", prefix = "SFX:", styleId = "sty_custom")
+        )
         val rawScript = "Page 1\nREG: Tes simpan\nSFX: CRACK!"
         val (lines, pages, active) = TextScriptEngine.parseScript(
             rawScript = rawScript,
-            prefixes = base.prefixes,
+            prefixes = customPrefixes,
             styles = base.stylePresets,
             settings = base.settings
         )
@@ -212,6 +217,7 @@ class TextManagementTest {
             activeLineIndex = active.second,
             styleFolders = base.styleFolders + customFolder,
             stylePresets = base.stylePresets + customStyle,
+            prefixes = customPrefixes,
             settings = base.settings.copy(
                 minFontScale = 0.62f,
                 shortcuts = TextShortcutBindings(nextLine = "Ctrl+J")
@@ -234,7 +240,7 @@ class TextManagementTest {
         val exported = TextManagementRepository.exportStylesJson(
             folders = listOf(customFolder),
             styles = listOf(customStyle),
-            prefixes = base.prefixes.take(2)
+            prefixes = customPrefixes
         )
         val (impFolders, impStyles, impPrefixes) = TextManagementRepository.importStylesJson(exported).getOrThrow()
         assertEquals(1, impFolders.size)
@@ -273,6 +279,8 @@ class TextManagementTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = KromaViewModel(app)
         vm.createBlankProject(800, 1000, "QueueTest")
+        vm.addScriptPrefix(TextScriptPrefix(id = "pfx_test_reg", prefix = "REG:"))
+        vm.addScriptPrefix(TextScriptPrefix(id = "pfx_test_shout", prefix = "SHOUT:"))
         vm.updateFullScript("Page 1\nREG: Baris pertama\nSHOUT: Baris kedua")
 
         // Wait for coroutine state sync on Main Looper

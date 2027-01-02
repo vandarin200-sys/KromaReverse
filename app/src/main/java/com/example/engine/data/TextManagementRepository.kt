@@ -172,11 +172,10 @@ object TextManagementRepository {
     )
 
     fun defaultState(): TextManagementState {
-        // Start with a genuinely blank style workspace. Users add/import their own styles.
+        // Start with a genuinely blank workspace: no default styles, folders, or prefixes.
         return TextManagementState(
             fullScriptText = "",
-            // Prefixes are parsing syntax (e.g. REG:), not visual style presets.
-            prefixes = builtInPrefixes(),
+            prefixes = emptyList(),
             styleFolders = emptyList(),
             stylePresets = emptyList(),
             settings = TextScriptSettings(
@@ -236,9 +235,9 @@ object TextManagementRepository {
         val legacyBuiltInFolderIds = setOf("fld_dialog", "fld_dialog_std", "fld_fx", "fld_narration")
         val parsedStyles = root.optJSONArray("styles")?.let { parseStyles(it) }.orEmpty()
         val styles = parsedStyles.filterNot { it.id in legacyBuiltInStyleIds }
-        // Keep script prefixes so legacy scripts still parse and smart insertion keeps working.
-        // They do not apply a visual style when their referenced built-in preset was removed.
-        val prefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) } ?: builtInPrefixes()
+        // Strip legacy built-in prefixes along with legacy built-in styles.
+        val parsedPrefixes = root.optJSONArray("prefixes")?.let { parsePrefixes(it) }.orEmpty()
+        val prefixes = parsedPrefixes.filterNot { it.id in legacyBuiltInPrefixIds }
         // Keep folder IDs in imported/user data to preserve custom folder hierarchy references.
         val folders = root.optJSONArray("folders")?.let { parseFolders(it) }.orEmpty()
         val parsedSettings = root.optJSONObject("settings")?.let { parseSettings(it) }

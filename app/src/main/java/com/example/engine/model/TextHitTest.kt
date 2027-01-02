@@ -60,7 +60,9 @@ object TextHitTest {
                 containsFreeform(ff, x, y, padPx)
             } else {
                 val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
+                val renderScale = (docW / 960f).coerceAtLeast(0.05f)
                 val matrix = ts.buildTransformMatrix(0f, 0f, docW, docH)
+                    .copy(centerY = ts.centerNormY * docH + ts.baselineShiftPx * renderScale)
                 matrix.containsScreenPoint(
                     screenX = x,
                     screenY = y,

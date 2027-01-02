@@ -97,8 +97,10 @@ fun TextOutlinesOverlay(
                     drawPath(path, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
                 } else {
                     val matrix = ts.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
+                    val renderScale = (doc.width.toFloat().coerceAtLeast(1f) / 960f).coerceAtLeast(0.05f)
+                    val baselineShiftScreen = ts.baselineShiftPx * renderScale * docScale
                     withTransform({
-                        translate(matrix.centerX, matrix.centerY)
+                        translate(matrix.centerX, matrix.centerY + baselineShiftScreen)
                         rotate(degrees = ts.rotationDeg, pivot = androidx.compose.ui.geometry.Offset.Zero)
                     }) {
                         drawRect(

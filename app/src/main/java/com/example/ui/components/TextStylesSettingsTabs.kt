@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,6 +70,7 @@ import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextFontOption
 import com.example.engine.model.TextOrientation
 import com.example.engine.text.TextManagementState
+import com.example.engine.text.TextScriptPrefix
 import com.example.engine.text.TextStylePreset
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCoralSoft
@@ -82,25 +85,21 @@ import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioDivider
 import kotlin.math.roundToInt
 
-/** Combined "Gaya Teks" tab: Prefix rules and Text Style presets in one place. */
+/** Combined "Gaya Teks" tab: single unified tool managing both text style presets and their prefix rules. */
 @Composable
 fun TextStyleHubTab(
     tm: TextManagementState,
     activeText: TextBoxState,
     callbacks: TextManagementCallbacks
 ) {
-    // Prefix digabung ke Gaya Teks: pengaturan prefix dilakukan di editor gaya (field Prefix).
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "Gaya Teks (termasuk Prefix)",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = InkPrimary
-        )
-        TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
-    }
+    TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
 }
 
-/** Tab 5: Text Styles Manager — folders/subfolders, drag-and-drop reorder, CRUD, full typography editor, JSON I/O. */
+/**
+ * Single unified Text Style & Prefix Manager.
+ * Every preset owns its typography, folder, effects, AND prefix rule(s) (including active/ignore
+ * toggles and script highlight color) inside one list and one editor — no separate Prefix tool.
+ */
 @Composable
 fun TextStylesManagerTab(
     tm: TextManagementState,
@@ -113,8 +112,6 @@ fun TextStylesManagerTab(
     var showUrlImportDialog by remember { mutableStateOf(false) }
     var copyStyleName by remember { mutableStateOf("") }
     var editingStyleId by remember { mutableStateOf<String?>(null) }
-    var renamingStyleId by remember { mutableStateOf<String?>(null) }
-    var renameText by remember { mutableStateOf("") }
 
     var draggingStyleId by remember { mutableStateOf<String?>(null) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
@@ -126,44 +123,92 @@ fun TextStylesManagerTab(
         all.filter { it.folderId == sel || it.folderId in childIds }
     }
 
+    val styleIds = remember(tm.stylePresets) { tm.stylePresets.map { it.id }.toSet() }
+    val unlinkedImportedPrefixes = remember(tm.prefixes, styleIds, tm.selectedFolderId) {
+        if (tm.selectedFolderId != null) emptyList()
+        else tm.prefixes.filter { it.styleId == null || it.styleId !in styleIds }
+    }
+
     val editingStyle = editingStyleId?.let { id -> tm.stylePresets.firstOrNull { it.id == id } }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Action toolbar
+    fun createNewStyle() {
+        val created = TextStylePreset(
+            name = "Gaya ${tm.stylePresets.size + 1}",
+            folderId = tm.selectedFolderId,
+            sortOrder = tm.stylePresets.size,
+            textColor = activeText.textColor,
+            fontOption = activeText.fontOption
+        )
+        callbacks.onUpsertStyle(created)
+        editingStyleId = created.id
+    }
+
+    fun promotePrefixToStyle(prefix: TextScriptPrefix) {
+        val created = TextStylePreset(
+            name = prefix.description.ifBlank { prefix.prefix.trimEnd(':').ifBlank { prefix.prefix } },
+            folderId = null,
+            sortOrder = tm.stylePresets.size,
+            assignedPrefix = prefix.prefix,
+            textColor = activeText.textColor,
+            fontOption = activeText.fontOption
+        )
+        callbacks.onUpsertStyle(created)
+        callbacks.onUpdatePrefix(prefix.copy(styleId = created.id))
+        editingStyleId = created.id
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Single unified toolbar (no separate Prefix button)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TmActionChip(label = "Baru", icon = Icons.Rounded.Add, testTag = "styles_new_btn") {
-                val created = TextStylePreset(
-                    name = "Style ${tm.stylePresets.size + 1}",
-                    folderId = tm.selectedFolderId,
-                    sortOrder = tm.stylePresets.size,
-                    textColor = activeText.textColor,
-                    fontOption = activeText.fontOption
-                )
-                callbacks.onUpsertStyle(created)
-                editingStyleId = created.id
-            }
+            TmActionChip(
+                label = "Baru",
+                icon = Icons.Rounded.Add,
+                selected = true,
+                accent = AccentCoral,
+                testTag = "styles_new_btn",
+                onClick = ::createNewStyle
+            )
             TmActionChip(
                 label = "Salin Layer",
                 icon = Icons.Rounded.Colorize,
                 selected = showCopyFromCanvas,
                 testTag = "styles_copy_canvas_btn"
-            ) { showCopyFromCanvas = !showCopyFromCanvas }
+            ) {
+                showCopyFromCanvas = !showCopyFromCanvas
+                if (showCopyFromCanvas) showNewFolder = false
+            }
             TmActionChip(
                 label = "Folder",
                 icon = Icons.Rounded.CreateNewFolder,
                 selected = showNewFolder,
                 testTag = "styles_new_folder_btn"
-            ) { showNewFolder = !showNewFolder }
-            TmActionChip(label = "Impor JSON", icon = Icons.Rounded.FileOpen, testTag = "styles_import_json", onClick = callbacks.onImportStylesJson)
-            TmActionChip(label = "Link / JSON", icon = Icons.Rounded.ContentCopy, testTag = "styles_import_url") {
-                showUrlImportDialog = true
+            ) {
+                showNewFolder = !showNewFolder
+                if (showNewFolder) showCopyFromCanvas = false
             }
-            TmActionChip(label = "Ekspor JSON", icon = Icons.Rounded.Download, testTag = "styles_export_json", onClick = callbacks.onExportStylesJson)
+            TmActionChip(
+                label = "Impor JSON",
+                icon = Icons.Rounded.FileOpen,
+                testTag = "styles_import_json",
+                onClick = callbacks.onImportStylesJson
+            )
+            TmActionChip(
+                label = "Link / JSON",
+                icon = Icons.Rounded.ContentCopy,
+                testTag = "styles_import_url"
+            ) { showUrlImportDialog = true }
+            TmActionChip(
+                label = "Ekspor",
+                icon = Icons.Rounded.Download,
+                testTag = "styles_export_json",
+                onClick = callbacks.onExportStylesJson
+            )
         }
 
         if (showNewFolder) {
@@ -190,46 +235,53 @@ fun TextStylesManagerTab(
                 TmInputBox(
                     value = copyStyleName,
                     onValueChange = { copyStyleName = it },
-                    placeholder = "Nama preset dari layer aktif...",
+                    placeholder = "Nama gaya dari layer aktif...",
                     modifier = Modifier.weight(1f),
                     testTag = "styles_copy_name_input"
                 )
                 TmActionChip(label = "Simpan", selected = true, testTag = "styles_copy_save_btn") {
-                    callbacks.onCopyStyleFromCanvas(copyStyleName.ifBlank { "Preset Canvas" }, tm.selectedFolderId)
+                    callbacks.onCopyStyleFromCanvas(copyStyleName.ifBlank { "Gaya Canvas" }, tm.selectedFolderId)
                     copyStyleName = ""
                     showCopyFromCanvas = false
                 }
             }
         }
 
-        // Hierarchical folder chips (supports parent + subfolder indent)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TmActionChip(
-                label = "Semua",
-                selected = tm.selectedFolderId == null,
-                testTag = "styles_folder_all"
-            ) { callbacks.onSelectFolder(null) }
-            tm.styleFolders.sortedBy { it.sortOrder }.forEach { fld ->
-                val isChild = fld.parentId != null
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TmActionChip(
-                        label = if (isChild) "↳ ${fld.name}" else fld.name,
-                        icon = Icons.Rounded.Folder,
-                        selected = tm.selectedFolderId == fld.id,
-                        testTag = "styles_folder_${fld.id}"
-                    ) { callbacks.onSelectFolder(fld.id) }
-                    if (tm.selectedFolderId == fld.id) {
-                        IconButton(
-                            onClick = { callbacks.onDeleteFolder(fld.id) },
-                            modifier = Modifier.testTag("styles_delete_folder_${fld.id}")
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus folder ${fld.name}", tint = AccentCoral, modifier = Modifier.size(16.dp))
+        // Folder chips (only when folders exist so the panel stays clean when empty)
+        if (tm.styleFolders.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TmActionChip(
+                    label = "Semua",
+                    selected = tm.selectedFolderId == null,
+                    testTag = "styles_folder_all"
+                ) { callbacks.onSelectFolder(null) }
+                tm.styleFolders.sortedBy { it.sortOrder }.forEach { fld ->
+                    val isChild = fld.parentId != null
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TmActionChip(
+                            label = if (isChild) "↳ ${fld.name}" else fld.name,
+                            icon = Icons.Rounded.Folder,
+                            selected = tm.selectedFolderId == fld.id,
+                            testTag = "styles_folder_${fld.id}"
+                        ) { callbacks.onSelectFolder(fld.id) }
+                        if (tm.selectedFolderId == fld.id) {
+                            IconButton(
+                                onClick = { callbacks.onDeleteFolder(fld.id) },
+                                modifier = Modifier.testTag("styles_delete_folder_${fld.id}")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Hapus folder ${fld.name}",
+                                    tint = AccentCoral,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -238,165 +290,377 @@ fun TextStylesManagerTab(
 
         MissingFontsCard(tm.stylePresets, callbacks)
 
-        // Inline style inspector editor
+        // Single unified editor for both Style typography AND Prefix rules
         if (editingStyle != null) {
+            val linkedToEditing = remember(tm.prefixes, editingStyle.id) {
+                tm.prefixes.filter { it.styleId == editingStyle.id }
+            }
+            val editIndex = sortedStyles.indexOfFirst { it.id == editingStyle.id }
             StylePresetEditorCard(
                 preset = editingStyle,
+                linkedPrefixes = linkedToEditing,
+                canMoveUp = editIndex > 0,
+                canMoveDown = editIndex in 0 until sortedStyles.lastIndex,
                 onSave = { callbacks.onUpsertStyle(it) },
                 onApply = { callbacks.onApplyStyle(editingStyle.id) },
+                onMoveUp = {
+                    if (editIndex > 0) callbacks.onReorderStyle(editingStyle.id, sortedStyles[editIndex - 1].id)
+                },
+                onMoveDown = {
+                    if (editIndex in 0 until sortedStyles.lastIndex) {
+                        callbacks.onReorderStyle(editingStyle.id, sortedStyles[editIndex + 1].id)
+                    }
+                },
+                onAddPrefix = { token, colorArgb, ignored ->
+                    callbacks.onAddPrefix(
+                        TextScriptPrefix(
+                            prefix = token,
+                            styleId = editingStyle.id,
+                            colorArgb = colorArgb,
+                            enabled = true,
+                            ignored = ignored
+                        )
+                    )
+                    if (editingStyle.assignedPrefix.isBlank()) {
+                        callbacks.onUpsertStyle(editingStyle.copy(assignedPrefix = token))
+                    }
+                },
+                onUpdatePrefix = { updated -> callbacks.onUpdatePrefix(updated) },
+                onDeletePrefix = { p ->
+                    callbacks.onDeletePrefix(p.id)
+                    if (p.prefix.equals(editingStyle.assignedPrefix.trim(), ignoreCase = true)) {
+                        val fallback = linkedToEditing.firstOrNull { it.id != p.id }?.prefix.orEmpty()
+                        callbacks.onUpsertStyle(editingStyle.copy(assignedPrefix = fallback))
+                    }
+                },
                 onClose = { editingStyleId = null }
             )
         }
 
-        // Style list with drag-and-drop long-press reorder + quick actions
+        // Empty state (single unified message)
+        if (sortedStyles.isEmpty() && unlinkedImportedPrefixes.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioCard)
+                    .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (tm.selectedFolderId != null) {
+                        "Folder ini belum berisi gaya teks."
+                    } else {
+                        "Belum ada gaya teks."
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary
+                )
+                Text(
+                    text = "Buat gaya teks sekaligus atur prefix-nya di satu tempat, atau impor dari file JSON.",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                    color = InkMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TmActionChip(
+                        label = "Buat Gaya",
+                        icon = Icons.Rounded.Add,
+                        selected = true,
+                        accent = AccentCoral,
+                        testTag = "styles_empty_new_btn",
+                        onClick = ::createNewStyle
+                    )
+                    TmActionChip(
+                        label = "Impor JSON",
+                        icon = Icons.Rounded.FileOpen,
+                        testTag = "styles_empty_import_btn",
+                        onClick = callbacks.onImportStylesJson
+                    )
+                }
+            }
+        }
+
+        // Unified card list: every Text Style shows its linked Prefix badges inside the same card
         sortedStyles.forEachIndexed { idx, st ->
             val isDragging = draggingStyleId == st.id
-            Column(
+            val isEditing = editingStyleId == st.id
+            val linkedPrefixes = remember(tm.prefixes, st.id) {
+                tm.prefixes.filter { it.styleId == st.id }
+            }
+            val anyIgnored = linkedPrefixes.isNotEmpty() && linkedPrefixes.all { it.ignored }
+            val allDisabled = linkedPrefixes.isNotEmpty() && linkedPrefixes.none { it.enabled }
+            val prefixSwatchColor = linkedPrefixes.firstOrNull { it.enabled }?.colorArgb
+                ?: linkedPrefixes.firstOrNull()?.colorArgb
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(0, if (isDragging) dragAccumY.roundToInt() else 0) }
                     .zIndex(if (isDragging) 4f else 0f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(if (isDragging) StudioCardElevated else StudioCard)
-                    .border(1.dp, if (isDragging || editingStyleId == st.id) AccentCoral else StudioDivider, RoundedCornerShape(8.dp))
-                    .padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
-                    .testTag("style_preset_row_${st.id}")
+                    .border(
+                        1.dp,
+                        if (isDragging || isEditing) AccentCoral else StudioDivider,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp)
+                    .testTag("style_preset_row_${st.id}"),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Rounded.DragHandle,
-                        contentDescription = "Tahan dan seret untuk mengurutkan ${st.name}",
-                        tint = if (isDragging) AccentCoral else InkMuted,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .padding(horizontal = 6.dp)
-                            .pointerInput(st.id, sortedStyles) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        draggingStyleId = st.id
+                Icon(
+                    Icons.Rounded.DragHandle,
+                    contentDescription = "Tahan dan seret untuk mengurutkan ${st.name}",
+                    tint = if (isDragging) AccentCoral else InkMuted,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 6.dp)
+                        .pointerInput(st.id, sortedStyles) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    draggingStyleId = st.id
+                                    dragAccumY = 0f
+                                },
+                                onDragEnd = {
+                                    draggingStyleId = null
+                                    dragAccumY = 0f
+                                },
+                                onDragCancel = {
+                                    draggingStyleId = null
+                                    dragAccumY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragAccumY += dragAmount.y
+                                    val rowStepPx = 120f
+                                    if (dragAccumY > rowStepPx && idx < sortedStyles.lastIndex) {
+                                        callbacks.onReorderStyle(st.id, sortedStyles[idx + 1].id)
                                         dragAccumY = 0f
-                                    },
-                                    onDragEnd = {
-                                        draggingStyleId = null
+                                    } else if (dragAccumY < -rowStepPx && idx > 0) {
+                                        callbacks.onReorderStyle(st.id, sortedStyles[idx - 1].id)
                                         dragAccumY = 0f
-                                    },
-                                    onDragCancel = {
-                                        draggingStyleId = null
-                                        dragAccumY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragAccumY += dragAmount.y
-                                        val rowStepPx = 120f
-                                        if (dragAccumY > rowStepPx && idx < sortedStyles.lastIndex) {
-                                            callbacks.onReorderStyle(st.id, sortedStyles[idx + 1].id)
-                                            dragAccumY = 0f
-                                        } else if (dragAccumY < -rowStepPx && idx > 0) {
-                                            callbacks.onReorderStyle(st.id, sortedStyles[idx - 1].id)
-                                            dragAccumY = 0f
-                                        }
                                     }
-                                )
-                            }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color(st.textColor))
-                            .border(1.dp, StudioDivider, CircleShape)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { callbacks.onApplyStyle(st.id) }
+                                }
+                            )
+                        }
+                )
+                val swatchFill = prefixSwatchColor?.let {
+                    Color(it).copy(alpha = if (allDisabled) 0.4f else 1f)
+                } ?: StudioBackdrop
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(swatchFill)
+                        .border(1.dp, StudioDivider, CircleShape)
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { callbacks.onApplyStyle(st.id) },
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = st.name,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (allDisabled) InkMuted else InkPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        val linkedPrefixes = tm.prefixes
-                            .filter { it.styleId == st.id }
-                            .map { if (it.enabled) it.prefix else "${it.prefix} (off)" }
-                        val fontLabel = st.customFontName ?: st.fontOption.label
-                        val fontMissing = st.customFontId == null && !st.customFontName.isNullOrBlank()
-                        val info = buildString {
+                        if (anyIgnored) {
+                            Text(
+                                text = "ABAI",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = AccentCoral,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AccentCoralSoft)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    val fontLabel = st.customFontName ?: st.fontOption.label
+                    val fontMissing = st.customFontId == null && !st.customFontName.isNullOrBlank()
+                    val info = buildString {
+                        if (anyIgnored) {
+                            append("Diabaikan saat masuk antrean")
+                        } else {
                             append(fontLabel)
                             if (fontMissing) append(" *")
                             append(" · ${st.fontSizePx.roundToInt()}px")
                             if (st.allCaps) append(" · TT")
+                        }
+                    }
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (fontMissing && !anyIgnored) AccentCoral.copy(alpha = 0.85f) else InkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (linkedPrefixes.isNotEmpty() || st.assignedPrefix.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             if (linkedPrefixes.isNotEmpty()) {
-                                append(" · ${linkedPrefixes.take(3).joinToString(" ")}")
-                                if (linkedPrefixes.size > 3) append(" +${linkedPrefixes.size - 3}")
-                            } else if (st.assignedPrefix.isNotBlank()) {
-                                append(" · ${st.assignedPrefix}")
+                                linkedPrefixes.forEach { lp ->
+                                    LinkedPrefixBadge(
+                                        prefix = lp.prefix,
+                                        colorArgb = lp.colorArgb,
+                                        enabled = lp.enabled,
+                                        ignored = lp.ignored,
+                                        onClick = { editingStyleId = st.id }
+                                    )
+                                }
+                            } else {
+                                LinkedPrefixBadge(
+                                    prefix = st.assignedPrefix,
+                                    colorArgb = prefixSwatchColor ?: PrefixSwatchColors.first(),
+                                    enabled = true,
+                                    ignored = false,
+                                    onClick = { editingStyleId = st.id }
+                                )
                             }
                         }
+                    }
+                }
+                IconButton(
+                    onClick = { callbacks.onApplyStyle(st.id) },
+                    modifier = Modifier.testTag("style_play_${st.id}")
+                ) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = "Terapkan gaya ${st.name}",
+                        tint = AccentCoral,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { editingStyleId = if (isEditing) null else st.id },
+                    modifier = Modifier.testTag("style_edit_${st.id}")
+                ) {
+                    Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = "Edit gaya ${st.name}",
+                        tint = if (isEditing) AccentCoral else InkSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(onClick = { callbacks.onDuplicateStyle(st.id) }) {
+                    Icon(
+                        Icons.Rounded.ContentCopy,
+                        contentDescription = "Duplikasi gaya ${st.name}",
+                        tint = InkSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        linkedPrefixes.forEach { callbacks.onDeletePrefix(it.id) }
+                        callbacks.onDeleteStyle(st.id)
+                        if (editingStyleId == st.id) editingStyleId = null
+                    },
+                    modifier = Modifier.testTag("style_delete_${st.id}")
+                ) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Hapus gaya ${st.name}",
+                        tint = AccentCoral,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // Seamless handling for any unlinked prefix brought in via external JSON import — no separate section header
+        unlinkedImportedPrefixes.forEach { p ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioCard)
+                    .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+                    .padding(start = 12.dp, end = 2.dp, top = 5.dp, bottom = 5.dp)
+                    .testTag("style_unlinked_prefix_${p.id}"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(p.colorArgb).copy(alpha = if (p.enabled) 1f else 0.4f))
+                        .border(1.dp, StudioDivider, CircleShape)
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { promotePrefixToStyle(p) },
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         Text(
-                            text = info,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = if (fontMissing) AccentCoral.copy(alpha = 0.85f) else InkMuted,
+                            text = p.prefix,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (p.enabled) InkPrimary else InkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (p.ignored) {
+                            Text(
+                                text = "ABAI",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = AccentCoral,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AccentCoralSoft)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = { callbacks.onApplyStyle(st.id) },
-                        modifier = Modifier.testTag("style_play_${st.id}")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Terapkan style ${st.name} ke teks saat ini", tint = AccentCoral, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { editingStyleId = if (editingStyleId == st.id) null else st.id }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Edit style ${st.name}", tint = if (editingStyleId == st.id) AccentCoral else InkSecondary, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = { callbacks.onDuplicateStyle(st.id) }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplikasi style ${st.name}", tint = InkSecondary, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = { callbacks.onDeleteStyle(st.id) }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus style ${st.name}", tint = AccentCoral, modifier = Modifier.size(16.dp))
-                    }
+                    Text(
+                        text = p.description.ifBlank { "Ketuk edit untuk melengkapi gaya teks" },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = InkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-
-                // Quick rename & manual up/down buttons for touch accessibility
-                if (renamingStyleId == st.id) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TmInputBox(value = renameText, onValueChange = { renameText = it }, placeholder = "Nama baru", modifier = Modifier.weight(1f))
-                        TmActionChip(label = "OK", selected = true, testTag = "style_rename_ok_${st.id}") {
-                            callbacks.onRenameStyle(st.id, renameText)
-                            renamingStyleId = null
-                        }
-                    }
-                } else if (editingStyleId == st.id) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TmActionChip(label = "Ganti Nama", testTag = "style_rename_btn_${st.id}") {
-                            renameText = st.name
-                            renamingStyleId = st.id
-                        }
-                        if (idx > 0) {
-                            TmActionChip(label = "Naik", icon = Icons.Rounded.ArrowUpward, testTag = "style_up_${st.id}") {
-                                callbacks.onReorderStyle(st.id, sortedStyles[idx - 1].id)
-                            }
-                        }
-                        if (idx < sortedStyles.lastIndex) {
-                            TmActionChip(label = "Turun", icon = Icons.Rounded.ArrowDownward, testTag = "style_down_${st.id}") {
-                                callbacks.onReorderStyle(st.id, sortedStyles[idx + 1].id)
-                            }
-                        }
-                    }
+                IconButton(onClick = { callbacks.onApplyPrefix(p.id) }) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Terapkan ${p.prefix}", tint = AccentCoral, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { promotePrefixToStyle(p) }) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit ${p.prefix}", tint = InkSecondary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = { callbacks.onDeletePrefix(p.id) }) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus ${p.prefix}", tint = AccentCoral, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -406,6 +670,39 @@ fun TextStylesManagerTab(
         ImportStyleUrlDialog(
             onImport = callbacks.onImportStylesFromUrl,
             onDismiss = { showUrlImportDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun LinkedPrefixBadge(
+    prefix: String,
+    colorArgb: Int,
+    enabled: Boolean,
+    ignored: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(StudioBackdrop)
+            .border(1.dp, StudioDivider, RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(Color(colorArgb).copy(alpha = if (enabled) 1f else 0.4f))
+        )
+        Text(
+            text = if (ignored) "$prefix · ABAI" else prefix,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+            color = if (enabled) InkSecondary else InkMuted,
+            maxLines = 1
         )
     }
 }
@@ -463,41 +760,206 @@ private fun MissingFontsCard(styles: List<TextStylePreset>, callbacks: TextManag
     }
 }
 
+/** Single unified editor combining Text Style name, Prefix rules (color, active, ignore), typography, and effects. */
 @Composable
 private fun StylePresetEditorCard(
     preset: TextStylePreset,
+    linkedPrefixes: List<TextScriptPrefix>,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     onSave: (TextStylePreset) -> Unit,
     onApply: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onAddPrefix: (token: String, colorArgb: Int, ignored: Boolean) -> Unit,
+    onUpdatePrefix: (TextScriptPrefix) -> Unit,
+    onDeletePrefix: (TextScriptPrefix) -> Unit,
     onClose: () -> Unit
 ) {
+    var nameDraft by remember(preset.id) { mutableStateOf(preset.name) }
+    var newPrefixToken by remember(preset.id) { mutableStateOf("") }
+    var showPrefixColorPicker by remember(preset.id) { mutableStateOf(false) }
+    var pendingPrefixColor by remember(preset.id) {
+        mutableStateOf(linkedPrefixes.firstOrNull()?.colorArgb ?: PrefixSwatchColors.first())
+    }
+    var pendingIgnored by remember(preset.id) {
+        mutableStateOf(linkedPrefixes.firstOrNull()?.ignored ?: false)
+    }
+    val allEnabled = linkedPrefixes.isEmpty() || linkedPrefixes.any { it.enabled }
+    val allIgnored = linkedPrefixes.isNotEmpty() && linkedPrefixes.all { it.ignored }
+    val markerColor = linkedPrefixes.firstOrNull()?.colorArgb ?: pendingPrefixColor
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(StudioCard)
-            .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .border(1.dp, AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("style_editor_card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Gaya teks", style = MaterialTheme.typography.labelSmall, color = InkMuted)
-                Text(preset.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        // Header + actions
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Edit Gaya Teks",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = InkPrimary
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TmActionChip(label = "Pakai", selected = true, accent = AccentCoral, testTag = "style_editor_apply", onClick = onApply)
-                TmActionChip(label = "Tutup", testTag = "style_editor_close", onClick = onClose)
+                TmActionChip(
+                    label = "Pakai",
+                    selected = true,
+                    accent = AccentCoral,
+                    testTag = "style_editor_apply",
+                    onClick = onApply
+                )
+                TmActionChip(
+                    label = "Tutup",
+                    testTag = "style_editor_close",
+                    onClick = onClose
+                )
             }
         }
 
+        // Direct inline Name input
         TmInputBox(
-            value = preset.assignedPrefix,
-            onValueChange = { onSave(preset.copy(assignedPrefix = it)) },
-            placeholder = "Prefix terhubung (mis. SHOUT:)",
-            testTag = "style_editor_prefix"
+            value = nameDraft,
+            onValueChange = { next ->
+                nameDraft = next
+                if (next.isNotBlank()) onSave(preset.copy(name = next.trim()))
+            },
+            placeholder = "Nama gaya teks...",
+            testTag = "style_editor_name"
         )
 
+        // Merged Prefix controls right inside the same editor
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TmSectionLabel("Prefix & Deteksi Naskah")
+            if (linkedPrefixes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    linkedPrefixes.forEach { lp ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(StudioBackdrop)
+                                .border(1.dp, StudioDivider, RoundedCornerShape(7.dp))
+                                .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(lp.colorArgb).copy(alpha = if (lp.enabled) 1f else 0.4f))
+                            )
+                            Text(
+                                text = lp.prefix,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = if (lp.enabled) InkPrimary else InkMuted,
+                                maxLines = 1
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onDeletePrefix(lp) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Hapus prefix ${lp.prefix}",
+                                    tint = InkMuted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TmInputBox(
+                    value = newPrefixToken,
+                    onValueChange = { newPrefixToken = it },
+                    placeholder = "Tambah prefix (mis. REG:, SHOUT:, //)",
+                    modifier = Modifier.weight(1f),
+                    testTag = "style_editor_prefix"
+                )
+                TmActionChip(
+                    label = "Tambah",
+                    icon = Icons.Rounded.Add,
+                    selected = newPrefixToken.isNotBlank(),
+                    testTag = "style_editor_prefix_add"
+                ) {
+                    val clean = newPrefixToken.trim()
+                    if (clean.isNotEmpty()) {
+                        onAddPrefix(clean, markerColor, pendingIgnored)
+                        newPrefixToken = ""
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(markerColor))
+                        .border(1.dp, StudioDivider, CircleShape)
+                        .clickable { showPrefixColorPicker = true }
+                )
+                TmActionChip(
+                    label = "Warna",
+                    testTag = "style_editor_prefix_color"
+                ) { showPrefixColorPicker = true }
+                TmActionChip(
+                    label = if (allEnabled) "Aktif" else "Nonaktif",
+                    selected = allEnabled,
+                    testTag = "style_editor_prefix_enabled"
+                ) {
+                    val target = !allEnabled
+                    linkedPrefixes.forEach { onUpdatePrefix(it.copy(enabled = target)) }
+                }
+                TmActionChip(
+                    label = "Abaikan",
+                    selected = if (linkedPrefixes.isNotEmpty()) allIgnored else pendingIgnored,
+                    accent = AccentCoral,
+                    testTag = "style_editor_prefix_ignore"
+                ) {
+                    val next = !(if (linkedPrefixes.isNotEmpty()) allIgnored else pendingIgnored)
+                    pendingIgnored = next
+                    linkedPrefixes.forEach { onUpdatePrefix(it.copy(ignored = next)) }
+                }
+            }
+        }
+
         HorizontalDivider(color = StudioDivider)
+
+        // Typography controls
         var fontMenuOpen by remember { mutableStateOf(false) }
         CharacterPanel(
             values = preset.toCharacter(),
@@ -531,10 +993,37 @@ private fun StylePresetEditorCard(
             )
         }
 
-        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TmActionChip(label = "Bayangan", selected = preset.shadowEnabled, testTag = "style_shadow") { onSave(preset.copy(shadowEnabled = !preset.shadowEnabled)) }
-            TmActionChip(label = "Latar", selected = preset.bgEnabled, testTag = "style_bg") { onSave(preset.copy(bgEnabled = !preset.bgEnabled)) }
+        // Effects & order row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TmActionChip(label = "Bayangan", selected = preset.shadowEnabled, testTag = "style_shadow") {
+                onSave(preset.copy(shadowEnabled = !preset.shadowEnabled))
+            }
+            TmActionChip(label = "Latar", selected = preset.bgEnabled, testTag = "style_bg") {
+                onSave(preset.copy(bgEnabled = !preset.bgEnabled))
+            }
+            if (canMoveUp) {
+                TmActionChip(label = "Naik", icon = Icons.Rounded.ArrowUpward, testTag = "style_up_${preset.id}", onClick = onMoveUp)
+            }
+            if (canMoveDown) {
+                TmActionChip(label = "Turun", icon = Icons.Rounded.ArrowDownward, testTag = "style_down_${preset.id}", onClick = onMoveDown)
+            }
         }
+    }
+
+    if (showPrefixColorPicker) {
+        TextColorPickerDialog(
+            color = markerColor,
+            onColorChange = { nextColor ->
+                pendingPrefixColor = nextColor
+                linkedPrefixes.forEach { onUpdatePrefix(it.copy(colorArgb = nextColor)) }
+            },
+            onDismiss = { showPrefixColorPicker = false }
+        )
     }
 }
 

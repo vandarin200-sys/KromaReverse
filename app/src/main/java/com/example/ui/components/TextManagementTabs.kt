@@ -616,37 +616,98 @@ internal fun ImportStyleUrlDialog(
     )
 }
 
-/** Tab 2: Prefix Management — add, edit, delete, import TypeR/Kroma JSON or Google Drive URL, export, color & style link. */
+/** Reusable inline Prefix editor card styled to match StylePresetEditorCard. */
 @Composable
-fun PrefixManagementTab(
-    tm: TextManagementState,
-    callbacks: TextManagementCallbacks
+internal fun PrefixEditorCard(
+    editingPrefix: TextScriptPrefix?,
+    styles: List<TextStylePreset>,
+    defaultStyleId: String? = null,
+    defaultColorArgb: Int = PrefixSwatchColors.first(),
+    onSave: (TextScriptPrefix, isNew: Boolean) -> Unit,
+    onClose: () -> Unit
 ) {
-    var editingId by remember { mutableStateOf<String?>(null) }
-    var formOpen by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
-    var showUrlImportDialog by remember { mutableStateOf(false) }
-    var prefixInput by remember { mutableStateOf("") }
-    var descInput by remember { mutableStateOf("") }
-    var selectedColor by remember { mutableStateOf(PrefixSwatchColors.first()) }
-    var selectedStyleId by remember { mutableStateOf<String?>(null) }
-    var ignoredInput by remember { mutableStateOf(false) }
+    var prefixInput by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.prefix.orEmpty()) }
+    var descInput by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.description.orEmpty()) }
+    var selectedColor by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.colorArgb ?: defaultColorArgb) }
+    var selectedStyleId by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.styleId ?: defaultStyleId) }
+    var ignoredInput by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.ignored ?: false) }
+    var enabledInput by remember(editingPrefix?.id) { mutableStateOf(editingPrefix?.enabled ?: true) }
     var styleMenuOpen by remember { mutableStateOf(false) }
 
-    fun resetForm() {
-        editingId = null
-        prefixInput = ""
-        descInput = ""
-        selectedColor = PrefixSwatchColors.first()
-        selectedStyleId = tm.stylePresets.firstOrNull()?.id
-        ignoredInput = false
-        formOpen = false
-    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioCard)
+            .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .testTag("prefix_editor_card"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (editingPrefix == null) "Prefix baru" else "Aturan prefix",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = InkMuted
+                )
+                Text(
+                    text = prefixInput.trim().ifBlank { "Tanpa nama" },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TmActionChip(
+                    label = "Simpan",
+                    selected = true,
+                    accent = AccentCoral,
+                    testTag = "prefix_save_btn"
+                ) {
+                    val clean = prefixInput.trim()
+                    if (clean.isEmpty()) return@TmActionChip
+                    val model = TextScriptPrefix(
+                        id = editingPrefix?.id ?: java.util.UUID.randomUUID().toString(),
+                        prefix = clean,
+                        styleId = selectedStyleId,
+                        colorArgb = selectedColor,
+                        enabled = enabledInput,
+                        ignored = ignoredInput,
+                        description = descInput.trim()
+                    )
+                    onSave(model, editingPrefix == null)
+                    onClose()
+                }
+                TmActionChip(label = "Tutup", testTag = "prefix_editor_close", onClick = onClose)
+            }
+        }
 
-    val activeCount = remember(tm.prefixes) { tm.prefixes.count { it.enabled } }
+        HorizontalDivider(color = StudioDivider)
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Action toolbar: Import JSON / Import URL (TypeR & Google Drive) / Export / Add
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TmInputBox(
+                value = prefixInput,
+                onValueChange = { prefixInput = it },
+                placeholder = "Mis. SFX:, //, SHOUT:",
+                modifier = Modifier.weight(1.2f),
+                testTag = "prefix_name_input"
+            )
+            TmInputBox(
+                value = descInput,
+                onValueChange = { descInput = it },
+                placeholder = "Keterangan",
+                modifier = Modifier.weight(1f),
+                testTag = "prefix_desc_input"
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -654,256 +715,60 @@ fun PrefixManagementTab(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TmActionChip(
-                label = "Impor JSON",
-                icon = Icons.Rounded.FileOpen,
-                testTag = "prefix_import_json",
-                tooltip = "Impor prefix & style dari file JSON TypeR atau Kroma",
-                onClick = callbacks.onImportStylesJson
-            )
-            TmActionChip(
-                label = "Link / JSON",
-                icon = Icons.Rounded.ContentPaste,
-                testTag = "prefix_import_url",
-                tooltip = "Impor dari tautan Google Drive, URL JSON, atau tempel JSON"
-            ) { showUrlImportDialog = true }
-            TmActionChip(
-                label = "Ekspor",
-                icon = Icons.Rounded.Download,
-                testTag = "prefix_export_json",
-                tooltip = "Ekspor prefix & styles sebagai JSON",
-                onClick = callbacks.onExportStylesJson
-            )
-            TmActionChip(
-                label = if (formOpen) "Tutup" else "Tambah",
-                icon = if (formOpen) null else Icons.Rounded.Add,
-                selected = formOpen,
-                testTag = "prefix_add_toggle"
-            ) {
-                if (formOpen) resetForm() else {
-                    editingId = null
-                    prefixInput = ""
-                    descInput = ""
-                    selectedColor = PrefixSwatchColors.first()
-                    selectedStyleId = tm.stylePresets.firstOrNull()?.id
-                    ignoredInput = false
-                    formOpen = true
+            Box {
+                val linkedName = styles.firstOrNull { it.id == selectedStyleId }?.name ?: "Tanpa Style"
+                TmActionChip(
+                    label = "Style: $linkedName",
+                    testTag = "prefix_style_dropdown_btn"
+                ) { styleMenuOpen = true }
+                DropdownMenu(
+                    expanded = styleMenuOpen,
+                    onDismissRequest = { styleMenuOpen = false },
+                    modifier = Modifier.background(StudioCardElevated)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Tanpa Style", color = InkSecondary, fontSize = 12.sp) },
+                        onClick = { selectedStyleId = null; styleMenuOpen = false }
+                    )
+                    styles.forEach { st ->
+                        DropdownMenuItem(
+                            text = { Text(st.name, color = InkPrimary, fontSize = 12.sp) },
+                            onClick = { selectedStyleId = st.id; styleMenuOpen = false }
+                        )
+                    }
                 }
             }
+            TmActionChip(
+                label = if (ignoredInput) "Diabaikan" else "Normal",
+                selected = ignoredInput,
+                accent = AccentCoral,
+                testTag = "prefix_ignore_toggle"
+            ) { ignoredInput = !ignoredInput }
+            TmActionChip(
+                label = if (enabledInput) "Aktif" else "Nonaktif",
+                selected = enabledInput,
+                testTag = "prefix_enabled_toggle"
+            ) { enabledInput = !enabledInput }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Prefix otomatis dihapus saat masuk ke canvas",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = InkMuted,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "$activeCount/${tm.prefixes.size} aktif",
-                style = NumericReadoutStyle.copy(fontSize = 10.sp),
-                color = InkSecondary
-            )
-        }
-
-        if (formOpen) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioCard)
-                    .border(1.dp, StudioDivider, RoundedCornerShape(10.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TmInputBox(
-                        value = prefixInput,
-                        onValueChange = { prefixInput = it },
-                        placeholder = "Mis. SFX:, //, DIALOG UTAMA:",
-                        modifier = Modifier.weight(1.2f),
-                        testTag = "prefix_name_input"
-                    )
-                    TmInputBox(
-                        value = descInput,
-                        onValueChange = { descInput = it },
-                        placeholder = "Keterangan",
-                        modifier = Modifier.weight(1f),
-                        testTag = "prefix_desc_input"
-                    )
-                }
-
-                // Style link dropdown + Ignore toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        val linkedName = tm.stylePresets.firstOrNull { it.id == selectedStyleId }?.name ?: "Tanpa Style"
-                        TmActionChip(
-                            label = "Style: $linkedName",
-                            testTag = "prefix_style_dropdown_btn"
-                        ) { styleMenuOpen = true }
-                        DropdownMenu(
-                            expanded = styleMenuOpen,
-                            onDismissRequest = { styleMenuOpen = false },
-                            modifier = Modifier.background(StudioCardElevated)
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Tanpa Style", color = InkSecondary, fontSize = 12.sp) },
-                                onClick = { selectedStyleId = null; styleMenuOpen = false }
-                            )
-                            tm.stylePresets.forEach { st ->
-                                DropdownMenuItem(
-                                    text = { Text(st.name, color = InkPrimary, fontSize = 12.sp) },
-                                    onClick = { selectedStyleId = st.id; styleMenuOpen = false }
-                                )
-                            }
-                        }
-                    }
-                    TmActionChip(
-                        label = if (ignoredInput) "Diabaikan" else "Aktif",
-                        selected = ignoredInput,
-                        accent = AccentCoral,
-                        testTag = "prefix_ignore_toggle"
-                    ) { ignoredInput = !ignoredInput }
-                }
-
-                // Warna prefix: pakai pemilih warna aplikasi (Palet/HSB/MHB), bukan swatch tetap.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Color(selectedColor))
-                            .border(1.dp, StudioDivider, CircleShape)
-                            .clickable { showColorPicker = true }
-                            .semantics { contentDescription = "Pilih warna indikator prefix" }
-                    )
-                    TmActionChip(
-                        label = "Pilih warna",
-                        testTag = "prefix_color_picker_btn"
-                    ) { showColorPicker = true }
-                    Spacer(Modifier.weight(1f))
-                    TmActionChip(
-                        label = "Simpan",
-                        selected = true,
-                        testTag = "prefix_save_btn"
-                    ) {
-                        val clean = prefixInput.trim()
-                        if (clean.isEmpty()) return@TmActionChip
-                        val model = TextScriptPrefix(
-                            id = editingId ?: java.util.UUID.randomUUID().toString(),
-                            prefix = clean,
-                            styleId = selectedStyleId,
-                            colorArgb = selectedColor,
-                            enabled = true,
-                            ignored = ignoredInput,
-                            description = descInput.trim()
-                        )
-                        if (editingId == null) callbacks.onAddPrefix(model) else callbacks.onUpdatePrefix(model)
-                        resetForm()
-                    }
-                }
-            }
-        }
-
-        // Prefix list
-        tm.prefixes.forEach { p ->
-            val styleName = tm.stylePresets.firstOrNull { it.id == p.styleId }?.name ?: "—"
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioCard)
-                    .border(1.dp, if (p.enabled) StudioDivider else StudioBackdrop, RoundedCornerShape(8.dp))
-                    .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color(p.colorArgb))
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = p.prefix,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (p.enabled) InkPrimary else InkMuted,
-                            maxLines = 1
-                        )
-                        if (p.ignored) {
-                            Text(
-                                text = "ABAI",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                color = AccentCoral,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AccentCoralSoft)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Style: $styleName" + if (p.description.isNotBlank()) " · ${p.description}" else "",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = InkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Switch(
-                    checked = p.enabled,
-                    onCheckedChange = { callbacks.onTogglePrefixEnabled(p.id) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = StudioBackdrop,
-                        checkedTrackColor = Color(p.colorArgb),
-                        uncheckedThumbColor = InkMuted,
-                        uncheckedTrackColor = StudioBackdrop
-                    ),
-                    modifier = Modifier.testTag("prefix_switch_${p.prefix}")
-                )
-                IconButton(
-                    onClick = { callbacks.onApplyPrefix(p.id) },
-                    modifier = Modifier.testTag("prefix_play_${p.prefix}")
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Terapkan prefix ${p.prefix} ke teks saat ini", tint = AccentCoral, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = {
-                        editingId = p.id
-                        prefixInput = p.prefix
-                        descInput = p.description
-                        selectedColor = p.colorArgb
-                        selectedStyleId = p.styleId
-                        ignoredInput = p.ignored
-                        formOpen = true
-                    },
-                    modifier = Modifier.testTag("prefix_edit_${p.prefix}")
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Edit prefix ${p.prefix}", tint = InkSecondary, modifier = Modifier.size(16.dp))
-                }
-                IconButton(
-                    onClick = { callbacks.onDeletePrefix(p.id) },
-                    modifier = Modifier.testTag("prefix_delete_${p.prefix}")
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus prefix ${p.prefix}", tint = AccentCoral, modifier = Modifier.size(16.dp))
-                }
-            }
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(selectedColor))
+                    .border(1.dp, StudioDivider, CircleShape)
+                    .clickable { showColorPicker = true }
+                    .semantics { contentDescription = "Pilih warna indikator prefix" }
+            )
+            TmActionChip(
+                label = "Warna",
+                testTag = "prefix_color_picker_btn"
+            ) { showColorPicker = true }
         }
     }
 
@@ -913,6 +778,222 @@ fun PrefixManagementTab(
             onColorChange = { selectedColor = it },
             onDismiss = { showColorPicker = false }
         )
+    }
+}
+
+/** Reusable compact Prefix rule row styled identically to Text Style preset rows. */
+@Composable
+internal fun PrefixRuleCard(
+    prefix: TextScriptPrefix,
+    styleName: String?,
+    isEditing: Boolean,
+    onToggleEnabled: () -> Unit,
+    onApply: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioCard)
+            .border(
+                width = 1.dp,
+                color = if (isEditing) AccentCoral else StudioDivider,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+            .testTag("prefix_rule_row_${prefix.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(Color(prefix.colorArgb).copy(alpha = if (prefix.enabled) 1f else 0.4f))
+                .border(1.dp, StudioDivider, CircleShape)
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onApply)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = prefix.prefix,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (prefix.enabled) InkPrimary else InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (prefix.ignored) {
+                    Text(
+                        text = "ABAI",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                        color = AccentCoral,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(AccentCoralSoft)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            val meta = buildString {
+                append(if (styleName != null) "Style: $styleName" else "Tanpa Style")
+                if (prefix.description.isNotBlank()) append(" · ${prefix.description}")
+                if (!prefix.enabled) append(" · nonaktif")
+            }
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Switch(
+            checked = prefix.enabled,
+            onCheckedChange = { onToggleEnabled() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = StudioBackdrop,
+                checkedTrackColor = AccentIvory,
+                uncheckedThumbColor = InkMuted,
+                uncheckedTrackColor = StudioBackdrop
+            ),
+            modifier = Modifier.testTag("prefix_switch_${prefix.prefix}")
+        )
+        IconButton(
+            onClick = onApply,
+            modifier = Modifier.testTag("prefix_play_${prefix.prefix}")
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "Terapkan prefix ${prefix.prefix} ke teks saat ini",
+                tint = AccentCoral,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        IconButton(
+            onClick = onEdit,
+            modifier = Modifier.testTag("prefix_edit_${prefix.prefix}")
+        ) {
+            Icon(
+                Icons.Rounded.Edit,
+                contentDescription = "Edit prefix ${prefix.prefix}",
+                tint = if (isEditing) AccentCoral else InkSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier.testTag("prefix_delete_${prefix.prefix}")
+        ) {
+            Icon(
+                Icons.Rounded.DeleteOutline,
+                contentDescription = "Hapus prefix ${prefix.prefix}",
+                tint = AccentCoral,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/** Legacy standalone Prefix tab retained as a thin wrapper around the shared Prefix cards. */
+@Composable
+fun PrefixManagementTab(
+    tm: TextManagementState,
+    callbacks: TextManagementCallbacks
+) {
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var formOpen by remember { mutableStateOf(false) }
+    var showUrlImportDialog by remember { mutableStateOf(false) }
+
+    val activeCount = remember(tm.prefixes) { tm.prefixes.count { it.enabled } }
+    val editingPrefix = editingId?.let { id -> tm.prefixes.firstOrNull { it.id == id } }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TmActionChip(
+                label = if (formOpen) "Tutup" else "Prefix",
+                icon = if (formOpen) null else Icons.Rounded.Add,
+                selected = formOpen,
+                testTag = "prefix_add_toggle"
+            ) {
+                if (formOpen) {
+                    formOpen = false
+                    editingId = null
+                } else {
+                    editingId = null
+                    formOpen = true
+                }
+            }
+            TmActionChip(
+                label = "Impor JSON",
+                icon = Icons.Rounded.FileOpen,
+                testTag = "prefix_import_json",
+                onClick = callbacks.onImportStylesJson
+            )
+            TmActionChip(
+                label = "Link / JSON",
+                icon = Icons.Rounded.ContentPaste,
+                testTag = "prefix_import_url"
+            ) { showUrlImportDialog = true }
+            TmActionChip(
+                label = "Ekspor",
+                icon = Icons.Rounded.Download,
+                testTag = "prefix_export_json",
+                onClick = callbacks.onExportStylesJson
+            )
+        }
+
+        Text(
+            text = "$activeCount/${tm.prefixes.size} aktif · otomatis dihapus saat masuk ke canvas",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = InkMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        if (formOpen) {
+            PrefixEditorCard(
+                editingPrefix = editingPrefix,
+                styles = tm.stylePresets,
+                defaultStyleId = tm.stylePresets.firstOrNull()?.id,
+                onSave = { model, isNew ->
+                    if (isNew) callbacks.onAddPrefix(model) else callbacks.onUpdatePrefix(model)
+                },
+                onClose = {
+                    formOpen = false
+                    editingId = null
+                }
+            )
+        }
+
+        tm.prefixes.forEach { p ->
+            val styleName = tm.stylePresets.firstOrNull { it.id == p.styleId }?.name
+            PrefixRuleCard(
+                prefix = p,
+                styleName = styleName,
+                isEditing = formOpen && editingId == p.id,
+                onToggleEnabled = { callbacks.onTogglePrefixEnabled(p.id) },
+                onApply = { callbacks.onApplyPrefix(p.id) },
+                onEdit = {
+                    editingId = p.id
+                    formOpen = true
+                },
+                onDelete = { callbacks.onDeletePrefix(p.id) }
+            )
+        }
     }
 
     if (showUrlImportDialog) {
