@@ -3533,16 +3533,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         when {
             isAttachedToText && hitExisting != null -> {
-                if (hitExisting.id == currentSelectedText.id) {
-                    editTextLayer(hitExisting.id)
+                if (state.activeTool == CanvasTool.TEXT) {
+                    if (hitExisting.id == currentSelectedText.id) {
+                        editTextLayer(hitExisting.id)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                selectedLayerId = hitExisting.id,
+                                textSelectionDetached = false,
+                                pendingAddTextNorm = null
+                            )
+                        }
+                    }
                 } else {
+                    // Alat Geser: lepas seleksi (bukan pindah teks).
                     _uiState.update {
                         it.copy(
-                            selectedLayerId = hitExisting.id,
-                            textSelectionDetached = false,
+                            textSelectionDetached = true,
                             pendingAddTextNorm = null
                         )
                     }
+                    showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
                 }
             }
             isAttachedToText -> {
@@ -3557,13 +3568,24 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
             }
             hitExisting != null -> {
-                // Re-attach/memilih area teks yang diketuk; editor dibuka pada ketukan berikutnya.
-                _uiState.update {
-                    it.copy(
-                        selectedLayerId = hitExisting.id,
-                        textSelectionDetached = false,
-                        pendingAddTextNorm = null
-                    )
+                if (state.activeTool == CanvasTool.TEXT) {
+                    // Re-attach/memilih area teks yang diketuk; editor dibuka pada ketukan berikutnya.
+                    _uiState.update {
+                        it.copy(
+                            selectedLayerId = hitExisting.id,
+                            textSelectionDetached = false,
+                            pendingAddTextNorm = null
+                        )
+                    }
+                } else {
+                    // Alat Geser: lepas seleksi.
+                    _uiState.update {
+                        it.copy(
+                            textSelectionDetached = true,
+                            pendingAddTextNorm = null
+                        )
+                    }
+                    showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
                 }
             }
             else -> {

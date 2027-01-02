@@ -596,6 +596,7 @@ fun CanvasViewport(
                     var rotDeadzoneAccum = 0f
                     var rotationEngaged = false
                     var multiTouchTransformEngaged = false
+                    var canvasGestureStarted = false
                     var maxPointerDriftPx = 0f
                     val pointerDownPositions = mutableMapOf(down.id.value to down.position)
 
@@ -865,48 +866,49 @@ fun CanvasViewport(
                             }
 
                             if (multiTouchTransformEngaged) {
-                                if (!rotationEngaged && abs(r) > 0.01f) {
-                                    rotDeadzoneAccum += r
-                                    // Gentle 1.2° threshold keeps pure straight pinches steady while making 360° twists effortless
-                                    if (abs(rotDeadzoneAccum) >= 1.2f || abs(canvasRotationDeg) > 0.5f) {
-                                        rotationEngaged = true
-                                    }
+                                if (!canvasGestureStarted) {
+                                    canvasGestures?.onStart?.invoke()
+                                    canvasGestureStarted = true
                                 }
                                 if (!isInteracting) isInteracting = true
-                                val effectiveRotDelta = if (rotationEngaged) r else 0f
-
-                                if (abs(z - 1f) > 0.002f || p.getDistance() > 0.35f || abs(effectiveRotDelta) > 0.02f) {
-                                    val nextZoom = (zoom * z).coerceIn(0.15f, 32f)
-                                    unSnappedRotAccum = SelectionEngine.normalizeAngleDeg(unSnappedRotAccum + effectiveRotDelta)
-                                    val (snappedRot, didSnap) = if (rotationEngaged) {
-                                        SelectionEngine.snapCanvasRotation(unSnappedRotAccum, thresholdDeg = 1.5f)
-                                    } else {
-                                        canvasRotationDeg to false
-                                    }
-                                    if (didSnap && !rotationSnapped) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    rotationSnapped = didSnap
-                                    val appliedRotDelta = if (rotationEngaged) {
-                                        SelectionEngine.normalizeAngleDeg(snappedRot - canvasRotationDeg)
-                                    } else 0f
-
-                                    val cRelX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
-                                    val cRelY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
-                                    val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
-                                        currentPanX = panOffset.x,
-                                        currentPanY = panOffset.y,
-                                        currentZoom = zoom,
-                                        nextZoom = nextZoom,
-                                        rotationDeltaDeg = appliedRotDelta,
-                                        centroidOffsetFromCenterX = cRelX,
-                                        centroidOffsetFromCenterY = cRelY,
-                                        panDeltaX = p.x,
-                                        panDeltaY = p.y
-                                    )
-                                    applyZoomAndPan(nextZoom, Offset(nx, ny), snappedRot)
-                                    totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(effectiveRotDelta) * 4f
+                                if (canvasGestures != null) {
+                                    // Gunakan jalur transformasi yang sama dengan overlay teks.
+                                    canvasGestures.onTransform.invoke(centroid, p, z, r)
+                                    totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(r) * 4f
                                     event.changes.forEach { it.consume() }
+                                } else {
+                                    if (!rotationEngaged && abs(r) > 0.01f) {
+                                        rotDeadzoneAccum += r
+                                        if (abs(rotDeadzoneAccum) >= 1.2f || abs(canvasRotationDeg) > 0.5f) {
+                                            rotationEngaged = true
+                                        }
+                                    }
+                                    val effectiveRotDelta = if (rotationEngaged) r else 0f
+                                    if (abs(z - 1f) > 0.002f || p.getDistance() > 0.35f || abs(effectiveRotDelta) > 0.02f) {
+                                        val nextZoom = (zoom * z).coerceIn(0.15f, 32f)
+                                        val snappedRot = if (rotationEngaged) {
+                                            SelectionEngine.snapCanvasRotation(
+                                                SelectionEngine.normalizeAngleDeg(canvasRotationDeg + effectiveRotDelta),
+                                                thresholdDeg = 1.5f
+                                            ).first
+                                        } else canvasRotationDeg
+                                        val cRelX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
+                                        val cRelY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
+                                        val (nx, ny) = SelectionEngine.computeAnchoredTransformPan(
+                                            currentPanX = panOffset.x,
+                                            currentPanY = panOffset.y,
+                                            currentZoom = zoom,
+                                            nextZoom = nextZoom,
+                                            rotationDeltaDeg = SelectionEngine.normalizeAngleDeg(snappedRot - canvasRotationDeg),
+                                            centroidOffsetFromCenterX = cRelX,
+                                            centroidOffsetFromCenterY = cRelY,
+                                            panDeltaX = p.x,
+                                            panDeltaY = p.y
+                                        )
+                                        applyZoomAndPan(nextZoom, Offset(nx, ny), snappedRot)
+                                        totalMoved += p.getDistance() + abs(z - 1f) * 60f + abs(effectiveRotDelta) * 4f
+                                        event.changes.forEach { it.consume() }
+                                    }
                                 }
                             } else if (abs(r) > 0.01f) {
                                 rotDeadzoneAccum += r
