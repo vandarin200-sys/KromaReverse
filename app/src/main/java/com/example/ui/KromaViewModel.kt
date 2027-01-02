@@ -116,6 +116,7 @@ import com.example.engine.model.HistoryEntry
 import com.example.engine.model.ImportedLayerStyle
 import com.example.engine.model.KromaDocument
 import com.example.engine.model.LayerKind
+import com.example.engine.model.TextHitTest
 import com.example.engine.model.LayerMask
 import com.example.engine.model.LayerNode
 import com.example.engine.model.LayerStyleSpec
@@ -482,6 +483,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val lastTimelapseCaptureMs = mutableMapOf<String, Long>()
     private var isCommittingText = false
     private var textEditInitialDoc: KromaDocument? = null
+    private var pendingSelectLayerAfterCommit: String? = null
     private var isCommittingTextTransform = false
     private var textTransformInitialDoc: KromaDocument? = null
     private val removeStrokeHistory = mutableListOf<Int>()
@@ -1974,6 +1976,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectLayer(id: String) {
+        val editor = _uiState.value.activeTextEditor
+        if (editor != null && editor.editingLayerId != id) {
+            pendingSelectLayerAfterCommit = id
+            commitTextEditor()
+            return
+        }
         if (filterPreviewLayerId != null && filterPreviewLayerId != id) {
             cancelStudioFilterIfActive(showFeedback = false)
         }
@@ -3483,19 +3491,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val tapX = normX * docW
         val tapY = normY * docH
 
-        val hitExisting = doc.layers.lastOrNull { layer ->
-            if (!layer.visible || layer.kind != LayerKind.TYPE_LAYER) return@lastOrNull false
-            val ts = layer.textState ?: return@lastOrNull false
-            val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
-            val m = ts.buildTransformMatrix(0f, 0f, docW, docH)
-            m.containsScreenPoint(
-                screenX = tapX,
-                screenY = tapY,
-                unscaledHalfW = measured.widthPx * 0.5f,
-                unscaledHalfH = measured.heightPx * 0.5f,
-                extraPadPx = docW * 0.025f
-            )
-        }
+        val hitExisting = TextHitTest.topTextAt(doc, tapX, tapY, docW * 0.025f)
 
         if (hitExisting != null) {
             editTextLayer(hitExisting.id)
@@ -3532,20 +3528,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val isAttachedToText = currentSelectedText != null && !state.textSelectionDetached
 
-        val hitExisting = doc.layers.lastOrNull { layer ->
-            if (!layer.visible || layer.locked || layer.kind != LayerKind.TYPE_LAYER) return@lastOrNull false
-            if (tappedOutsideSelectedBox && layer.id == currentSelectedText?.id) return@lastOrNull false
-            val ts = layer.textState ?: return@lastOrNull false
-            val measured = TextRenderer.measure(ts, docW, fallbackPlaceholder = "Teks")
-            val m = ts.buildTransformMatrix(0f, 0f, docW, docH)
-            m.containsScreenPoint(
-                screenX = tapX,
-                screenY = tapY,
-                unscaledHalfW = measured.widthPx * 0.5f,
-                unscaledHalfH = measured.heightPx * 0.5f,
-                extraPadPx = docW * 0.025f
-            )
-        }
+        val rawHit = TextHitTest.topTextAt(doc, tapX, tapY, docW * 0.025f)
+        val hitExisting = if (tappedOutsideSelectedBox && rawHit?.id == currentSelectedText?.id) null else rawHit
 
         when {
             isAttachedToText && hitExisting != null -> {
@@ -3583,11 +3567,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             else -> {
-                // Show floating "Tambah Teks" tooltip at tapped spot
-                _uiState.update {
-                    it.copy(
-                        pendingAddTextNorm = TextScriptEngine.safeNormCenter(normX) to TextScriptEngine.safeNormCenter(normY)
-                    )
+                if (state.activeTool == CanvasTool.TEXT) {
+                    // Show floating "Tambah Teks" tooltip at tapped spot
+                    _uiState.update {
+                        it.copy(
+                            pendingAddTextNorm = TextScriptEngine.safeNormCenter(normX) to TextScriptEngine.safeNormCenter(normY)
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            textSelectionDetached = true,
+                            pendingAddTextNorm = null
+                        )
+                    }
                 }
             }
         }
@@ -3673,11 +3666,45 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onTextTapped(layerId: String) {
+        val state = _uiState.value
+        val editor = state.activeTextEditor
+        if (editor != null) {
+            if (editor.editingLayerId == layerId) return
+            commitTextEditor(thenEdit = layerId)
+        } else {
+            editTextLayer(layerId)
+        }
+    }
+
+    fun onTextTappedAt(normX: Float, normY: Float) {
+        val doc = _uiState.value.document ?: return
+        val hit = TextHitTest.topTextAt(doc, normX * doc.width, normY * doc.height, doc.width * 0.025f)
+        if (hit != null) onTextTapped(hit.id) else commitTextEditor()
+    }
+
+    fun hasTextAt(normX: Float, normY: Float): Boolean {
+        val doc = _uiState.value.document ?: return false
+        return TextHitTest.topTextAt(doc, normX * doc.width, normY * doc.height, doc.width * 0.025f) != null
+    }
+
+    fun handlePanTextDoubleTap(normX: Float, normY: Float): Boolean {
+        val doc = _uiState.value.document ?: return false
+        val hit = TextHitTest.topTextAt(doc, normX * doc.width, normY * doc.height, doc.width * 0.025f) ?: return false
+        _uiState.update { it.copy(activeTool = CanvasTool.TEXT) }
+        editTextLayer(hit.id)
+        return true
+    }
+
     /** Opens an existing text layer for non-destructive editing while hiding it in the compositor preview. */
     fun editTextLayer(layerId: String) {
         val state = _uiState.value
         val doc = state.document ?: return
         val layer = doc.layers.firstOrNull { it.id == layerId && it.kind == LayerKind.TYPE_LAYER } ?: return
+        if (layer.locked) {
+            showHud("Layer terkunci")
+            return
+        }
         val ts = layer.textState ?: return
         textEditInitialDoc = doc
         val editor = ts.copy(
@@ -3760,7 +3787,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * after the text content. Guards against double-tap duplication and swaps renderedPreview
      * in the SAME state update that clears activeTextEditor so zero duplicate/flicker frames occur.
      */
-    fun commitTextEditor() {
+    fun commitTextEditor(thenEdit: String? = null) {
         if (isCommittingText) return
         val state = _uiState.value
         val editor = state.activeTextEditor ?: return
@@ -3768,6 +3795,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (editor.text.isBlank()) {
             cancelTextEditor()
             showHud("Teks kosong dibatalkan")
+            if (thenEdit != null) editTextLayer(thenEdit)
+            val pending = pendingSelectLayerAfterCommit
+            pendingSelectLayerAfterCommit = null
+            if (pending != null) _uiState.update { it.copy(selectedLayerId = pending) }
             return
         }
 
@@ -3783,6 +3814,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val cleanName = editor.layerDisplayName("Teks")
                 val existingId = editor.editingLayerId
                 val existingIndex = if (existingId != null) doc.layers.indexOfFirst { it.id == existingId } else -1
+                val oldLayer = if (existingIndex >= 0) doc.layers.getOrNull(existingIndex) else null
+                val oldTextState = oldLayer?.textState
+                val oldDisplayName = oldTextState?.layerDisplayName("Teks")
+                val layerName = if (existingIndex >= 0 && oldLayer != null && oldLayer.name != oldDisplayName) oldLayer.name else cleanName
+                val unchanged = oldTextState != null &&
+                    editor.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null) ==
+                    oldTextState.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null)
 
                 val targetId: String
                 val nextDoc: KromaDocument
@@ -3795,7 +3833,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     val updatedLayers = doc.layers.map { l ->
                         if (l.id == targetId) {
                             l.copy(
-                                name = cleanName,
+                                name = layerName,
                                 bitmap = null, // Non-destructive: rendered directly from textState
                                 textState = updatedState,
                                 visible = updatedState.visible
@@ -3844,9 +3882,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     state.textManagement.lines.any { it.index == idx && !it.processed }
                 }
                 pendingCommitQueueLineIndex = newlyCompletedQueueLine
-                pushHistory(prevSnapshot, historyLabel)
+                if (!unchanged) pushHistory(prevSnapshot, historyLabel)
                 warmProxyCache.put(nextDoc.id, composed)
                 rememberHistoryPreview(nextDoc, previewRenderKey(state), composed)
+                if (_uiState.value.document !== doc) {
+                    return@launch
+                }
                 syncDocInState(nextDoc, markDirty = true) { s ->
                     s.copy(
                         activeTextEditor = null,
@@ -3886,6 +3927,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 pendingCommitQueueLineIndex = null
                 isCommittingText = false
+                val pending = pendingSelectLayerAfterCommit
+                pendingSelectLayerAfterCommit = null
+                if (pending != null) _uiState.update { it.copy(selectedLayerId = pending) }
+                if (thenEdit != null) editTextLayer(thenEdit)
             }
         }
     }
@@ -4841,6 +4886,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
                 if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
+                    return@launch
+                }
+                if (_uiState.value.document !== doc) {
                     return@launch
                 }
                 textTransformInitialDoc = null

@@ -334,6 +334,7 @@ fun TextCanvasOverlay(
                         var totalMoved = 0f
                         var lastPos = down.position
                         var maxPointers = 1
+                        var panStarted = false
                         do {
                             val ev = awaitPointerEvent(PointerEventPass.Main)
                             val activeCount = ev.changes.count { it.pressed }
@@ -343,13 +344,21 @@ fun TextCanvasOverlay(
                             }
                             if (activeCount >= 2) forwardToCanvas(ev, latestCanvasGestures)
                             val ch = ev.changes.firstOrNull { it.id == down.id }
-                            if (ch != null) {
-                                totalMoved += (ch.position - lastPos).getDistance()
+                            if (ch != null && activeCount == 1) {
+                                val delta = ch.position - lastPos
+                                totalMoved += delta.getDistance()
                                 lastPos = ch.position
+                                if (!panStarted && totalMoved >= tapSlopPx) {
+                                    panStarted = true
+                                    latestCanvasGestures?.onStart?.invoke()
+                                }
+                                if (panStarted) {
+                                    latestCanvasGestures?.onTransform?.invoke(down.position, delta, 1f, 0f)
+                                }
                             }
                         } while (ev.changes.any { it.pressed })
                         val elapsed = System.currentTimeMillis() - downTime
-                        if (outsideHandler != null && maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
+                        if (!panStarted && outsideHandler != null && maxPointers == 1 && elapsed < 450L && totalMoved < tapSlopPx) {
                             val nx = (downDoc.x - rect.left) / rect.width
                             val ny = (downDoc.y - rect.top) / rect.height
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

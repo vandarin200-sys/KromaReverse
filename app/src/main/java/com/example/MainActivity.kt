@@ -1135,6 +1135,7 @@ private fun KromaStudioScreen(
                                     onEndToneRetouch = vm::endToneRetouchStroke,
                                     onCancelToneRetouch = vm::cancelToneRetouchStroke,
                                     onTapText = vm::handleTextToolCanvasTap,
+                                    onDoubleTapText = vm::handlePanTextDoubleTap,
                                     onTapFill = vm::floodFillAt,
                                     onCommitLassoFill = vm::lassoFillPolygon,
                                     onTapMagicSelect = vm::magicSelectAt,
@@ -1162,7 +1163,7 @@ private fun KromaStudioScreen(
                                                 viewportTransform = viewportTransform,
                                                 onUpdate = vm::updateTextEditor,
                                                 drawTextContent = true,
-                                                onTapOutside = { _, _ -> vm.commitTextEditor() }
+                                                onTapOutside = { nx, ny -> vm.onTextTappedAt(nx, ny) }
                                             )
                                         } else if (
                                             state.placementState == null &&
@@ -1211,6 +1212,14 @@ private fun KromaStudioScreen(
                                                     }
                                                 )
                                             }
+                                            TextOutlinesOverlay(
+                                                doc = docForText,
+                                                selectedLayerId = state.selectedLayerId,
+                                                editingLayerId = state.activeTextEditor?.editingLayerId,
+                                                zoom = canvasZoom,
+                                                panOffset = canvasPanOffset,
+                                                viewportTransform = viewportTransform
+                                            )
                                             val promptPt = state.pendingAddTextNorm
                                             if (state.activeTool == CanvasTool.TEXT && promptPt != null) {
                                                 AddTextPromptPill(

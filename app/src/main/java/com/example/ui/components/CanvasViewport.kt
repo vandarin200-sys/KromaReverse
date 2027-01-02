@@ -206,6 +206,7 @@ fun CanvasViewport(
     onEndToneRetouch: () -> Unit = {},
     onCancelToneRetouch: () -> Unit = {},
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onDoubleTapText: (normX: Float, normY: Float) -> Boolean = { _, _ -> false },
     onTapFill: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onCommitLassoFill: (polygonNorm: List<Pair<Float, Float>>) -> Unit = {},
     onTapMagicSelect: (normX: Float, normY: Float) -> Unit = { _, _ -> },
@@ -1193,11 +1194,17 @@ fun CanvasViewport(
                             1 -> {
                                 val now = System.currentTimeMillis()
                                 val isDoubleTap = (now - lastTapTimeMs) < 320L && (down.position - lastTapPos).getDistance() < 64f
+                                val normForText = screenToNorm(down.position)
+                                val nxText = normForText?.first ?: 0.5f
+                                val nyText = normForText?.second ?: 0.5f
+                                val doubleTapTextHandled = isDoubleTap && toolAtDown == CanvasTool.PAN && onDoubleTapText(nxText, nyText)
                                 if (toolAtDown == CanvasTool.TEXT && !isDoubleTap && !latestSuppressTapText) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val norm = screenToNorm(down.position)
-                                    latestOnTapText((norm?.first ?: 0.5f).coerceIn(0.06f, 0.94f), (norm?.second ?: 0.42f).coerceIn(0.06f, 0.94f))
-                                } else if (isDoubleTap && (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND || toolAtDown == CanvasTool.ZOOM)) {
+                                    latestOnTapText(nxText, nyText)
+                                } else if (toolAtDown == CanvasTool.PAN && !isDoubleTap && !latestSuppressTapText) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnTapText(nxText, nyText)
+                                } else if (isDoubleTap && (toolAtDown == CanvasTool.PAN || toolAtDown == CanvasTool.HAND || toolAtDown == CanvasTool.ZOOM) && !doubleTapTextHandled) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (zoom > 1.2f || abs(canvasRotationDeg) > 0.5f) {
                                         applyZoomAndPan(1f, Offset.Zero, 0f)

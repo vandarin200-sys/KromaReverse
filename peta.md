@@ -180,7 +180,7 @@ File entry point aplikasi: `app/src/main/java/com/example/MainActivity.kt` (Acti
 
 ### Text Engine
 
-- `TextRenderer.kt`, `TextWarpEngine.kt`, `TextScriptEngine.kt`, `TextFreeform.kt`.
+- `TextRenderer.kt`, `TextWarpEngine.kt`, `TextScriptEngine.kt`, `TextFreeform.kt`, `TextHitTest.kt` (hit-test tunggal layer teks).
 - Native: `text_script.rs`.
 - Model: `TextSpanOps.kt`, `TextTransformMath.kt`.
 
