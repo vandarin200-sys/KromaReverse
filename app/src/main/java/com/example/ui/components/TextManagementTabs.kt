@@ -624,6 +624,7 @@ fun PrefixManagementTab(
 ) {
     var editingId by remember { mutableStateOf<String?>(null) }
     var formOpen by remember { mutableStateOf(false) }
+    var showColorPicker by remember { mutableStateOf(false) }
     var showUrlImportDialog by remember { mutableStateOf(false) }
     var prefixInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
@@ -775,36 +776,26 @@ fun PrefixManagementTab(
                     ) { ignoredInput = !ignoredInput }
                 }
 
-                // Color swatch row (horizontally scrollable so Simpan always stays anchored)
-                val availableSwatches = remember(selectedColor) {
-                    if (selectedColor in PrefixSwatchColors) PrefixSwatchColors else listOf(selectedColor) + PrefixSwatchColors
-                }
+                // Warna prefix: pakai pemilih warna aplikasi (Palet/HSB/MHB), bukan swatch tetap.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        availableSwatches.forEach { argb ->
-                            val active = selectedColor == argb
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(argb))
-                                    .border(if (active) 2.dp else 1.dp, if (active) AccentIvory else StudioDivider, CircleShape)
-                                    .clickable { selectedColor = argb }
-                                    .semantics { contentDescription = "Pilih warna indikator prefix" }
-                            )
-                        }
-                    }
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedColor))
+                            .border(1.dp, StudioDivider, CircleShape)
+                            .clickable { showColorPicker = true }
+                            .semantics { contentDescription = "Pilih warna indikator prefix" }
+                    )
+                    TmActionChip(
+                        label = "Pilih warna",
+                        testTag = "prefix_color_picker_btn"
+                    ) { showColorPicker = true }
+                    Spacer(Modifier.weight(1f))
                     TmActionChip(
                         label = "Simpan",
                         selected = true,
@@ -914,6 +905,14 @@ fun PrefixManagementTab(
                 }
             }
         }
+    }
+
+    if (showColorPicker) {
+        TextColorPickerDialog(
+            color = selectedColor,
+            onColorChange = { selectedColor = it },
+            onDismiss = { showColorPicker = false }
+        )
     }
 
     if (showUrlImportDialog) {

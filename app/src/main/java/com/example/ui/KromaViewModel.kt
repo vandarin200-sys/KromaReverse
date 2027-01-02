@@ -4528,10 +4528,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val prefix = tm.prefixes.firstOrNull { it.id == prefixId } ?: return
         val preset = prefix.styleId?.let { id -> tm.stylePresets.firstOrNull { it.id == id } }
         if (preset != null) {
-            updateTextEditor { cur -> TextScriptEngine.applyPresetToTextState(cur, preset) }
+            updateTextEditor { cur -> TextScriptEngine.applyPresetToTextState(cur, preset).copy(detectedPrefixLabel = prefix.prefix) }
             showHud("Prefix '${prefix.prefix}' diterapkan · ${preset.name}")
         } else {
-            updateTextEditor { com.example.engine.model.TextSpanOps.applyPrefixColor(it, prefix.colorArgb) }
+            updateTextEditor { com.example.engine.model.TextSpanOps.applyPrefixColor(it, prefix.colorArgb).copy(detectedPrefixLabel = prefix.prefix) }
             showHud("Prefix '${prefix.prefix}' diterapkan")
         }
     }

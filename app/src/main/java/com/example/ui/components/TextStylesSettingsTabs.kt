@@ -89,30 +89,17 @@ fun TextStyleHubTab(
     activeText: TextBoxState,
     callbacks: TextManagementCallbacks
 ) {
-    var view by remember { mutableStateOf(0) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            TmActionChip(
-                label = "Prefix",
-                selected = view == 0,
-                testTag = "stylehub_prefix"
-            ) { view = 0 }
-            TmActionChip(
-                label = "Text Styles",
-                selected = view == 1,
-                testTag = "stylehub_styles"
-            ) { view = 1 }
-        }
-        if (view == 0) {
-            PrefixManagementTab(tm = tm, callbacks = callbacks)
-        } else {
-            TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
-        }
+    // Prefix dan Text Style digabung menjadi satu fitur: keduanya ditampilkan
+    // berurutan dalam satu layar, tanpa pemisahan tab.
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Prefix & Gaya Teks",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = InkPrimary
+        )
+        PrefixManagementTab(tm = tm, callbacks = callbacks)
+        HorizontalDivider(color = StudioDivider)
+        TextStylesManagerTab(tm = tm, activeText = activeText, callbacks = callbacks)
     }
 }
 

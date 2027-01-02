@@ -20,38 +20,43 @@ object TextSpanOps {
         val s = start.coerceIn(0, state.text.length)
         val e = end.coerceIn(0, state.text.length)
         if (e <= s || (color == null && strokeColor == null)) return state
-        val out = ArrayList<TextConditionalSpan>()
-        // Cut every existing span at s and e so the range becomes a clean segment.
+        val length = state.text.length
+        // Split at every span edge plus the edited range so each segment keeps a single,
+        // consistent set of attributes (no partial-overlap attribute loss).
+        val points = sortedSetOf(0, length, s, e)
         for (span in state.styledSpans) {
-            if (span.end <= s || span.start >= e) {
-                out.add(span)
-                continue
+            points.add(span.start.coerceIn(0, length))
+            points.add(span.end.coerceIn(0, length))
+        }
+        val out = ArrayList<TextConditionalSpan>()
+        for ((a, b) in points.zipWithNext()) {
+            if (b <= a) continue
+            val covering = state.styledSpans.filter { it.start <= a && it.end >= b }
+            val base = TextConditionalSpan(start = a, end = b)
+            var merged = covering.fold(base) { acc, span ->
+                acc.copy(
+                    styleTag = acc.styleTag ?: span.styleTag,
+                    stylePresetId = acc.stylePresetId ?: span.stylePresetId,
+                    bold = acc.bold ?: span.bold,
+                    italic = acc.italic ?: span.italic,
+                    textColor = acc.textColor ?: span.textColor,
+                    fontSizeScale = if (acc.fontSizeScale != 1f) acc.fontSizeScale else span.fontSizeScale,
+                    strokeColor = acc.strokeColor ?: span.strokeColor
+                )
             }
-            if (span.start < s) out.add(span.copy(end = s))
-            if (span.end > e) out.add(span.copy(start = e))
-        }
-        val covering = state.styledSpans.filter { it.start <= s && it.end >= e }
-        val base = TextConditionalSpan(start = s, end = e)
-        var merged = covering.fold(base) { acc, span ->
-            acc.copy(
-                styleTag = acc.styleTag ?: span.styleTag,
-                stylePresetId = acc.stylePresetId ?: span.stylePresetId,
-                bold = acc.bold ?: span.bold,
-                italic = acc.italic ?: span.italic,
-                textColor = acc.textColor ?: span.textColor,
-                fontSizeScale = if (acc.fontSizeScale != 1f) acc.fontSizeScale else span.fontSizeScale,
-                strokeColor = acc.strokeColor ?: span.strokeColor
-            )
-        }
-        merged = merged.copy(
-            textColor = color ?: merged.textColor,
-            strokeColor = strokeColor ?: merged.strokeColor
-        )
-        if (merged.bold != null || merged.italic != null || merged.textColor != null ||
-            merged.strokeColor != null || merged.fontSizeScale != 1f ||
-            merged.styleTag != null || merged.stylePresetId != null
-        ) {
-            out.add(merged)
+            val inRange = a >= s && b <= e
+            if (inRange) {
+                merged = merged.copy(
+                    textColor = color ?: merged.textColor,
+                    strokeColor = strokeColor ?: merged.strokeColor
+                )
+            }
+            if (merged.bold != null || merged.italic != null || merged.textColor != null ||
+                merged.strokeColor != null || merged.fontSizeScale != 1f ||
+                merged.styleTag != null || merged.stylePresetId != null
+            ) {
+                out.add(merged)
+            }
         }
         out.sortBy { it.start }
         return state.copy(styledSpans = out)
