@@ -5554,7 +5554,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             cloneStrokeStarted = true
             cloneStrokeLabel = label
             cloneStrokeIsHealing = isHealing
-            cloneStrokeTargetLayerIdx = targetIdx
+            cloneTargetLayerIdx = targetIdx
             cloneStrokeDstStart = nx to ny
             cloneStrokeSrcStart = state.cloneSourceNorm
             cloneSourceSnapshot = buildCloneSourceSnapshot(doc, existingBmp)
