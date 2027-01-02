@@ -163,6 +163,7 @@ import com.example.ui.components.AddTextPromptPill
 import com.example.ui.components.CanvasGestureController
 import com.example.ui.components.FreeTransformOverlay
 import com.example.ui.components.TextCanvasOverlay
+import com.example.ui.components.TextOutlinesOverlay
 import com.example.ui.components.TextEditorPanel
 import com.example.ui.components.TextManagementCallbacks
 import com.example.ui.components.EdgeFloatingToolsColumn
