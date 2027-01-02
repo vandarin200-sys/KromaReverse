@@ -9,6 +9,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
@@ -25,6 +27,7 @@ fun TextOutlinesOverlay(
     selectedLayerId: String?,
     editingLayerId: String?,
     textSelectionDetached: Boolean = false,
+    previewExcludedLayerIds: Set<String> = emptySet(),
     zoom: Float,
     panOffset: androidx.compose.ui.geometry.Offset,
     viewportTransform: com.example.engine.model.CanvasViewportTransform,
@@ -99,6 +102,18 @@ fun TextOutlinesOverlay(
                     val matrix = ts.buildTransformMatrix(rect.left, rect.top, rect.width, rect.height)
                     val renderScale = (doc.width.toFloat().coerceAtLeast(1f) / 960f).coerceAtLeast(0.05f)
                     val baselineShiftScreen = ts.baselineShiftPx * renderScale * docScale
+                    // Composite belum memuat layer ini: gambar teksnya agar tidak sempat hilang.
+                    if (layer.id in previewExcludedLayerIds) {
+                        drawIntoCanvas { canvas ->
+                            TextRenderer.drawTextBox(
+                                canvas = canvas.nativeCanvas,
+                                state = ts,
+                                centerX = matrix.centerX,
+                                centerY = rect.top + ts.centerNormY * rect.height,
+                                refWidthPx = rect.width
+                            )
+                        }
+                    }
                     withTransform({
                         translate(matrix.centerX, matrix.centerY + baselineShiftScreen)
                         rotate(degrees = ts.rotationDeg, pivot = androidx.compose.ui.geometry.Offset.Zero)

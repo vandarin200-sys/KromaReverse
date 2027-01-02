@@ -49,3 +49,4 @@ KromaViewModel sangat besar.
 ## Catatan Perubahan Terbaru (v1.2.35-fix)
 
 - TextHitTest, TextOutlinesOverlay, dan overlay teks diperbarui untuk hit-test dan tampilan kotak teks.
+- Commit editor dan transform teks langsung diterapkan; composite dirender di belakang dan overlay menggambar teks sementara. Ketuk area kosong menutup editor dan melepas seleksi.

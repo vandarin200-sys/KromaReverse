@@ -254,7 +254,8 @@ fun TextCanvasOverlay(
     }
     val effectiveState = liveState ?: state
     val isExcludedFromPreview = state.editingLayerId != null && state.editingLayerId in previewExcludedLayerIds
-    val effectiveDrawText = isExcludedFromPreview
+    // Teks baru belum ada di composite, jadi overlay yang harus menggambarnya.
+    val effectiveDrawText = if (state.editingLayerId == null) drawTextContent else isExcludedFromPreview
 
     fun resolveDocRect(vpW: Float, vpH: Float): Rect {
         val vt = latestTransform
@@ -521,7 +522,16 @@ fun TextCanvasOverlay(
                                 // Keep live preview painted until ViewModel finishes committing the new frame
                             }
                         } else if (!abortedMultitouch && !onMoveButton && mode == TextTransformHandle.MOVE) {
-                            latestOnTapInside?.invoke()
+                            // Bantalan sentuh hanya untuk menggeser; ketukan di luar kotak yang
+                            // terlihat dianggap mengetuk area kosong.
+                            if (matrix.containsScreenPoint(downDoc.x, downDoc.y, halfW, halfH, 0f)) {
+                                latestOnTapInside?.invoke()
+                            } else {
+                                latestOnTapOutside?.invoke(
+                                    (downDoc.x - rect.left) / rect.width,
+                                    (downDoc.y - rect.top) / rect.height
+                                )
+                            }
                         }
                         snapX = false
                         snapY = false

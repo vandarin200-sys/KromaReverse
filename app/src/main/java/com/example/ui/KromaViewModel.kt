@@ -482,14 +482,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val brushStabilizerEngine = BrushStabilizer()
     private val timelapseByDoc = mutableMapOf<String, MutableList<Bitmap>>()
     private val lastTimelapseCaptureMs = mutableMapOf<String, Long>()
-    private var isCommittingText = false
     private var textEditInitialDoc: KromaDocument? = null
     private var pendingSelectLayerAfterCommit: String? = null
-    private var isCommittingTextTransform = false
     private var textTransformInitialDoc: KromaDocument? = null
     private val removeStrokeHistory = mutableListOf<Int>()
     private var lastRemoveNorm: Pair<Float, Float>? = null
-    private var textTransformCommitJob: Job? = null
     private var removeJob: Job? = null
     private var modelDownloadJob: Job? = null
     private val modelDownloadCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -677,7 +674,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         removeJob?.cancel()
         removeCancelled.set(true)
         OnnxLamaEngine.terminateActiveRuns()
-        textTransformCommitJob?.cancel()
         modelDownloadJob?.cancel()
         modelDownloadCancelled.set(true)
         OnnxLamaEngine.release()
@@ -3486,7 +3482,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun openTextEditorAt(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
-        if (state.activeTextEditor != null || isCommittingText) return
+        if (state.activeTextEditor != null) return
 
         val docW = doc.width.toFloat().coerceAtLeast(1f)
         val docH = doc.height.toFloat().coerceAtLeast(1f)
@@ -3513,7 +3509,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun handleTextToolCanvasTap(normX: Float, normY: Float, tappedOutsideSelectedBox: Boolean = false) {
         val state = _uiState.value
         val doc = state.document ?: return
-        if (state.activeTextEditor != null || isCommittingText) return
+        if (state.activeTextEditor != null) return
 
         val docW = doc.width.toFloat().coerceAtLeast(1f)
         val docH = doc.height.toFloat().coerceAtLeast(1f)
@@ -3639,7 +3635,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openNewTextEditorAt(normX: Float, normY: Float) {
         val state = _uiState.value
-        if (state.activeTextEditor != null || isCommittingText) return
+        if (state.activeTextEditor != null) return
         val doc = state.document ?: return
         val docW = doc.width.toFloat().coerceAtLeast(1f)
         textEditInitialDoc = null
@@ -3712,7 +3708,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun onTextTappedAt(normX: Float, normY: Float) {
         val doc = _uiState.value.document ?: return
         val hit = TextHitTest.topTextAt(doc, normX * doc.width, normY * doc.height, doc.width * 0.025f)
-        if (hit != null) onTextTapped(hit.id) else commitTextEditor()
+        if (hit != null) {
+            onTextTapped(hit.id)
+        } else {
+            commitTextEditor()
+            _uiState.update { it.copy(textSelectionDetached = true, pendingAddTextNorm = null) }
+        }
     }
 
     fun hasTextAt(normX: Float, normY: Float): Boolean {
@@ -3766,7 +3767,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
         persistLastUsedFont(ts.fontOption, ts.customFontId, ts.customFontName, ts.fontWeight, ts.bold, ts.italic)
         // Hide the committed text layer from renderedPreview immediately so only TextCanvasOverlay renders it
-        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id))
+        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id), quickPassFirst = true)
     }
 
     fun updateTextEditor(transform: (TextBoxState) -> TextBoxState) {
@@ -3820,7 +3821,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
      * in the SAME state update that clears activeTextEditor so zero duplicate/flicker frames occur.
      */
     fun commitTextEditor(thenEdit: String? = null) {
-        if (isCommittingText) return
         val state = _uiState.value
         val editor = state.activeTextEditor ?: return
         val doc = state.document ?: return
@@ -3834,208 +3834,113 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        isCommittingText = true
         // Text colour goes first, so it ends up above the outline colour in the palette.
         if (editor.strokeWidthPx > 0f) rememberUsedColor(editor.strokeColor)
         rememberUsedColor(editor.textColor)
         val prevSnapshot = textEditInitialDoc ?: doc
         textEditInitialDoc = null
 
-        viewModelScope.launch {
-            try {
-                val cleanName = editor.layerDisplayName("Teks")
-                val existingId = editor.editingLayerId
-                val existingIndex = if (existingId != null) doc.layers.indexOfFirst { it.id == existingId } else -1
-                val oldLayer = if (existingIndex >= 0) doc.layers.getOrNull(existingIndex) else null
-                val oldTextState = oldLayer?.textState
-                val oldDisplayName = oldTextState?.layerDisplayName("Teks")
-                val layerName = if (existingIndex >= 0 && oldLayer != null && oldLayer.name != oldDisplayName) oldLayer.name else cleanName
-                val unchanged = oldTextState != null &&
-                    editor.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null) ==
-                    oldTextState.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null)
+        val cleanName = editor.layerDisplayName("Teks")
+        val existingId = editor.editingLayerId
+        val existingIndex = if (existingId != null) doc.layers.indexOfFirst { it.id == existingId } else -1
+        val oldLayer = if (existingIndex >= 0) doc.layers.getOrNull(existingIndex) else null
+        val oldTextState = oldLayer?.textState
+        val oldDisplayName = oldTextState?.layerDisplayName("Teks")
+        val layerName = if (existingIndex >= 0 && oldLayer != null && oldLayer.name != oldDisplayName) oldLayer.name else cleanName
+        val unchanged = oldTextState != null &&
+            editor.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null) ==
+            oldTextState.copy(activeTab = com.example.engine.model.TextPanelTab.TEXT, editingLayerId = null)
 
-                val targetId: String
-                val nextDoc: KromaDocument
-                val historyLabel: String
-                val hudText: String
+        val targetId: String
+        val nextDoc: KromaDocument
+        val historyLabel: String
+        val hudText: String
 
-                if (existingIndex >= 0) {
-                    targetId = existingId!!
-                    val updatedState = editor.copy(editingLayerId = targetId)
-                    val updatedLayers = doc.layers.map { l ->
-                        if (l.id == targetId) {
-                            l.copy(
-                                name = layerName,
-                                bitmap = null, // Non-destructive: rendered directly from textState
-                                textState = updatedState,
-                                visible = updatedState.visible
-                            )
-                        } else l
-                    }
-                    nextDoc = doc.copy(layers = updatedLayers)
-                    historyLabel = "Edit teks: $cleanName"
-                    hudText = "Teks diperbarui"
-                } else {
-                    targetId = UUID.randomUUID().toString()
-                    val newState = editor.copy(id = editor.id, editingLayerId = targetId)
-                    val newLayer = LayerNode(
-                        id = targetId,
-                        name = cleanName,
-                        kind = LayerKind.TYPE_LAYER,
-                        bitmap = null, // Non-destructive vector/text layer
-                        textState = newState,
-                        blendMode = BlendMode.NORMAL,
-                        opacity = 1f,
-                        visible = newState.visible
+        if (existingIndex >= 0) {
+            targetId = existingId!!
+            val updatedState = editor.copy(editingLayerId = targetId)
+            val updatedLayers = doc.layers.map { l ->
+                if (l.id == targetId) {
+                    l.copy(
+                        name = layerName,
+                        bitmap = null, // Non-destructive: rendered directly from textState
+                        textState = updatedState,
+                        visible = updatedState.visible
                     )
-                    val idx = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
-                    val nextLayers = doc.layers.toMutableList()
-                    if (idx >= 0) nextLayers.add(idx + 1, newLayer) else nextLayers.add(newLayer)
-                    nextDoc = doc.copy(layers = nextLayers)
-                    historyLabel = "Tambah teks: $cleanName"
-                    hudText = "Layer teks ditambahkan: $cleanName"
-                }
-
-                val lutMap = state.luts.associateBy { it.id }
-                val wireframe = state.showFallbackWireframe
-                val composed = withContext(Dispatchers.Default) {
-                    CompositorEngine.composite(
-                        doc = nextDoc,
-                        lutCatalog = lutMap,
-                        maxDim = adaptiveBudget.previewMaxDimHq,
-                        showFallbackWireframe = wireframe,
-                        excludedLayerIds = emptySet(),
-                        maxPixels = adaptiveBudget.previewMaxPixelsHq
-                    )
-                }
-                val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
-
-                val newlyCompletedQueueLine = editor.sourceQueueLineIndex?.takeIf { idx ->
-                    state.textManagement.lines.any { it.index == idx && !it.processed }
-                }
-                pendingCommitQueueLineIndex = newlyCompletedQueueLine
-
-                // Jika dokumen berubah selama komposit, terapkan perubahan layer target ke dokumen TERBARU.
-                val latestDocAtCommit = _uiState.value.document
-                val docChangedDuringCommit = latestDocAtCommit != null && latestDocAtCommit !== doc
-
-                val targetLayerStillExists = if (existingIndex >= 0) {
-                    (latestDocAtCommit ?: doc).layers.any { it.id == targetId }
-                } else true
-
-                if (docChangedDuringCommit && existingIndex >= 0 && !targetLayerStillExists) {
-                    showHud("Layer teks sudah dihapus")
-                    _uiState.update { it.copy(activeTextEditor = null) }
-                    return@launch
-                }
-
-                val finalDoc: KromaDocument
-                val finalComposed: android.graphics.Bitmap
-                val finalHist: FloatArray
-                if (docChangedDuringCommit) {
-                    val baseDoc = latestDocAtCommit!!
-                    val rebuiltDoc = if (existingIndex >= 0) {
-                        baseDoc.copy(
-                            layers = baseDoc.layers.map { l ->
-                                if (l.id == targetId) {
-                                    l.copy(
-                                        name = layerName,
-                                        bitmap = null,
-                                        textState = editor.copy(editingLayerId = targetId),
-                                        visible = editor.visible
-                                    )
-                                } else l
-                            }
-                        )
-                    } else {
-                        val newState = editor.copy(id = editor.id, editingLayerId = targetId)
-                        val newLayer = LayerNode(
-                            id = targetId,
-                            name = layerName,
-                            kind = LayerKind.TYPE_LAYER,
-                            bitmap = null,
-                            textState = newState,
-                            blendMode = BlendMode.NORMAL,
-                            opacity = 1f,
-                            visible = newState.visible
-                        )
-                        val idx = baseDoc.layers.indexOfFirst { it.id == state.selectedLayerId }
-                        val nextLayers = baseDoc.layers.toMutableList()
-                        if (idx >= 0) nextLayers.add(idx + 1, newLayer) else nextLayers.add(newLayer)
-                        baseDoc.copy(layers = nextLayers)
-                    }
-                    val recomposed = withContext(Dispatchers.Default) {
-                        CompositorEngine.composite(
-                            doc = rebuiltDoc,
-                            lutCatalog = lutMap,
-                            maxDim = adaptiveBudget.previewMaxDimHq,
-                            showFallbackWireframe = wireframe,
-                            excludedLayerIds = emptySet(),
-                            maxPixels = adaptiveBudget.previewMaxPixelsHq
-                        )
-                    }
-                    val recomputedHist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(recomposed) }
-                    finalDoc = rebuiltDoc
-                    finalComposed = recomposed
-                    finalHist = recomputedHist
-                    if (!unchanged) pushHistory(prevSnapshot, historyLabel)
-                    warmProxyCache.put(finalDoc.id, finalComposed)
-                    rememberHistoryPreview(finalDoc, previewRenderKey(state), finalComposed)
-                } else {
-                    finalDoc = nextDoc
-                    finalComposed = composed
-                    finalHist = hist
-                    if (!unchanged) pushHistory(prevSnapshot, historyLabel)
-                    warmProxyCache.put(finalDoc.id, finalComposed)
-                    rememberHistoryPreview(finalDoc, previewRenderKey(state), finalComposed)
-                }
-
-                syncDocInState(finalDoc, markDirty = true) { s ->
-                    s.copy(
-                        activeTextEditor = null,
-                        selectedLayerId = targetId,
-                        textSelectionDetached = false,
-                        pendingAddTextNorm = null,
-                        lastUsedFontOption = editor.fontOption,
-                        lastUsedCustomFontId = editor.customFontId,
-                        lastUsedCustomFontName = editor.customFontName,
-                        lastUsedFontWeight = editor.fontWeight,
-                        lastUsedBold = editor.bold,
-                        lastUsedItalic = editor.italic,
-                        renderedPreview = if (s.activeDocId == finalDoc.id) finalComposed else s.renderedPreview,
-                        previewExcludedLayerIds = if (s.activeDocId == finalDoc.id) emptySet() else s.previewExcludedLayerIds,
-                        histogram = if (s.activeDocId == finalDoc.id) finalHist else s.histogram,
-                        cacheStatuses = s.cacheStatuses + (finalDoc.id to DocCacheStatus.READY),
-                        isRendering = false
-                    )
-                }
-                if (newlyCompletedQueueLine != null) {
-                    markQueueLineProcessedAndAdvance(
-                        lineIndex = newlyCompletedQueueLine,
-                        advance = state.textManagement.settings.autoAdvance
-                    )
-                }
-                persistLastUsedFont(
-                    editor.fontOption,
-                    editor.customFontId,
-                    editor.customFontName,
-                    editor.fontWeight,
-                    editor.bold,
-                    editor.italic
-                )
-                if (existingIndex < 0) {
-                    recordActionIfActive("Add Text", "Text", ActionOp.AddTextOp(editor.text, editor.fontSizePx, editor.textColor), cleanName, targetLayerId = targetId)
-                }
-                showHud(hudText)
-            } finally {
-                pendingCommitQueueLineIndex = null
-                isCommittingText = false
-                val pending = pendingSelectLayerAfterCommit
-                pendingSelectLayerAfterCommit = null
-                if (pending != null) _uiState.update { it.copy(selectedLayerId = pending) }
-                if (thenEdit != null) editTextLayer(thenEdit)
+                } else l
             }
+            nextDoc = doc.copy(layers = updatedLayers)
+            historyLabel = "Edit teks: $cleanName"
+            hudText = "Teks diperbarui"
+        } else {
+            targetId = UUID.randomUUID().toString()
+            val newState = editor.copy(id = editor.id, editingLayerId = targetId)
+            val newLayer = LayerNode(
+                id = targetId,
+                name = cleanName,
+                kind = LayerKind.TYPE_LAYER,
+                bitmap = null, // Non-destructive vector/text layer
+                textState = newState,
+                blendMode = BlendMode.NORMAL,
+                opacity = 1f,
+                visible = newState.visible
+            )
+            val idx = doc.layers.indexOfFirst { it.id == state.selectedLayerId }
+            val nextLayers = doc.layers.toMutableList()
+            if (idx >= 0) nextLayers.add(idx + 1, newLayer) else nextLayers.add(newLayer)
+            nextDoc = doc.copy(layers = nextLayers)
+            historyLabel = "Tambah teks: $cleanName"
+            hudText = "Layer teks ditambahkan: $cleanName"
         }
+
+        pendingCommitQueueLineIndex = editor.sourceQueueLineIndex?.takeIf { idx ->
+            state.textManagement.lines.any { it.index == idx && !it.processed }
+        }
+        val newlyCompletedQueueLine = pendingCommitQueueLineIndex
+        if (!unchanged) pushHistory(prevSnapshot, historyLabel)
+        pendingCommitQueueLineIndex = null
+
+        // Editor ditutup saat itu juga. Composite dirender di belakang; sampai hasilnya siap,
+        // layer ini tetap digambar oleh overlay (ditandai lewat previewExcludedLayerIds).
+        syncDocInState(nextDoc, markDirty = true) { s ->
+            s.copy(
+                activeTextEditor = null,
+                selectedLayerId = targetId,
+                textSelectionDetached = false,
+                pendingAddTextNorm = null,
+                lastUsedFontOption = editor.fontOption,
+                lastUsedCustomFontId = editor.customFontId,
+                lastUsedCustomFontName = editor.customFontName,
+                lastUsedFontWeight = editor.fontWeight,
+                lastUsedBold = editor.bold,
+                lastUsedItalic = editor.italic,
+                previewExcludedLayerIds = if (existingIndex < 0) s.previewExcludedLayerIds + targetId else s.previewExcludedLayerIds
+            )
+        }
+        scheduleRender(nextDoc, immediate = true, excludedOverride = emptySet(), quickPassFirst = true)
+
+        if (newlyCompletedQueueLine != null) {
+            markQueueLineProcessedAndAdvance(
+                lineIndex = newlyCompletedQueueLine,
+                advance = state.textManagement.settings.autoAdvance
+            )
+        }
+        persistLastUsedFont(
+            editor.fontOption,
+            editor.customFontId,
+            editor.customFontName,
+            editor.fontWeight,
+            editor.bold,
+            editor.italic
+        )
+        if (existingIndex < 0) {
+            recordActionIfActive("Add Text", "Text", ActionOp.AddTextOp(editor.text, editor.fontSizePx, editor.textColor), cleanName, targetLayerId = targetId)
+        }
+        showHud(hudText)
+        val pending = pendingSelectLayerAfterCommit
+        pendingSelectLayerAfterCommit = null
+        if (pending != null) _uiState.update { it.copy(selectedLayerId = pending) }
+        if (thenEdit != null) editTextLayer(thenEdit)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -4891,8 +4796,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.activeTextEditor != null) return
         // Cancel any pending commit composite so consecutive drags/rotations never feel locked
-        textTransformCommitJob?.cancel()
-        isCommittingTextTransform = false
         val doc = state.document ?: return
         val layer = doc.layers.firstOrNull { it.id == layerId && it.kind == LayerKind.TYPE_LAYER && !it.locked } ?: return
         val ts = if (state.transformingTextLayerId == layerId && state.activeTextTransform != null) {
@@ -4910,7 +4813,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 activeTextTransform = ts.copy(editingLayerId = layer.id)
             )
         }
-        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id))
+        scheduleRender(doc, immediate = true, excludedOverride = setOf(layer.id), quickPassFirst = true)
     }
 
     fun updateTextLayerTransform(transform: (TextBoxState) -> TextBoxState) {
@@ -4965,74 +4868,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             )
         } else doc
 
-        // Update document textState immediately so re-grabbing never jumps back while background compositing runs
         if (changed) {
+            pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
             syncDocInState(nextDoc, markDirty = true)
         }
-
-        textTransformCommitJob?.cancel()
-        isCommittingTextTransform = true
-        renderJob?.cancel()
-        textTransformCommitJob = viewModelScope.launch {
-            try {
-                val lutMap = state.luts.associateBy { it.id }
-                val wireframe = state.showFallbackWireframe
-                val latestDocForTransform = _uiState.value.document
-                val layerStillExists = latestDocForTransform?.layers?.any { it.id == layerId } ?: doc.layers.any { it.id == layerId }
-                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
-                    return@launch
-                }
-                if (!layerStillExists) {
-                    showHud("Layer teks sudah dihapus")
-                    textTransformInitialDoc = null
-                    _uiState.update { it.copy(activeTextTransform = null, transformingTextLayerId = null) }
-                    return@launch
-                }
-                val finalDoc = if (latestDocForTransform != null && latestDocForTransform !== nextDoc) {
-                    latestDocForTransform.copy(
-                        layers = latestDocForTransform.layers.map { l ->
-                            if (l.id == layerId) {
-                                l.copy(
-                                    bitmap = null,
-                                    textState = updatedTs.copy(editingLayerId = layerId)
-                                )
-                            } else l
-                        }
-                    )
-                } else nextDoc
-                val composed = withContext(Dispatchers.Default) {
-                    CompositorEngine.composite(
-                        doc = finalDoc,
-                        lutCatalog = lutMap,
-                        maxDim = adaptiveBudget.previewMaxDimHq,
-                        showFallbackWireframe = wireframe,
-                        excludedLayerIds = emptySet(),
-                        maxPixels = adaptiveBudget.previewMaxPixelsHq
-                    )
-                }
-                val hist = withContext(Dispatchers.Default) { CompositorEngine.computeHistogram(composed) }
-                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) {
-                    return@launch
-                }
-                textTransformInitialDoc = null
-                if (changed) pushHistory(prevSnapshot, "Transform teks: ${origLayer.name}")
-                warmProxyCache.put(finalDoc.id, composed)
-                rememberHistoryPreview(finalDoc, previewRenderKey(state), composed)
-                syncDocInState(finalDoc, markDirty = changed) { s ->
-                    s.copy(
-                        activeTextTransform = null,
-                        transformingTextLayerId = null,
-                        renderedPreview = if (s.activeDocId == finalDoc.id) composed else s.renderedPreview,
-                        previewExcludedLayerIds = if (s.activeDocId == finalDoc.id) emptySet() else s.previewExcludedLayerIds,
-                        histogram = if (s.activeDocId == nextDoc.id) hist else s.histogram,
-                        cacheStatuses = s.cacheStatuses + (nextDoc.id to DocCacheStatus.READY),
-                        isRendering = false
-                    )
-                }
-            } finally {
-                isCommittingTextTransform = false
-            }
-        }
+        textTransformInitialDoc = null
+        _uiState.update { it.copy(activeTextTransform = null, transformingTextLayerId = null) }
+        scheduleRender(nextDoc, immediate = true, excludedOverride = emptySet(), quickPassFirst = true)
     }
 
     fun toggleCompareSplit() {

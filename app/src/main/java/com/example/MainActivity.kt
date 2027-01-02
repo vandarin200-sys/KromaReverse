@@ -1172,6 +1172,7 @@ private fun KromaStudioScreen(
                                                 selectedLayerId = state.selectedLayerId,
                                                 editingLayerId = state.activeTextEditor?.editingLayerId,
                                                 textSelectionDetached = state.textSelectionDetached,
+                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                 zoom = canvasZoom,
                                                 panOffset = canvasPanOffset,
                                                 viewportTransform = viewportTransform
@@ -1229,6 +1230,7 @@ private fun KromaStudioScreen(
                                                 selectedLayerId = state.selectedLayerId,
                                                 editingLayerId = state.activeTextEditor?.editingLayerId,
                                                 textSelectionDetached = state.textSelectionDetached,
+                                                previewExcludedLayerIds = state.previewExcludedLayerIds,
                                                 zoom = canvasZoom,
                                                 panOffset = canvasPanOffset,
                                                 viewportTransform = viewportTransform
@@ -1522,7 +1524,7 @@ private fun KromaStudioScreen(
                                             onUpdate = vm::updateTextEditor,
                                             drawTextContent = true,
                                             previewExcludedLayerIds = state.previewExcludedLayerIds,
-                                            onTapOutside = { _, _ -> vm.commitTextEditor() }
+                                            onTapOutside = { nx, ny -> vm.onTextTappedAt(nx, ny) }
                                         )
                                     } else if (
                                         state.placementState == null &&
@@ -1577,6 +1579,7 @@ private fun KromaStudioScreen(
                                             selectedLayerId = state.selectedLayerId,
                                             editingLayerId = state.activeTextEditor?.editingLayerId,
                                             textSelectionDetached = state.textSelectionDetached,
+                                            previewExcludedLayerIds = state.previewExcludedLayerIds,
                                             zoom = canvasZoom,
                                             panOffset = canvasPanOffset,
                                             viewportTransform = viewportTransform
