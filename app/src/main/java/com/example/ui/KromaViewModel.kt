@@ -3535,9 +3535,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             isAttachedToText && hitExisting != null -> {
                 if (hitExisting.id == currentSelectedText.id) {
                     editTextLayer(hitExisting.id)
-                } else if (state.activeTool == CanvasTool.TEXT) {
-                    // Pindah ke teks lain sekaligus membuka editor.
-                    onTextTapped(hitExisting.id)
                 } else {
                     _uiState.update {
                         it.copy(
@@ -3560,18 +3557,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 showHud("Seleksi dilepas · ketuk kosong untuk teks baru")
             }
             hitExisting != null -> {
-                if (state.activeTool == CanvasTool.TEXT) {
-                    // Satu ketukan langsung membuka editor teks yang diketuk.
-                    onTextTapped(hitExisting.id)
-                } else {
-                    // Re-attach the tapped text layer's dashed rectangle
-                    _uiState.update {
-                        it.copy(
-                            selectedLayerId = hitExisting.id,
-                            textSelectionDetached = false,
-                            pendingAddTextNorm = null
-                        )
-                    }
+                // Re-attach/memilih area teks yang diketuk; editor dibuka pada ketukan berikutnya.
+                _uiState.update {
+                    it.copy(
+                        selectedLayerId = hitExisting.id,
+                        textSelectionDetached = false,
+                        pendingAddTextNorm = null
+                    )
                 }
             }
             else -> {
@@ -3684,9 +3676,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val editor = state.activeTextEditor
         if (editor != null) {
             if (editor.editingLayerId == layerId) return
-            commitTextEditor(thenEdit = layerId)
+            // Tutup editor saat ini, lalu tampilkan area teks yang diketuk (tanpa membuka editor).
+            pendingSelectLayerAfterCommit = layerId
+            commitTextEditor()
         } else {
-            editTextLayer(layerId)
+            // Tampilkan area teks yang diketuk; editor dibuka pada ketukan berikutnya.
+            selectLayer(layerId)
         }
     }
 
