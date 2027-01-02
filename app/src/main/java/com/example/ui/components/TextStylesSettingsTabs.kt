@@ -449,7 +449,8 @@ private fun MissingFontsCard(styles: List<TextStylePreset>, callbacks: TextManag
         }
         missing.forEach { name ->
             val lookup = callbacks.missingFontLookups[name]
-            val match = lookup?.match
+            val candidateName = lookup?.candidateName
+            val exact = lookup?.exact == true
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(name, style = MaterialTheme.typography.bodySmall, color = InkPrimary, maxLines = 1)
@@ -458,15 +459,18 @@ private fun MissingFontsCard(styles: List<TextStylePreset>, callbacks: TextManag
                         lookup.searching -> "Mencari..."
                         lookup.installing -> "Memasang..."
                         lookup.message != null -> lookup.message
-                        match != null -> if (match.exact) "Ditemukan: ${match.font.name}" else "Mirip: ${match.font.name}"
+                        candidateName != null -> {
+                            val provider = lookup.openMatch?.result?.provider ?: "Font FindeR"
+                            if (exact) "Ditemukan: $candidateName ($provider)" else "Mirip: $candidateName ($provider)"
+                        }
                         else -> null
                     }
                     if (note != null) {
                         Text(note, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkSecondary)
                     }
                 }
-                if (match != null && !lookup.installing) {
-                    TmActionChip(label = "Pasang", selected = match.exact, testTag = "missing_font_install") {
+                if (lookup != null && lookup.hasInstall && !lookup.installing) {
+                    TmActionChip(label = "Pasang", selected = exact, testTag = "missing_font_install") {
                         callbacks.onInstallMissingFont(name)
                     }
                 }

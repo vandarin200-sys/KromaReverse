@@ -59,6 +59,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.GoogleFontResult
+import com.example.engine.data.OpenFontResult
 import com.example.engine.model.TextFontOption
 import com.example.engine.shader.TextRenderer
 import com.example.ui.theme.AccentCoral
@@ -95,6 +96,12 @@ fun FontPickerDialog(
     finderError: String? = null,
     onSearchFinder: (String) -> Unit = {},
     onInstallFinder: (FinderFamily) -> Unit = {},
+    openResults: List<OpenFontResult> = emptyList(),
+    openSearching: Boolean = false,
+    openInstallingKey: String? = null,
+    openError: String? = null,
+    onSearchOpen: (String) -> Unit = {},
+    onInstallOpen: (OpenFontResult) -> Unit = {},
     missingFontName: String? = null,
     onSelectBuiltIn: (TextFontOption) -> Unit,
     onSelectCustom: (CustomFontRecord) -> Unit,
@@ -111,9 +118,11 @@ fun FontPickerDialog(
             delay(320L)
             onSearchGoogle(trimmed)
             onSearchFinder(trimmed)
+            onSearchOpen(trimmed)
         } else {
             onSearchGoogle("")
             onSearchFinder("")
+            onSearchOpen("")
         }
     }
 
@@ -352,6 +361,55 @@ fun FontPickerDialog(
                                 CircularProgressIndicator(color = AccentIvory, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
                                 Text("Pasang", style = MaterialTheme.typography.labelSmall, color = AccentIvory)
+                            }
+                        }
+                    }
+                }
+
+                // Open-license providers: Fontsource, Jinero, Google Fonts
+                if (trimmed.length >= 2) {
+                    item(key = "open_header") {
+                        Text("Sumber Fon Terbuka · \"$trimmed\"", style = MaterialTheme.typography.labelSmall, color = AccentCoral)
+                    }
+                    val openNote = when {
+                        openSearching -> "Mencari di Fontsource, Jinero, Google Fonts..."
+                        openError != null -> openError
+                        openResults.isEmpty() -> "Tidak ditemukan di sumber fon terbuka."
+                        else -> null
+                    }
+                    if (openNote != null) {
+                        item(key = "open_note") {
+                            Text(openNote, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                        }
+                    }
+                    items(openResults, key = { "of_${it.key}" }) { result ->
+                        val alreadyInstalled = customFonts.firstOrNull { it.name.equals(result.family, ignoreCase = true) }
+                        val installing = openInstallingKey == result.key
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioCard)
+                                .clickable(enabled = !installing && openInstallingKey == null) {
+                                    if (alreadyInstalled != null) onSelectCustom(alreadyInstalled) else onInstallOpen(result)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(result.family, style = MaterialTheme.typography.bodyMedium, color = InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val subtitle = buildString {
+                                    append(result.provider)
+                                    if (result.category.isNotBlank()) append(" · ").append(result.category)
+                                    if (result.license.isNotBlank()) append(" · ").append(result.license)
+                                }
+                                Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = InkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            when {
+                                installing -> CircularProgressIndicator(color = AccentIvory, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                alreadyInstalled != null -> Text("Pakai", style = MaterialTheme.typography.labelSmall, color = AccentIvory)
+                                else -> Text("Pasang", style = MaterialTheme.typography.labelSmall, color = AccentIvory)
                             }
                         }
                     }

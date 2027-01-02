@@ -33,6 +33,9 @@ import com.example.engine.data.FontFinderMatcher
 import com.example.engine.data.FontFinderRepository
 import com.example.engine.data.FontRepository
 import com.example.engine.data.GoogleFontResult
+import com.example.engine.data.OpenFontMatch
+import com.example.engine.data.OpenFontRepository
+import com.example.engine.data.OpenFontResult
 import com.example.engine.data.ProjectGroup
 import com.example.engine.data.ProjectRecord
 import com.example.engine.data.ProjectRepository
@@ -193,8 +196,14 @@ data class MissingFontLookup(
     val searching: Boolean = false,
     val installing: Boolean = false,
     val match: FinderMatch? = null,
+    val openMatch: OpenFontMatch? = null,
     val message: String? = null
-)
+) {
+    /** Name of the provider's font that can be installed, or null when nothing matched. */
+    val candidateName: String? get() = match?.font?.name ?: openMatch?.displayName
+    val exact: Boolean get() = match?.exact ?: (openMatch?.exact == true)
+    val hasInstall: Boolean get() = match != null || openMatch != null
+}
 
 /** Transient state for Free Transform Touch Placement Mode after importing an image layer. */
 data class PlacementState(
@@ -315,6 +324,11 @@ data class KromaUiState(
     val fontFinderSearching: Boolean = false,
     val fontFinderInstallingId: Long? = null,
     val fontFinderError: String? = null,
+    // Live search across open-license providers (Fontsource, Jinero, Google Fonts)
+    val openFontResults: List<OpenFontResult> = emptyList(),
+    val openFontSearching: Boolean = false,
+    val openFontInstallingKey: String? = null,
+    val openFontError: String? = null,
     val missingFontLookups: Map<String, MissingFontLookup> = emptyMap(),
     // Advanced Canvas appearance, zoom commands & rulers/guides
     val canvasAppearance: CanvasAppearanceSettings = CanvasAppearanceSettings(),
@@ -323,7 +337,6 @@ data class KromaUiState(
     val showAppSettingsSheet: Boolean = false,
     val rulerPopoverOpen: Boolean = false,
     val drawingRuler: DrawingRulerState = DrawingRulerState(),
-    val coachResetToken: Int = 0,
     val cropFrame: CropFrameState = CropFrameState(),
     // Advanced Layer management, multi-select, clipboard & search
     val selectedLayerIds: Set<String> = emptySet(),
@@ -481,6 +494,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAppliedRemovePoints: List<Pair<Float, Float>> = emptyList()
     private var lastAppliedRemoveLayerId: String? = null
     private var cloneStrokeStarted = false
+    private var cloneStrokeLabel: String? = null
+    private var cloneStrokeIsHealing = false
+    private var cloneStrokeDabCount = 0
     private var cloneStrokeDstStart: Pair<Float, Float>? = null
     private var cloneStrokeSrcStart: Pair<Float, Float>? = null
     private var cloneSourceSnapshot: Bitmap? = null
@@ -488,8 +504,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private var cloneTargetLayerIdx: Int = -1
     private var spotHealStrokeStarted = false
     private var spotHealWorkingBitmap: Bitmap? = null
+    private var spotHealSourceSnapshot: Bitmap? = null
+    private var spotHealDabCount = 0
     private var spotHealTargetLayerIdx: Int = -1
     private var toneStrokeStarted = false
+    private var toneStrokeLabel: String? = null
+    private var toneDabCount = 0
+    private var toneAccum: ByteArray? = null
     private var toneWorkingBitmap: Bitmap? = null
     private var toneTargetLayerIdx: Int = -1
     private var filterPreviewJob: Job? = null
@@ -1572,7 +1593,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     curState.transformingTextLayerId,
                     curState.freeTransform?.takeIf { it.docId == doc.id }?.layerId
                 )
-                val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else adaptiveBudget.previewMaxDimHq
+                // Hasil akhir memakai batas piksel saja (bukan batas sisi terpanjang) supaya seluruh
+                // anggaran memori terpakai dan goresan tetap tajam setelah dilepas.
+                val targetMaxDim = if (isLivePreview) adaptiveBudget.previewMaxDimLive else maxOf(doc.width, doc.height)
                 val targetMaxPixels = if (isLivePreview) adaptiveBudget.previewMaxPixelsLive else adaptiveBudget.previewMaxPixelsHq
                 if (quickPassFirst || preRenderedQuick != null) {
                     // Hasil goresan yang baru di-commit bisa langsung dipakai dari cache pratinjau
@@ -1883,6 +1906,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     CanvasTool.MAGIC_SELECT -> showHud("Ketuk area warna yang ingin diseleksi")
                     CanvasTool.REMOVE -> showHud("Oles area yang ingin dihapus, lalu Terapkan")
                     CanvasTool.CLONE -> showHud("Ketuk Ambil Sumber untuk menentukan titik kloning")
+                    CanvasTool.SPOT_HEAL -> showHud("Ketuk atau oles noda untuk menyembuhkan")
+                    CanvasTool.HEALING_BRUSH -> showHud("Pilih Sumber lalu oles area untuk menyembuhkan")
                     CanvasTool.DODGE -> showHud("Dodge siap · oles untuk mencerahkan (${_uiState.value.toneRange.label})")
                     CanvasTool.BURN -> showHud("Burn siap · oles untuk menggelapkan (${_uiState.value.toneRange.label})")
                     CanvasTool.SPONGE -> showHud("Sponge siap · mode ${_uiState.value.spongeMode.label}")
@@ -3228,7 +3253,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val bmp = CompositorEngine.composite(
                 doc = tempDoc,
                 lutCatalog = lutMap,
-                maxDim = adaptiveBudget.previewMaxDimHq,
+                maxDim = maxOf(doc.width, doc.height),
                 showFallbackWireframe = state.showFallbackWireframe,
                 maxPixels = adaptiveBudget.previewMaxPixelsHq,
                 job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job],
@@ -3309,10 +3334,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     val composed = CompositorEngine.composite(
                         doc = doc,
                         lutCatalog = state.luts.associateBy { it.id },
-                        maxDim = adaptiveBudget.previewMaxDimHq,
+                        maxDim = maxOf(doc.width, doc.height),
                         showFallbackWireframe = state.showFallbackWireframe,
                         excludedLayerIds = setOf(targetId),
-                        maxPixels = minOf(adaptiveBudget.previewMaxPixelsHq, 4_000_000L)
+                        maxPixels = adaptiveBudget.previewMaxPixelsHq
                     )
                     // Area transparan diberi abu muda supaya hasil hapus tetap terlihat.
                     Bitmap.createBitmap(composed.width, composed.height, Bitmap.Config.ARGB_8888).also { flat ->
@@ -4900,7 +4925,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startPickingCloneSource() {
         _uiState.update { it.copy(cloneSettingSource = true) }
-        showHud("Ketuk kanvas untuk menentukan sumber Clone")
+        val toolLabel = if (_uiState.value.activeTool == CanvasTool.HEALING_BRUSH) "Healing" else "Clone"
+        showHud("Ketuk kanvas untuk menentukan sumber $toolLabel")
     }
 
     fun setCloneSource(normX: Float, normY: Float) {
@@ -5397,6 +5423,50 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun retouchRadiusNorm(doc: KromaDocument, brushSizePx: Float): Float {
+        val minDim = minOf(doc.width, doc.height).coerceAtLeast(1).toFloat()
+        return ((brushSizePx * 0.5f) / minDim).coerceIn(2f / minDim, 220f / minDim)
+    }
+
+    /** Flattens visible raster layers once per stroke for Clone / Healing "Sampel Semua Layer". */
+    private fun buildCloneSourceSnapshot(doc: KromaDocument, fallback: Bitmap): Bitmap {
+        val w = fallback.width
+        val h = fallback.height
+        val settings = _uiState.value.removeToolSettings
+        val compatibleVisible = doc.layers.count {
+            it.visible && it.kind == LayerKind.RASTER && it.bitmap != null &&
+                !it.bitmap.isRecycled && it.bitmap.width == w && it.bitmap.height == h
+        }
+        if (!settings.sampleAllLayers || compatibleVisible <= 1) {
+            return fallback.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val comp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(comp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        for (layer in doc.layers) {
+            if (!layer.visible || layer.kind != LayerKind.RASTER) continue
+            val bmp = layer.bitmap?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: continue
+            paint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(bmp, 0f, 0f, paint)
+        }
+        return comp
+    }
+
+    private fun rollbackRetouchStroke(docId: String, label: String) {
+        val stack = undoStackFor(docId)
+        if (stack.isEmpty()) return
+        val prev = stack.removeLast()
+        val labels = historyLabelsFor(docId)
+        if (labels.size > 1 && labels.last().label == label) labels.removeAt(labels.lastIndex)
+        syncDocInState(prev, markDirty = stack.isNotEmpty()) {
+            it.copy(
+                historyEntries = labels.toList(),
+                historyIndex = stack.size.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
+            )
+        }
+        scheduleRender(prev, immediate = true)
+    }
+
     fun paintSpotHealStroke(normX: Float, normY: Float) {
         val state = _uiState.value
         val doc = state.document ?: return
@@ -5414,6 +5484,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             spotHealStrokeStarted = true
             spotHealTargetLayerIdx = targetIdx
             spotHealWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+            spotHealSourceSnapshot = existingBmp.copy(Bitmap.Config.ARGB_8888, false)
+            spotHealDabCount = 0
         }
         val workBmp = spotHealWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
             spotHealWorkingBitmap = it
@@ -5422,10 +5494,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             target = workBmp,
             normX = nx,
             normY = ny,
-            radiusNorm = state.removeBrushRadiusNorm.coerceIn(0.015f, 0.09f),
-            hardness = state.brushHardness.coerceIn(0.15f, 0.9f)
+            radiusNorm = retouchRadiusNorm(doc, state.activeBrushSizePx),
+            hardness = state.brushHardness.coerceIn(0.15f, 0.9f),
+            sourceSnapshot = spotHealSourceSnapshot,
+            selection = state.selectionState
         )
         spotHealWorkingBitmap = updated
+        spotHealDabCount++
         val nextLayers = doc.layers.toMutableList()
         nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
         val nextDoc = doc.copy(layers = nextLayers)
@@ -5436,10 +5511,23 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun endSpotHealStroke() {
         if (!spotHealStrokeStarted) return
         spotHealStrokeStarted = false
-        if (_uiState.value.isRecordingAction) recordActionIfActive("Spot Heal", "Heal", ActionOp.RecordedRetouchStroke("Spot Heal", 0))
+        if (_uiState.value.isRecordingAction) recordActionIfActive("Spot Heal", "Heal", ActionOp.RecordedRetouchStroke("Spot Heal", spotHealDabCount))
         spotHealWorkingBitmap = null
+        spotHealSourceSnapshot = null
         spotHealTargetLayerIdx = -1
+        spotHealDabCount = 0
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    fun cancelSpotHealStroke() {
+        if (!spotHealStrokeStarted) return
+        val docId = _uiState.value.document?.id
+        spotHealStrokeStarted = false
+        spotHealWorkingBitmap = null
+        spotHealSourceSnapshot = null
+        spotHealTargetLayerIdx = -1
+        spotHealDabCount = 0
+        if (docId != null) rollbackRetouchStroke(docId, "Spot Heal")
     }
 
     fun paintCloneStroke(normX: Float, normY: Float) {
@@ -5461,13 +5549,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val existingBmp = targetLayer.bitmap?.takeIf { !it.isRecycled } ?: return
 
         if (!cloneStrokeStarted) {
-            pushHistory(doc, if (isHealing) "Healing Brush" else "Clone")
+            val label = if (isHealing) "Healing Brush" else "Clone"
+            pushHistory(doc, label)
             cloneStrokeStarted = true
-            cloneTargetLayerIdx = targetIdx
+            cloneStrokeLabel = label
+            cloneStrokeIsHealing = isHealing
+            cloneStrokeTargetLayerIdx = targetIdx
             cloneStrokeDstStart = nx to ny
             cloneStrokeSrcStart = state.cloneSourceNorm
-            cloneSourceSnapshot = existingBmp.copy(Bitmap.Config.ARGB_8888, false)
+            cloneSourceSnapshot = buildCloneSourceSnapshot(doc, existingBmp)
             cloneWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+            cloneStrokeDabCount = 0
         }
 
         val dstStart = cloneStrokeDstStart ?: (nx to ny)
@@ -5487,6 +5579,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             cloneWorkingBitmap = it
         }
         val flow = state.removeToolSettings.cloneFlow.coerceIn(0.1f, 1f)
+        val radiusNorm = retouchRadiusNorm(doc, state.activeBrushSizePx)
         val updated = if (isHealing) {
             PatchRemoveEngine.healingBrushDab(
                 target = workBmp,
@@ -5494,11 +5587,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 srcNormY = sampleSrcY,
                 dstNormX = nx,
                 dstNormY = ny,
-                radiusNorm = state.removeBrushRadiusNorm,
+                radiusNorm = radiusNorm,
                 hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
                 opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
                 flow = flow,
-                sourceSnapshot = cloneSourceSnapshot
+                sourceSnapshot = cloneSourceSnapshot,
+                selection = state.selectionState
             )
         } else {
             PatchRemoveEngine.cloneStampDab(
@@ -5507,14 +5601,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 srcNormY = sampleSrcY,
                 dstNormX = nx,
                 dstNormY = ny,
-                radiusNorm = state.removeBrushRadiusNorm,
+                radiusNorm = radiusNorm,
                 hardness = state.brushHardness.coerceIn(0.1f, 0.95f),
                 opacity = state.activeBrushOpacity.coerceIn(0.1f, 1f),
                 flow = flow,
-                sourceSnapshot = cloneSourceSnapshot
+                sourceSnapshot = cloneSourceSnapshot,
+                selection = state.selectionState
             )
         }
         cloneWorkingBitmap = updated
+        cloneStrokeDabCount++
         val nextLayers = doc.layers.toMutableList()
         nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
         val nextDoc = doc.copy(layers = nextLayers)
@@ -5525,13 +5621,38 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun endCloneStroke() {
         if (!cloneStrokeStarted) return
         cloneStrokeStarted = false
-        if (_uiState.value.isRecordingAction) recordActionIfActive("Clone Stamp", "Clon", ActionOp.RecordedRetouchStroke("Clone Stamp", 0))
+        if (_uiState.value.isRecordingAction) {
+            if (cloneStrokeIsHealing) {
+                recordActionIfActive("Healing Brush", "Heal", ActionOp.RecordedRetouchStroke("Healing Brush", cloneStrokeDabCount))
+            } else {
+                recordActionIfActive("Clone Stamp", "Clon", ActionOp.RecordedRetouchStroke("Clone Stamp", cloneStrokeDabCount))
+            }
+        }
+        cloneStrokeLabel = null
+        cloneStrokeIsHealing = false
+        cloneStrokeDabCount = 0
         cloneStrokeDstStart = null
         cloneStrokeSrcStart = null
         cloneSourceSnapshot = null
         cloneWorkingBitmap = null
         cloneTargetLayerIdx = -1
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    fun cancelCloneStroke() {
+        if (!cloneStrokeStarted) return
+        val docId = _uiState.value.document?.id
+        val label = cloneStrokeLabel ?: if (cloneStrokeIsHealing) "Healing Brush" else "Clone"
+        cloneStrokeStarted = false
+        cloneStrokeLabel = null
+        cloneStrokeIsHealing = false
+        cloneStrokeDabCount = 0
+        cloneStrokeDstStart = null
+        cloneStrokeSrcStart = null
+        cloneSourceSnapshot = null
+        cloneWorkingBitmap = null
+        cloneTargetLayerIdx = -1
+        if (docId != null) rollbackRetouchStroke(docId, label)
     }
 
     fun setToneRange(range: ToneRange) {
@@ -5571,16 +5692,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             pushHistory(doc, label)
             toneStrokeStarted = true
+            toneStrokeLabel = label
+            toneDabCount = 0
             toneTargetLayerIdx = targetIdx
             toneWorkingBitmap = existingBmp.copy(Bitmap.Config.ARGB_8888, true)
+            toneAccum = ByteArray(existingBmp.width * existingBmp.height)
         }
 
         val workBmp = toneWorkingBitmap ?: existingBmp.copy(Bitmap.Config.ARGB_8888, true).also {
             toneWorkingBitmap = it
         }
-        val radiusNorm = ((state.activeBrushSizePx / doc.width.coerceAtLeast(1).toFloat()) * 0.5f).coerceIn(0.015f, 0.28f)
-        val updated = ToneRetouchEngine.applyToneDab(
+        val accum = toneAccum ?: ByteArray(workBmp.width * workBmp.height).also { toneAccum = it }
+        val radiusNorm = retouchRadiusNorm(doc, state.activeBrushSizePx)
+        val updated = ToneRetouchEngine.applyToneStrokeDab(
             target = workBmp,
+            accum = accum,
             normX = nx,
             normY = ny,
             radiusNorm = radiusNorm,
@@ -5594,6 +5720,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             docHeight = doc.height
         )
         toneWorkingBitmap = updated
+        toneDabCount++
         val nextLayers = doc.layers.toMutableList()
         nextLayers[targetIdx] = targetLayer.copy(bitmap = updated)
         val nextDoc = doc.copy(layers = nextLayers)
@@ -5603,11 +5730,28 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun endToneRetouchStroke() {
         if (!toneStrokeStarted) return
+        val label = toneStrokeLabel ?: "Tone Retouch"
         toneStrokeStarted = false
-        if (_uiState.value.isRecordingAction) recordActionIfActive("Tone Retouch", "Tone", ActionOp.RecordedRetouchStroke("Tone Retouch", 0))
+        if (_uiState.value.isRecordingAction) recordActionIfActive(label, "Tone", ActionOp.RecordedRetouchStroke(label, toneDabCount))
+        toneStrokeLabel = null
+        toneDabCount = 0
+        toneAccum = null
         toneWorkingBitmap = null
         toneTargetLayerIdx = -1
         _uiState.value.document?.let { scheduleRender(it, immediate = true) }
+    }
+
+    fun cancelToneRetouchStroke() {
+        if (!toneStrokeStarted) return
+        val docId = _uiState.value.document?.id
+        val label = toneStrokeLabel ?: "Tone Retouch"
+        toneStrokeStarted = false
+        toneStrokeLabel = null
+        toneDabCount = 0
+        toneAccum = null
+        toneWorkingBitmap = null
+        toneTargetLayerIdx = -1
+        if (docId != null) rollbackRetouchStroke(docId, label)
     }
 
     fun lassoFillPolygon(polygonNorm: List<Pair<Float, Float>>) {
@@ -6624,6 +6768,65 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var openFontSearchJob: Job? = null
+
+    /** Searches Fontsource, Jinero and Google Fonts for the font picker dialog. */
+    fun searchOpenFonts(query: String) {
+        val q = query.trim()
+        openFontSearchJob?.cancel()
+        _uiState.update {
+            it.copy(openFontResults = emptyList(), openFontSearching = q.length >= 2, openFontError = null)
+        }
+        if (q.length < 2) return
+        openFontSearchJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { OpenFontRepository.search(q) }
+            ensureActive()
+            _uiState.update {
+                it.copy(
+                    openFontResults = result.getOrDefault(emptyList()),
+                    openFontSearching = false,
+                    openFontError = result.exceptionOrNull()?.let { "Gagal menghubungi sumber fon terbuka" }
+                )
+            }
+        }
+    }
+
+    fun installOpenFont(context: Context, result: OpenFontResult) {
+        if (_uiState.value.openFontInstallingKey != null) return
+        _uiState.update { it.copy(openFontInstallingKey = result.key, openFontError = null) }
+        viewModelScope.launch {
+            val installed = withContext(Dispatchers.IO) {
+                runCatching { OpenFontRepository.install(context, result) }
+            }
+            val fonts = withContext(Dispatchers.IO) { FontRepository.loadAndRegister(context) }
+            installed.onSuccess { rec ->
+                _uiState.update { s ->
+                    s.copy(
+                        customFonts = listOf(rec) + s.customFonts.filterNot { it.id == rec.id },
+                        openFontInstallingKey = null,
+                        openFontError = null,
+                        activeTextEditor = s.activeTextEditor?.copy(customFontId = rec.id, customFontName = rec.name),
+                        lastUsedCustomFontId = rec.id,
+                        lastUsedCustomFontName = rec.name
+                    )
+                }
+                autoLinkInstalledFontToStyles(rec)
+                val st = _uiState.value
+                persistLastUsedFont(st.lastUsedFontOption, rec.id, rec.name, st.lastUsedFontWeight, st.lastUsedBold, st.lastUsedItalic)
+                showHud("Fon terpasang: ${rec.name}")
+            }.onFailure { err ->
+                _uiState.update { s ->
+                    s.copy(
+                        customFonts = fonts,
+                        openFontInstallingKey = null,
+                        openFontError = err.message ?: "Gagal mengunduh fon ${result.family}"
+                    )
+                }
+                showHud(err.message ?: "Gagal mengunduh fon")
+            }
+        }
+    }
+
     private fun setMissingLookup(name: String, lookup: MissingFontLookup) {
         _uiState.update { it.copy(missingFontLookups = it.missingFontLookups + (name to lookup)) }
     }
@@ -6632,24 +6835,32 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun findMissingFonts(names: List<String>) {
         val pending = names.filter { name ->
             val current = _uiState.value.missingFontLookups[name]
-            current == null || (!current.searching && !current.installing && current.match == null)
+            current == null || (!current.searching && !current.installing && !current.hasInstall)
         }
         if (pending.isEmpty()) return
         pending.forEach { setMissingLookup(it, MissingFontLookup(searching = true)) }
         viewModelScope.launch {
             pending.forEach { name ->
-                val result = withContext(Dispatchers.IO) {
+                val finderResult = withContext(Dispatchers.IO) {
                     runCatching { FontFinderMatcher.findMatch(name) { FontFinderRepository.search(it) } }
                 }
-                val match = result.getOrNull()
+                val finder = finderResult.getOrNull()
+                // Try the open providers when Font FindeR has no exact match.
+                val open = if (finder?.exact == true) null else withContext(Dispatchers.IO) {
+                    runCatching { OpenFontRepository.findMatch(name) }.getOrNull()
+                }
+                val useOpen = open != null && (finder == null || open.exact || open.score > finder.score)
+                val match = if (useOpen) null else finder
+                val openMatch = if (useOpen) open else null
                 setMissingLookup(
                     name,
                     MissingFontLookup(
                         match = match,
+                        openMatch = openMatch,
                         message = when {
-                            result.isFailure -> "Gagal menghubungi Font FindeR"
-                            match == null -> "Tidak ada di Font FindeR"
-                            else -> null
+                            match != null || openMatch != null -> null
+                            finderResult.isFailure -> "Gagal menghubungi Font FindeR"
+                            else -> "Tidak ditemukan di sumber fon"
                         }
                     )
                 )
@@ -6659,12 +6870,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun installMissingFont(context: Context, name: String) {
         val lookup = _uiState.value.missingFontLookups[name] ?: return
-        val match = lookup.match ?: return
         if (lookup.installing) return
+        val finderMatch = lookup.match
+        val openMatch = lookup.openMatch
+        if (finderMatch == null && openMatch == null) return
         setMissingLookup(name, lookup.copy(installing = true, message = null))
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { FontFinderRepository.install(context, match.font) }
+                runCatching {
+                    if (finderMatch != null) FontFinderRepository.install(context, finderMatch.font)
+                    else OpenFontRepository.install(context, openMatch!!.result)
+                }
             }
             result.onSuccess { rec ->
                 _uiState.update { s ->
@@ -6963,12 +7179,6 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         showHud("Penggaris lurus dihapus")
-    }
-
-    fun resetCoachMarks() {
-        com.example.ui.components.CoachMarkPreferences(getApplication()).resetAll()
-        _uiState.update { it.copy(coachResetToken = it.coachResetToken + 1) }
-        showHud("Tips panduan akan ditampilkan ulang di editor")
     }
 
     fun addHorizontalGuide(normY: Float = 0.5f) {
@@ -7384,6 +7594,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     // --- Selection Operations ---
     fun setSelection(sel: CanvasSelection?) {
         _uiState.update { it.copy(selectionState = sel) }
+        if (sel != null && sel.shape == SelectionShape.LASSO && sel.polygonNorm.size >= 3) {
+            recordActionIfActive(
+                "Lasso Selection",
+                "setd",
+                ActionOp.SelectOp(SelectionShape.LASSO, clear = false, polygonNorm = sel.polygonNorm),
+                "Lasso"
+            )
+        }
     }
 
     fun selectAll() {
@@ -7978,7 +8196,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             color = state.activeBrushColor
             alpha = (state.activeBrushOpacity * 255).toInt().coerceIn(1, 255)
             style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
-            strokeWidth = (state.activeBrushSizePx).coerceIn(2f, 120f)
+            strokeWidth = state.activeBrushSizePx.coerceAtLeast(2f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }

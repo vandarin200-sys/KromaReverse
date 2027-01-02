@@ -344,6 +344,42 @@ fun BottomToolBar(
                 HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
             }
 
+            // Tone retouch contextual bar: rentang Dodge/Burn atau mode Sponge
+            !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
+                (activeTool == CanvasTool.DODGE || activeTool == CanvasTool.BURN || activeTool == CanvasTool.SPONGE) -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(Color.Transparent)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (activeTool == CanvasTool.SPONGE) {
+                        SpongeMode.entries.forEach { mode ->
+                            StudioPillButton(
+                                text = mode.label,
+                                selected = spongeMode == mode,
+                                onClick = { onSelectSpongeMode(mode) },
+                                tag = "sponge_mode_${mode.name.lowercase()}"
+                            )
+                        }
+                    } else {
+                        ToneRange.entries.forEach { range ->
+                            StudioPillButton(
+                                text = range.label,
+                                selected = toneRange == range,
+                                onClick = { onSelectToneRange(range) },
+                                tag = "tone_range_${range.name.lowercase()}"
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.Transparent, thickness = 1.dp)
+            }
+
             // Active Vector Bezier path commit actions (shown only after nodes are placed)
             !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
                 activeTool == CanvasTool.VECTOR && vectorNodeCount > 0 -> {
@@ -462,8 +498,7 @@ fun BottomToolBar(
                 onSizeChange = onBrushSizeChange,
                 onOpacityChange = onBrushOpacityChange,
                 onAdjustTolerance = onAdjustTolerance,
-                // Alat retouch punya radius minimum: di bawah 10 px ukurannya tidak berpengaruh.
-                // Spot Heal juga dibatasi sampai 57 px oleh mesinnya.
+                // Ukuran dalam diameter piksel dokumen; radius mesin = ukuran / 2.
                 sizeRange = when {
                     activeTool == CanvasTool.SPOT_HEAL -> 10f..57f
                     isRetouchGroupTool(activeTool) -> 10f..80f

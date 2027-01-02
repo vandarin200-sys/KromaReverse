@@ -82,12 +82,15 @@ object CompositorEngine {
         job: Job? = null,
         cancelChannel: Int = 0
     ): Bitmap {
-        val scale = SelectionEngine.computeSmartPreviewScale(
+        val dimScale = SelectionEngine.computeSmartPreviewScale(
             doc.width,
             doc.height,
             maxDim = maxDim,
             maxPixels = maxPixels
         )
+        val docPixels = doc.width.coerceAtLeast(1).toDouble() * doc.height.coerceAtLeast(1).toDouble()
+        val pixelCap = kotlin.math.sqrt(maxPixels.toDouble() / docPixels).toFloat()
+        val scale = minOf(dimScale, pixelCap, 1f).coerceAtLeast(0.01f)
         val w = (doc.width * scale).toInt().coerceAtLeast(1)
         val h = (doc.height * scale).toInt().coerceAtLeast(1)
 

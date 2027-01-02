@@ -746,7 +746,8 @@ object PatchRemoveEngine {
         normY: Float,
         radiusNorm: Float = 0.036f,
         hardness: Float = 0.55f,
-        sourceSnapshot: Bitmap? = null
+        sourceSnapshot: Bitmap? = null,
+        selection: com.example.engine.model.CanvasSelection? = null
     ): Bitmap {
         if (target.isRecycled) return target
         val w = target.width
@@ -758,7 +759,8 @@ object PatchRemoveEngine {
         }
         val sampleBmp = sourceSnapshot?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: mutable
 
-        val radPx = (radiusNorm * min(w, h)).coerceIn(6f, 64f)
+        val radPx = (radiusNorm * min(w, h)).coerceIn(2f, 220f)
+        val radPxSq = radPx * radPx
         val rInt = radPx.toInt() + 1
         val pad = (radPx * 0.75f).toInt().coerceIn(6, 28)
         val cx = (normX.coerceIn(0f, 1f) * (w - 1)).toInt()
@@ -781,33 +783,37 @@ object PatchRemoveEngine {
         val lcy = cy - y0
         val innerR = radPx * 0.92f
         val outerR = radPx + pad * 0.85f
-        val ringR = ArrayList<Int>(128)
-        val ringG = ArrayList<Int>(128)
-        val ringB = ArrayList<Int>(128)
-        val ringX = ArrayList<Int>(128)
-        val ringY = ArrayList<Int>(128)
-
         val stride = if (radPx > 24f) 2 else 1
+        val ringCap = ((rw + stride - 1) / stride) * ((rh + stride - 1) / stride)
+        val ringX = IntArray(ringCap)
+        val ringY = IntArray(ringCap)
+        val ringR = IntArray(ringCap)
+        val ringG = IntArray(ringCap)
+        val ringB = IntArray(ringCap)
+        var ringSize = 0
+        val innerGuardSq = radPx * 1.05f * radPx * 1.05f
+        val outerGuardSq = outerR * outerR
         for (ry in 0 until rh step stride) {
             val dy = (ry - lcy).toFloat()
             for (rx in 0 until rw step stride) {
                 val dx = (rx - lcx).toFloat()
-                val d = sqrt(dx * dx + dy * dy)
-                if (d < radPx * 1.05f || d > outerR) continue
+                val dSq = dx * dx + dy * dy
+                if (dSq < innerGuardSq || dSq > outerGuardSq) continue
                 val c = srcBuf[ry * rw + rx]
                 if (Color.alpha(c) <= 16) continue
-                ringX.add(rx)
-                ringY.add(ry)
-                ringR.add(Color.red(c))
-                ringG.add(Color.green(c))
-                ringB.add(Color.blue(c))
+                ringX[ringSize] = rx
+                ringY[ringSize] = ry
+                ringR[ringSize] = Color.red(c)
+                ringG[ringSize] = Color.green(c)
+                ringB[ringSize] = Color.blue(c)
+                ringSize++
             }
         }
-        if (ringR.isEmpty()) return mutable
+        if (ringSize == 0) return mutable
 
         val hardInner = hardness.coerceIn(0.1f, 0.95f) * 0.85f
-        val ringSize = ringR.size
-        val sampleStep = max(1, ringSize / 48)
+        val sampleStep = max(1, ringSize / 32)
+        val selMask = buildSelectionMask(selection, x0, y0, rw, rh, w, h)
         val outBuf = dstBuf.copyOf()
 
         for (ry in 0 until rh) {
@@ -816,8 +822,10 @@ object PatchRemoveEngine {
             val rowOff = ry * rw
             for (rx in 0 until rw) {
                 val dx = (rx - lcx).toFloat()
-                val dist = sqrt(dx * dx + dySq)
-                if (dist >= radPx) continue
+                val distSq = dx * dx + dySq
+                if (distSq >= radPxSq) continue
+                if (selMask != null && !selMask[rowOff + rx]) continue
+                val dist = sqrt(distSq)
                 val normD = dist / radPx
                 val blend = if (normD <= hardInner) 1f else (1f - (normD - hardInner) / (1f - hardInner)).coerceIn(0f, 1f)
                 if (blend <= 0.01f) continue
@@ -869,10 +877,11 @@ object PatchRemoveEngine {
 
                 val origC = dstBuf[rowOff + rx]
                 val oa = Color.alpha(origC)
+                if (oa <= 16) continue
                 val outR = (Color.red(origC) * (1f - blend) + (estR + texR) * blend).roundToInt().coerceIn(0, 255)
                 val outG = (Color.green(origC) * (1f - blend) + (estG + texG) * blend).roundToInt().coerceIn(0, 255)
                 val outB = (Color.blue(origC) * (1f - blend) + (estB + texB) * blend).roundToInt().coerceIn(0, 255)
-                outBuf[rowOff + rx] = Color.argb(if (oa == 0) 255 else oa, outR, outG, outB)
+                outBuf[rowOff + rx] = Color.argb(oa, outR, outG, outB)
             }
         }
         mutable.setPixels(outBuf, 0, rw, x0, y0, rw, rh)
@@ -894,7 +903,8 @@ object PatchRemoveEngine {
         hardness: Float = 0.5f,
         opacity: Float = 1f,
         flow: Float = 1f,
-        sourceSnapshot: Bitmap? = null
+        sourceSnapshot: Bitmap? = null,
+        selection: com.example.engine.model.CanvasSelection? = null
     ): Bitmap {
         if (target.isRecycled) return target
         val w = target.width
@@ -906,7 +916,7 @@ object PatchRemoveEngine {
         }
         val sampleBmp = sourceSnapshot?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: mutable
 
-        val radPx = (radiusNorm * min(w, h)).coerceIn(6f, 110f)
+        val radPx = (radiusNorm * min(w, h)).coerceIn(2f, 220f)
         val rInt = radPx.toInt() + 1
         val cx = (dstNormX.coerceIn(0f, 1f) * (w - 1)).toInt()
         val cy = (dstNormY.coerceIn(0f, 1f) * (h - 1)).toInt()
@@ -939,8 +949,10 @@ object PatchRemoveEngine {
         var ringCount = 0
         for (ry in 0 until roiH) {
             val y = y0 + ry
+            val syRaw = y + dyOff
+            if (syRaw !in 0 until h) continue
             val dy = (y - cy).toFloat()
-            val sy = (y + dyOff).coerceIn(sy0, sy1) - sy0
+            val sy = syRaw - sy0
             val srcRow = sy * srcRoiW
             val dstRow = ry * roiW
             for (rx in 0 until roiW) {
@@ -948,7 +960,9 @@ object PatchRemoveEngine {
                 val dx = (x - cx).toFloat()
                 val dist = sqrt(dx * dx + dy * dy) / radPx
                 if (dist < 0.72f || dist > 1.0f) continue
-                val sx = (x + dxOff).coerceIn(sx0, sx1) - sx0
+                val sxRaw = x + dxOff
+                if (sxRaw !in 0 until w) continue
+                val sx = sxRaw - sx0
                 val dc = dstBuf[dstRow + rx]
                 val sc = srcBuf[srcRow + sx]
                 if (Color.alpha(dc) <= 16 || Color.alpha(sc) <= 16) continue
@@ -963,12 +977,15 @@ object PatchRemoveEngine {
 
         val inner = hardness.coerceIn(0.05f, 0.96f) * 0.88f
         val maxAlpha = (opacity.coerceIn(0.05f, 1f) * flow.coerceIn(0.08f, 1f)).coerceIn(0.04f, 1f)
+        val selMask = buildSelectionMask(selection, x0, y0, roiW, roiH, w, h)
 
         for (ry in 0 until roiH) {
             val y = y0 + ry
+            val syRaw = y + dyOff
+            if (syRaw !in 0 until h) continue
             val dy = (y - cy).toFloat()
             val dySq = dy * dy
-            val sy = (y + dyOff).coerceIn(sy0, sy1) - sy0
+            val sy = syRaw - sy0
             val srcRow = sy * srcRoiW
             val dstRow = ry * roiW
             for (rx in 0 until roiW) {
@@ -976,35 +993,39 @@ object PatchRemoveEngine {
                 val dx = (x - cx).toFloat()
                 val dist = sqrt(dx * dx + dySq) / radPx
                 if (dist >= 1f) continue
+                if (selMask != null && !selMask[dstRow + rx]) continue
+                val sxRaw = x + dxOff
+                if (sxRaw !in 0 until w) continue
 
                 val falloff = if (dist <= inner) 1f else (1f - (dist - inner) / (1f - inner)).coerceIn(0f, 1f)
                 // Smooth radial ramp prevents hard seam at perimeter while keeping center crisp
                 val smoothFalloff = falloff * falloff * (3f - 2f * falloff)
                 val brushA = smoothFalloff * maxAlpha
 
-                val sx = (x + dxOff).coerceIn(sx0, sx1) - sx0
+                val sx = sxRaw - sx0
                 val srcC = srcBuf[srcRow + sx]
                 val sa = (Color.alpha(srcC) / 255f) * brushA
                 if (sa <= 0.004f) continue
 
                 val dstC = dstBuf[dstRow + rx]
                 val da = Color.alpha(dstC) / 255f
-                val outA = max(da, sa)
+                // Premultiplied SrcOver keeps soft edges and transparency clean.
+                val outA = sa + da * (1f - sa)
                 if (outA <= 0.004f) continue
 
                 // Bias source color shift smoothly so inner pixels adopt destination lighting
                 val biasStrength = (1f - (dist * 0.25f)).coerceIn(0.65f, 1f)
-                val sr = (Color.red(srcC) + shiftR * biasStrength).coerceIn(0f, 255f)
-                val sg = (Color.green(srcC) + shiftG * biasStrength).coerceIn(0f, 255f)
-                val sb = (Color.blue(srcC) + shiftB * biasStrength).coerceIn(0f, 255f)
+                val sr = (Color.red(srcC) + shiftR * biasStrength).coerceIn(0f, 255f) / 255f
+                val sg = (Color.green(srcC) + shiftG * biasStrength).coerceIn(0f, 255f) / 255f
+                val sb = (Color.blue(srcC) + shiftB * biasStrength).coerceIn(0f, 255f) / 255f
 
-                val dr = Color.red(dstC).toFloat()
-                val dg = Color.green(dstC).toFloat()
-                val db = Color.blue(dstC).toFloat()
+                val dr = Color.red(dstC) / 255f
+                val dg = Color.green(dstC) / 255f
+                val db = Color.blue(dstC) / 255f
 
-                val outR = (dr * (1f - sa) + sr * sa).roundToInt().coerceIn(0, 255)
-                val outG = (dg * (1f - sa) + sg * sa).roundToInt().coerceIn(0, 255)
-                val outB = (db * (1f - sa) + sb * sa).roundToInt().coerceIn(0, 255)
+                val outR = (((sr * sa + dr * da * (1f - sa)) / outA) * 255f).roundToInt().coerceIn(0, 255)
+                val outG = (((sg * sa + dg * da * (1f - sa)) / outA) * 255f).roundToInt().coerceIn(0, 255)
+                val outB = (((sb * sa + db * da * (1f - sa)) / outA) * 255f).roundToInt().coerceIn(0, 255)
 
                 dstBuf[dstRow + rx] = Color.argb((outA * 255f).roundToInt().coerceIn(0, 255), outR, outG, outB)
             }
@@ -1027,7 +1048,8 @@ object PatchRemoveEngine {
         hardness: Float = 0.55f,
         opacity: Float = 1f,
         flow: Float = 1f,
-        sourceSnapshot: Bitmap? = null
+        sourceSnapshot: Bitmap? = null,
+        selection: com.example.engine.model.CanvasSelection? = null
     ): Bitmap {
         if (target.isRecycled) return target
         val w = target.width
@@ -1039,7 +1061,7 @@ object PatchRemoveEngine {
         }
         val sampleBmp = sourceSnapshot?.takeIf { !it.isRecycled && it.width == w && it.height == h } ?: mutable
 
-        val radPx = (radiusNorm * min(w, h)).coerceIn(6f, 110f)
+        val radPx = (radiusNorm * min(w, h)).coerceIn(2f, 220f)
         val rInt = radPx.toInt() + 1
         val cx = (dstNormX.coerceIn(0f, 1f) * (w - 1)).toInt()
         val cy = (dstNormY.coerceIn(0f, 1f) * (h - 1)).toInt()
@@ -1068,12 +1090,15 @@ object PatchRemoveEngine {
 
         val inner = hardness.coerceIn(0.05f, 0.98f) * 0.9f
         val maxAlpha = (opacity.coerceIn(0.05f, 1f) * flow.coerceIn(0.08f, 1f)).coerceIn(0.04f, 1f)
+        val selMask = buildSelectionMask(selection, x0, y0, roiW, roiH, w, h)
 
         for (ry in 0 until roiH) {
             val y = y0 + ry
+            val syRaw = y + dyOff
+            if (syRaw !in 0 until h) continue
             val dy = (y - cy).toFloat()
             val dySq = dy * dy
-            val sy = (y + dyOff).coerceIn(sy0, sy1) - sy0
+            val sy = syRaw - sy0
             val srcRow = sy * srcRoiW
             val dstRow = ry * roiW
             for (rx in 0 until roiW) {
@@ -1081,11 +1106,14 @@ object PatchRemoveEngine {
                 val dx = (x - cx).toFloat()
                 val dist = sqrt(dx * dx + dySq) / radPx
                 if (dist >= 1f) continue
+                if (selMask != null && !selMask[dstRow + rx]) continue
+                val sxRaw = x + dxOff
+                if (sxRaw !in 0 until w) continue
 
                 val falloff = if (dist <= inner) 1f else (1f - (dist - inner) / (1f - inner)).coerceIn(0f, 1f)
                 val brushA = falloff * maxAlpha
 
-                val sx = (x + dxOff).coerceIn(sx0, sx1) - sx0
+                val sx = sxRaw - sx0
                 val srcC = srcBuf[srcRow + sx]
                 val sa = (Color.alpha(srcC) / 255f) * brushA
                 if (sa <= 0.004f) continue
@@ -1116,6 +1144,31 @@ object PatchRemoveEngine {
         }
         mutable.setPixels(dstBuf, 0, roiW, x0, y0, roiW, roiH)
         return mutable
+    }
+
+    /** Builds a per-pixel selection mask for a dab ROI; null means no clipping needed. */
+    private fun buildSelectionMask(
+        selection: com.example.engine.model.CanvasSelection?,
+        x0: Int,
+        y0: Int,
+        rw: Int,
+        rh: Int,
+        w: Int,
+        h: Int
+    ): BooleanArray? {
+        if (selection == null) return null
+        if (selection.shape == com.example.engine.model.SelectionShape.ALL && !selection.inverted) return null
+        val invW = 1f / w.toFloat()
+        val invH = 1f / h.toFloat()
+        val arr = BooleanArray(rw * rh)
+        for (py in 0 until rh) {
+            val ny = (y0 + py + 0.5f) * invH
+            val row = py * rw
+            for (px in 0 until rw) {
+                arr[row + px] = SelectionEngine.contains(selection, (x0 + px + 0.5f) * invW, ny, w, h)
+            }
+        }
+        return arr
     }
 
     private fun featherMaskBox(src: FloatArray, w: Int, h: Int, radius: Int): FloatArray {

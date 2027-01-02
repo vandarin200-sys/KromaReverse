@@ -156,9 +156,19 @@ object FontRepository {
         listOf(GoogleFontResult(family = q, category = "Cari langsung", variants = listOf("regular")))
     }
 
+    /** Full Google Fonts catalog, cached in memory. Empty when the metadata request fails. */
+    fun googleFontCatalog(): List<GoogleFontResult> {
+        cachedCatalog?.let { if (it.isNotEmpty()) return it }
+        val raw = runCatching { httpGetString(GOOGLE_METADATA_URL, timeoutMs = 8000) }.getOrNull() ?: return emptyList()
+        val parsed = runCatching { parseGoogleFontsMetadata(raw) }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) cachedCatalog = parsed
+        return parsed
+    }
+
     /**
      * Downloads a Google Font family's static TTF via CSS2, saves it under filesDir/kroma_fonts/,
      * registers its Typeface with TextRenderer, and adds it to fonts.json.
+     * Falls back to the google/fonts GitHub repository when the CSS2 lookup fails.
      */
     fun downloadAndInstallGoogleFont(context: Context, family: String): Result<CustomFontRecord> = runCatching {
         val cleanName = family.trim()
@@ -172,12 +182,13 @@ object FontRepository {
         val cssUrl = "$GOOGLE_CSS2_URL?family=$encoded&display=swap"
         val css = runCatching {
             httpGetString(cssUrl, userAgent = TTF_USER_AGENT, timeoutMs = 10000)
-        }.getOrElse {
+        }.recoverCatching {
             // Retry with explicit regular weight
             httpGetString("$GOOGLE_CSS2_URL?family=$encoded:wght@400&display=swap", userAgent = TTF_USER_AGENT, timeoutMs = 10000)
-        }
+        }.getOrNull()
 
-        val ttfUrl = extractFontUrlFromCss(css)
+        val ttfUrl = css?.let { extractFontUrlFromCss(it) }
+            ?: resolveGithubFontUrl(cleanName)
             ?: error("File fon \"$cleanName\" tidak ditemukan di Google Fonts")
 
         val bytes = httpGetBytes(ttfUrl, timeoutMs = 14000)
@@ -233,6 +244,34 @@ object FontRepository {
         val anyGstatic = Regex("""url\((https://fonts\.gstatic\.com/[^)\s"']+)\)""", RegexOption.IGNORE_CASE)
             .find(css)
         return anyGstatic?.groupValues?.get(1)
+    }
+
+    /** Resolves a direct TTF download URL from the public google/fonts GitHub repository. */
+    private fun resolveGithubFontUrl(family: String): String? {
+        val compact = family.lowercase().replace(Regex("[^a-z0-9]"), "")
+        val dashed = family.trim().lowercase().replace(Regex("\\s+"), "-")
+        val dirs = listOf(compact, dashed).filter { it.isNotEmpty() }.distinct()
+        for (licenseDir in listOf("ofl", "apache", "ufl")) {
+            for (dir in dirs) {
+                val raw = runCatching {
+                    httpGetString("https://api.github.com/repos/google/fonts/contents/$licenseDir/$dir", timeoutMs = 8000)
+                }.getOrNull() ?: continue
+                val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: continue
+                var fallback: String? = null
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "")
+                    val url = obj.optString("download_url", "")
+                    if (!name.endsWith(".ttf", ignoreCase = true) || url.isBlank()) continue
+                    val lower = name.lowercase()
+                    if (lower.contains("italic")) continue
+                    if (lower.contains("regular")) return url
+                    if (fallback == null) fallback = url
+                }
+                if (fallback != null) return fallback
+            }
+        }
+        return null
     }
 
     /** Validates, stores and registers a downloaded TTF/OTF/TTC file. */
@@ -295,7 +334,17 @@ object FontRepository {
         return try {
             val code = conn.responseCode
             check(code in 200..299) { "HTTP $code saat mengunduh fon" }
-            conn.inputStream.use { it.readBytes() }
+            val out = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    check(out.size() <= 30 * 1024 * 1024) { "File fon terlalu besar" }
+                }
+            }
+            out.toByteArray()
         } finally {
             conn.disconnect()
         }

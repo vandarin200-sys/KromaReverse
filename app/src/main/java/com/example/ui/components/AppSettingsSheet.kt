@@ -161,7 +161,6 @@ fun AppSettingsSheet(
     onDownloadModel: (DownloadableAiModel) -> Unit = {},
     onCancelModelDownload: () -> Unit = {},
     onOpenRetouchSettings: () -> Unit = {},
-    onResetCoachMarks: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(AppSettingsTab.GENERAL) }
@@ -301,8 +300,7 @@ fun AppSettingsSheet(
                                 onResetLayout = {
                                     onResetLayout()
                                     feedbackMessage = "Tata letak awal & alat dipulihkan"
-                                },
-                                onResetCoachMarks = onResetCoachMarks
+                                }
                             )
 
                             AppSettingsTab.TOOLBAR -> {
@@ -393,8 +391,7 @@ private fun GeneralSettingsTab(
     backdropMode: CanvasBackdropMode,
     onUpdateAppearance: ((CanvasAppearanceSettings) -> CanvasAppearanceSettings) -> Unit,
     onChangeBackdropMode: (CanvasBackdropMode) -> Unit,
-    onResetLayout: () -> Unit,
-    onResetCoachMarks: () -> Unit
+    onResetLayout: () -> Unit
 ) {
     // Card 1: Workspace & Backdrop
     SettingsCard(
@@ -510,16 +507,8 @@ private fun GeneralSettingsTab(
     SettingsCard(
         icon = Icons.Rounded.RestartAlt,
         title = "Bantuan & Pemulihan",
-        subtitle = "Pulihkan tata letak default atau tampilkan ulang panduan"
+        subtitle = "Pulihkan tata letak default studio"
     ) {
-        SettingsActionRow(
-            icon = Icons.Rounded.Lightbulb,
-            title = "Tampilkan Ulang Tips Panduan",
-            subtitle = "Reset petunjuk awal saat membuka editor",
-            tag = "settings_reset_tips",
-            onClick = onResetCoachMarks
-        )
-        HorizontalDivider(color = StudioDivider.copy(alpha = 0.4f))
         SettingsActionRow(
             icon = Icons.Rounded.RestartAlt,
             title = "Reset Tata Letak Studio",

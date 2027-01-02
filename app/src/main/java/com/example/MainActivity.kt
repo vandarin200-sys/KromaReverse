@@ -140,8 +140,6 @@ import com.example.ui.components.BottomToolBar
 import com.example.ui.components.BrushPickerPanel
 import com.example.ui.components.CanvasSettingsSheet
 import com.example.ui.components.CanvasViewport
-import com.example.ui.components.CoachMarkBubble
-import com.example.ui.components.CoachMarkStep
 import com.example.engine.comic.ComicSheetTab
 import com.example.ui.components.ColorPickerPanel
 import com.example.ui.components.ComicToolsSheet
@@ -150,7 +148,6 @@ import com.example.ui.components.PerspectiveTransformOverlay
 import com.example.ui.components.VectorPathOverlay
 import com.example.ui.components.DrawingRulerOverlay
 import com.example.ui.components.RulerPopover
-import com.example.ui.components.rememberCoachMarkState
 import com.example.ui.components.DrawerGripHandle
 import com.example.ui.components.GroupGallerySheet
 import com.example.ui.components.HistorySheet
@@ -780,10 +777,6 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
             onDownloadModel = vm::downloadLocalAiModel,
             onCancelModelDownload = vm::cancelModelDownload,
             onOpenRetouchSettings = { vm.toggleRetouchSettingsSheet(true) },
-            onResetCoachMarks = {
-                vm.resetCoachMarks()
-                vm.toggleAppSettingsSheet(false)
-            },
             onCheckUpdate = { updateVm.checkManually() },
             updateStatusLabel = when (val u = updateState) {
                 is com.example.update.UpdateUiState.Downloading -> "• Mengunduh pembaruan ${u.progress.percent}%"
@@ -839,53 +832,39 @@ fun KromaAppRoot(vm: KromaViewModel = viewModel()) {
 }
 
 /**
- * Returns the full-resolution raster bitmap for viewport-cropped tile rendering when a document
- * consists of a single unmodified raster layer (ideal for sharp tall webtoon/comic strips).
+ * Returns every visible layer as a plain full-resolution raster when the document is just a normal
+ * stack of unmodified raster layers. The viewport then draws the visible crop straight from those
+ * bitmaps, so strokes stay sharp after release instead of using a downscaled composite.
  */
-private fun resolveHighResTileSource(doc: KromaDocument?): Bitmap? {
-    if (doc == null) return null
-    val layerById = doc.layers.associateBy { it.id }
-    fun isEffectivelyVisible(layer: LayerNode): Boolean {
-        var cur: LayerNode? = layer
-        var guard = 0
-        while (cur != null && guard < 16) {
-            if (!cur.visible) return false
-            cur = cur.parentId?.let { layerById[it] }
-            guard++
-        }
-        return true
+private fun resolveSharpLayers(doc: KromaDocument?): List<com.example.ui.components.SharpTileLayer> {
+    if (doc == null) return emptyList()
+    val out = ArrayList<com.example.ui.components.SharpTileLayer>()
+    for (layer in doc.layers) {
+        if (layer.kind == LayerKind.GROUP) return emptyList()
+        if (!layer.visible || layer.opacity <= 0.001f || layer.fill <= 0.001f) continue
+        val plain = layer.kind == LayerKind.RASTER &&
+            layer.parentId == null &&
+            !layer.clippedToBelow &&
+            layer.blendMode == BlendMode.NORMAL &&
+            layer.mask == null &&
+            layer.adjustment == null &&
+            (!layer.effectsVisible || !layer.style.hasAnyActive()) &&
+            layer.offsetX == 0 &&
+            layer.offsetY == 0 &&
+            layer.scaleX == 1f &&
+            layer.scaleY == 1f &&
+            layer.rotationDeg == 0f
+        if (!plain) return emptyList()
+        val bmp = layer.bitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != doc.width || bmp.height != doc.height) return emptyList()
+        out.add(
+            com.example.ui.components.SharpTileLayer(
+                bitmap = bmp,
+                alpha = (layer.opacity * layer.fill).coerceIn(0f, 1f)
+            )
+        )
     }
-    val contributingLeaves = doc.layers.filter { layer ->
-        if (layer.kind == LayerKind.GROUP || !isEffectivelyVisible(layer)) return@filter false
-        if (layer.opacity <= 0.001f || layer.fill <= 0.001f) return@filter false
-        when (layer.kind) {
-            LayerKind.ADJUSTMENT -> layer.adjustment?.let { !it.isIdentity() } ?: false
-            LayerKind.TYPE_LAYER -> {
-                val ts = layer.textState
-                ts != null && ts.visible && ts.text.isNotEmpty()
-            }
-            else -> true
-        }
-    }
-    if (contributingLeaves.size != 1) return null
-    val layer = contributingLeaves.first()
-    val bmp = layer.bitmap ?: return null
-    if (bmp.isRecycled) return null
-    val unmodified = layer.kind == LayerKind.RASTER &&
-        layer.opacity >= 0.999f &&
-        layer.fill >= 0.999f &&
-        layer.blendMode == BlendMode.NORMAL &&
-        layer.mask == null &&
-        layer.adjustment == null &&
-        (!layer.effectsVisible || !layer.style.hasAnyActive()) &&
-        layer.offsetX == 0 &&
-        layer.offsetY == 0 &&
-        layer.scaleX == 1f &&
-        layer.scaleY == 1f &&
-        layer.rotationDeg == 0f &&
-        bmp.width == doc.width &&
-        bmp.height == doc.height
-    return if (unmodified) bmp else null
+    return out
 }
 
 /** Membatasi recomposition: state yang dibaca di [content] hanya menyusun ulang blok itu. */
@@ -938,8 +917,23 @@ private fun KromaStudioScreen(
     var canvasPanOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportTransform by remember { mutableStateOf(CanvasViewportTransform()) }
     val canvasGestures = remember { CanvasGestureController() }
-    val highResTileSource = remember(state.document) { resolveHighResTileSource(state.document) }
-    val (coachStep, dismissCoachStep) = rememberCoachMarkState(context, state.coachResetToken)
+    val sharpLayers = remember(
+        state.document,
+        state.activeTextEditor,
+        state.freeTransform,
+        state.transformingTextLayerId,
+        state.removePreview,
+        state.compareSplitEnabled,
+        state.diffHeatmapEnabled
+    ) {
+        val blocked = state.activeTextEditor != null ||
+            state.freeTransform != null ||
+            state.transformingTextLayerId != null ||
+            state.removePreview != null ||
+            state.compareSplitEnabled ||
+            state.diffHeatmapEnabled
+        if (blocked) emptyList() else resolveSharpLayers(state.document)
+    }
 
     val layersActive = state.drawerExpanded && state.activeTab == DrawerTab.LAYERS && state.activeInspector == ActiveInspector.NONE
     val usesBrushSize = isPaintGroupTool(state.activeTool) ||
@@ -1077,7 +1071,7 @@ private fun KromaStudioScreen(
                                 CanvasViewport(
                                     renderedBitmap = state.renderedPreview,
                                     beforeBitmap = state.beforePreview,
-                                    highResTileSource = highResTileSource,
+                                    sharpLayers = sharpLayers,
                                     liveFrame = { vm.strokeFrame.value?.takeIf { it.docId == state.activeDocId }?.bitmap },
                                     liveInk = { vm.liveInk.filter { it.docId == state.activeDocId } },
                                     diffMetrics = state.diffMetrics,
@@ -1133,10 +1127,13 @@ private fun KromaStudioScreen(
                                     onCancelRemoveProcessing = vm::cancelRemoveProcessing,
                                     onPaintSpotHeal = vm::paintSpotHealStroke,
                                     onEndSpotHealStroke = vm::endSpotHealStroke,
+                                    onCancelSpotHealStroke = vm::cancelSpotHealStroke,
                                     onPaintClone = vm::paintCloneStroke,
                                     onEndCloneStroke = vm::endCloneStroke,
+                                    onCancelCloneStroke = vm::cancelCloneStroke,
                                     onPaintToneRetouch = vm::paintToneRetouchStroke,
                                     onEndToneRetouch = vm::endToneRetouchStroke,
+                                    onCancelToneRetouch = vm::cancelToneRetouchStroke,
                                     onTapText = vm::handleTextToolCanvasTap,
                                     onTapFill = vm::floodFillAt,
                                     onCommitLassoFill = vm::lassoFillPolygon,
@@ -1410,7 +1407,7 @@ private fun KromaStudioScreen(
                             CanvasViewport(
                                 renderedBitmap = state.renderedPreview,
                                 beforeBitmap = state.beforePreview,
-                                highResTileSource = highResTileSource,
+                                sharpLayers = sharpLayers,
                                 liveFrame = { vm.strokeFrame.value?.takeIf { it.docId == state.activeDocId }?.bitmap },
                                 liveInk = { vm.liveInk.filter { it.docId == state.activeDocId } },
                                 diffMetrics = state.diffMetrics,
@@ -1466,10 +1463,13 @@ private fun KromaStudioScreen(
                                 onCancelRemoveProcessing = vm::cancelRemoveProcessing,
                                 onPaintSpotHeal = vm::paintSpotHealStroke,
                                 onEndSpotHealStroke = vm::endSpotHealStroke,
+                                onCancelSpotHealStroke = vm::cancelSpotHealStroke,
                                 onPaintClone = vm::paintCloneStroke,
                                 onEndCloneStroke = vm::endCloneStroke,
+                                onCancelCloneStroke = vm::cancelCloneStroke,
                                 onPaintToneRetouch = vm::paintToneRetouchStroke,
                                 onEndToneRetouch = vm::endToneRetouchStroke,
+                                onCancelToneRetouch = vm::cancelToneRetouchStroke,
                                 onTapText = vm::handleTextToolCanvasTap,
                                 onTapFill = vm::floodFillAt,
                                 onCommitLassoFill = vm::lassoFillPolygon,
@@ -1976,36 +1976,6 @@ private fun KromaStudioScreen(
                     }
                 }
 
-                // Dismissible first-time coach-mark tooltips (sequential, persisted in SharedPreferences)
-                val showCoach = coachStep != null &&
-                    state.activeTextEditor == null &&
-                    !state.toolPopoverOpen &&
-                    !state.colorPickerOpen &&
-                    !state.jitterColorPickerOpen &&
-                    !state.brushPickerOpen &&
-                    !state.drawerExpanded &&
-                    state.placementState == null
-                if (showCoach) {
-                    val coachAlignment = when (coachStep) {
-                        CoachMarkStep.UNDO_REDO -> Alignment.TopStart
-                        CoachMarkStep.PINCH_ZOOM -> Alignment.TopCenter
-                        CoachMarkStep.BRUSH_BAR -> Alignment.BottomCenter
-                        null -> Alignment.TopCenter
-                    }
-                    val coachPadding = when (coachStep) {
-                        CoachMarkStep.UNDO_REDO -> Modifier.padding(start = 10.dp, top = 60.dp)
-                        CoachMarkStep.PINCH_ZOOM -> Modifier.padding(top = 62.dp, start = 12.dp, end = 12.dp)
-                        CoachMarkStep.BRUSH_BAR -> Modifier.padding(bottom = 54.dp, start = 12.dp, end = 12.dp)
-                        null -> Modifier
-                    }
-                    CoachMarkBubble(
-                        step = coachStep,
-                        onDismiss = dismissCoachStep,
-                        modifier = Modifier
-                            .align(coachAlignment)
-                            .then(coachPadding)
-                    )
-                }
             }
 
             // Always pinned stationary at the bottom — never pushed upward by soft keyboard
@@ -2185,6 +2155,12 @@ private fun KromaStudioScreen(
                 fontFinderError = state.fontFinderError,
                 onSearchFontFinder = vm::searchFontFinder,
                 onInstallFontFinder = { family -> vm.installFontFinderFamily(context, family) },
+                openFontResults = state.openFontResults,
+                openFontSearching = state.openFontSearching,
+                openFontInstallingKey = state.openFontInstallingKey,
+                openFontError = state.openFontError,
+                onSearchOpenFonts = vm::searchOpenFonts,
+                onInstallOpenFont = { result -> vm.installOpenFont(context, result) },
                 textManagement = state.textManagement,
                 tmCallbacks = tmCallbacks.copy(missingFontLookups = state.missingFontLookups),
                 modifier = Modifier

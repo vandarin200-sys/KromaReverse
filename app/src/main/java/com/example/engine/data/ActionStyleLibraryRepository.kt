@@ -803,7 +803,14 @@ object ActionStyleLibraryRepository {
             is ActionOp.ColorBalanceAdjust -> { put("t", "ColBal"); put("cr", op.cyanRed); put("mg", op.magentaGreen); put("yb", op.yellowBlue) }
             is ActionOp.HueSaturationAdjust -> { put("t", "HueSat"); put("h", op.hueDeg); put("s", op.saturation); put("l", op.lightness) }
             is ActionOp.FillColor -> { put("t", "Fill"); put("c", op.color); put("op", op.opacity) }
-            is ActionOp.SelectOp -> { put("t", "Sel"); put("sh", op.shape.name); put("clr", op.clear) }
+            is ActionOp.SelectOp -> {
+                put("t", "Sel"); put("sh", op.shape.name); put("clr", op.clear)
+                if (op.polygonNorm.isNotEmpty()) {
+                    val arr = org.json.JSONArray()
+                    op.polygonNorm.forEach { arr.put(it.first.toDouble()); arr.put(it.second.toDouble()) }
+                    put("poly", arr)
+                }
+            }
             is ActionOp.AddTextOp -> { put("t", "Text"); put("tx", op.text); put("sz", op.fontSizePx); put("c", op.color) }
             is ActionOp.ColorRangeSelect -> { put("t", "ClrR"); put("tn", op.tone); put("lm", op.limit); put("fz", op.fuzziness) }
             is ActionOp.ModifySelection -> { put("t", "ModSel"); put("d", op.deltaPx) }
@@ -820,6 +827,17 @@ object ActionStyleLibraryRepository {
             is ActionOp.RecordedRetouchStroke -> { put("t", "Rtc"); put("tn", op.toolName); put("pc", op.pointCount) }
             is ActionOp.UnsupportedAdobeStep -> { put("t", "Unsup"); put("ev", op.eventId); put("rs", op.reason) }
         }
+    }
+
+    private fun polygonNormFromJson(arr: org.json.JSONArray?): List<Pair<Float, Float>> {
+        if (arr == null) return emptyList()
+        val count = arr.length() / 2
+        if (count <= 0) return emptyList()
+        val out = ArrayList<Pair<Float, Float>>(count)
+        for (i in 0 until count) {
+            out.add(arr.optDouble(i * 2, 0.0).toFloat() to arr.optDouble(i * 2 + 1, 0.0).toFloat())
+        }
+        return out
     }
 
     private fun actionOpFromJson(o: JSONObject): ActionOp = when (o.optString("t")) {
@@ -871,7 +889,11 @@ object ActionStyleLibraryRepository {
         "ColBal" -> ActionOp.ColorBalanceAdjust(o.optDouble("cr", 0.0).toFloat(), o.optDouble("mg", 0.0).toFloat(), o.optDouble("yb", 0.0).toFloat())
         "HueSat" -> ActionOp.HueSaturationAdjust(o.optDouble("h", 0.0).toFloat(), o.optDouble("s", 0.0).toFloat(), o.optDouble("l", 0.0).toFloat())
         "Fill" -> ActionOp.FillColor(o.optInt("c", 0xFF000000.toInt()), o.optDouble("op", 1.0).toFloat())
-        "Sel" -> ActionOp.SelectOp(runCatching { SelectionShape.valueOf(o.optString("sh")) }.getOrDefault(SelectionShape.ALL), o.optBoolean("clr", false))
+        "Sel" -> ActionOp.SelectOp(
+            runCatching { SelectionShape.valueOf(o.optString("sh")) }.getOrDefault(SelectionShape.ALL),
+            o.optBoolean("clr", false),
+            polygonNormFromJson(o.optJSONArray("poly"))
+        )
         "Text" -> ActionOp.AddTextOp(o.optString("tx", "Teks"), o.optDouble("sz", 64.0).toFloat(), o.optInt("c", 0xFF111214.toInt()))
         "ClrR" -> ActionOp.ColorRangeSelect(o.optString("tn", "Hghl"), o.optInt("lm", 200), o.optInt("fz", 20))
         "ModSel" -> ActionOp.ModifySelection(o.optDouble("d", 2.0).toFloat())

@@ -132,6 +132,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.data.CustomFontRecord
 import com.example.engine.data.GoogleFontResult
+import com.example.engine.data.OpenFontResult
 import com.example.engine.model.CanvasViewportTransform
 import com.example.engine.model.TextBoxState
 import com.example.engine.model.TextPanelTab
@@ -885,6 +886,12 @@ fun TextEditorPanel(
     fontFinderError: String? = null,
     onSearchFontFinder: (String) -> Unit = {},
     onInstallFontFinder: (FinderFamily) -> Unit = {},
+    openFontResults: List<OpenFontResult> = emptyList(),
+    openFontSearching: Boolean = false,
+    openFontInstallingKey: String? = null,
+    openFontError: String? = null,
+    onSearchOpenFonts: (String) -> Unit = {},
+    onInstallOpenFont: (OpenFontResult) -> Unit = {},
     textManagement: TextManagementState = TextManagementRepository.defaultState(),
     tmCallbacks: TextManagementCallbacks = TextManagementCallbacks(),
     modifier: Modifier = Modifier,
@@ -1649,6 +1656,12 @@ fun TextEditorPanel(
             finderError = fontFinderError,
             onSearchFinder = onSearchFontFinder,
             onInstallFinder = onInstallFontFinder,
+            openResults = openFontResults,
+            openSearching = openFontSearching,
+            openInstallingKey = openFontInstallingKey,
+            openError = openFontError,
+            onSearchOpen = onSearchOpenFonts,
+            onInstallOpen = onInstallOpenFont,
             missingFontName = state.customFontName.takeIf { state.customFontId == null },
             onSelectBuiltIn = { opt ->
                 fontDialogOpen = false

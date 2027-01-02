@@ -741,7 +741,11 @@ sealed interface ActionOp {
     data class ColorBalanceAdjust(val cyanRed: Float = 0f, val magentaGreen: Float = 0f, val yellowBlue: Float = 0f) : ActionOp
     data class HueSaturationAdjust(val hueDeg: Float = 0f, val saturation: Float = 0f, val lightness: Float = 0f) : ActionOp
     data class FillColor(val color: Int, val opacity: Float = 1f) : ActionOp
-    data class SelectOp(val shape: SelectionShape = SelectionShape.ALL, val clear: Boolean = false) : ActionOp
+    data class SelectOp(
+        val shape: SelectionShape = SelectionShape.ALL,
+        val clear: Boolean = false,
+        val polygonNorm: List<Pair<Float, Float>> = emptyList()
+    ) : ActionOp
     data class AddTextOp(val text: String, val fontSizePx: Float = 64f, val color: Int = 0xFF111214.toInt()) : ActionOp
     // Comic/webtoon cleaning & automation ops (full SiiKomik.atn compatibility)
     data class ColorRangeSelect(val tone: String = "Hghl", val limit: Int = 200, val fuzziness: Int = 20) : ActionOp

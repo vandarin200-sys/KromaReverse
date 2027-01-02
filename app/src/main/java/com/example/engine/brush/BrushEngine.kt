@@ -186,7 +186,7 @@ object BrushEngine {
             b = (b + delta * 255f).toInt().coerceIn(0, 255)
         }
         val hard = hardness.coerceIn(0.05f, 1f)
-        val extraBlurPx = if (!isEraser && (adv.blurAmount > 0.01f || adv.blurJitter > 0.01f)) {
+        val extraBlurPx = if (adv.blurAmount > 0.01f || adv.blurJitter > 0.01f) {
             (w * (adv.blurAmount * 0.55f + adv.blurJitter * pseudoRand(x1, y0, seedOffset + 13.3) * 0.35f)).coerceAtLeast(0.6f)
         } else 0f
 
@@ -199,8 +199,8 @@ object BrushEngine {
             if (isEraser) {
                 xfermode = context.eraserXfer()
                 color = Color.argb(alphaInt, 0, 0, 0)
-                if (hard < 0.80f) {
-                    maskFilter = context.blur((w * 0.35f * (1f - hard * 0.65f)).coerceAtLeast(1.2f))
+                if (extraBlurPx > 0f) {
+                    maskFilter = context.blur(extraBlurPx)
                 }
             } else {
                 color = Color.argb(alphaInt, r, g, b)
@@ -219,7 +219,7 @@ object BrushEngine {
         val dy = y1 - y0
         val dist = hypot(dx, dy)
 
-        if (!isEraser && adv.strokeMode == com.example.engine.model.BrushStrokeMode.DUAL) {
+        if (adv.strokeMode == com.example.engine.model.BrushStrokeMode.DUAL) {
             val dualPaint = context.paintC.apply {
                 isAntiAlias = adv.antialias
                 style = Paint.Style.STROKE
@@ -227,6 +227,7 @@ object BrushEngine {
                 strokeJoin = Paint.Join.ROUND
                 this.strokeWidth = w * 1.48f
                 color = Color.argb((alphaInt * 0.24f).toInt().coerceIn(4, 140), r, g, b)
+                if (isEraser) xfermode = context.eraserXfer()
                 maskFilter = context.blur((w * 0.16f).coerceAtLeast(1f))
             }
             if (dist < 0.5f) {
@@ -235,13 +236,14 @@ object BrushEngine {
             } else {
                 canvas.drawLine(x0, y0, x1, y1, dualPaint)
             }
-        } else if (!isEraser && adv.strokeMode == com.example.engine.model.BrushStrokeMode.WATERCOLOR) {
+        } else if (adv.strokeMode == com.example.engine.model.BrushStrokeMode.WATERCOLOR) {
             val wcPaint = context.paintC.apply {
                 isAntiAlias = adv.antialias
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
                 this.strokeWidth = w * 1.18f
                 color = Color.argb((alphaInt * 0.18f).toInt().coerceIn(4, 110), r, g, b)
+                if (isEraser) xfermode = context.eraserXfer()
                 maskFilter = context.blur((w * 0.20f).coerceAtLeast(1f))
             }
             if (dist < 0.5f) {
@@ -257,7 +259,7 @@ object BrushEngine {
             BrushStyleKind.MAPPING_PEN,
             BrushStyleKind.TAPER_PEN -> {
                 basePaint.style = Paint.Style.STROKE
-                if (!isEraser && (hard < 0.80f || extraBlurPx > 0f)) {
+                if (hard < 0.80f || extraBlurPx > 0f) {
                     val baseBlur = if (hard < 0.80f) (w * 0.24f * (1f - hard)).coerceAtLeast(0.8f) else 0f
                     basePaint.maskFilter = context.blur(maxOf(baseBlur, extraBlurPx))
                 }
@@ -408,7 +410,7 @@ object BrushEngine {
             }
 
             BrushStyleKind.AIRBRUSH -> {
-                if (!isEraser && hard >= 0.92f) {
+                if (hard >= 0.92f) {
                     basePaint.style = Paint.Style.STROKE
                     if (dist < 0.5f) {
                         basePaint.style = Paint.Style.FILL

@@ -10,6 +10,121 @@ import kotlin.math.abs
  */
 object SelectionEngine {
 
+    private class PolygonCache(
+        val poly: List<Pair<Float, Float>>,
+        val flat: FloatArray,
+        val minX: Float,
+        val minY: Float,
+        val maxX: Float,
+        val maxY: Float
+    )
+
+    @Volatile
+    private var polygonCache: PolygonCache? = null
+
+    private fun cachedPolygon(poly: List<Pair<Float, Float>>): PolygonCache {
+        val c = polygonCache
+        if (c != null && c.poly === poly && c.flat.size == poly.size * 2) return c
+        val flat = FloatArray(poly.size * 2)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (i in poly.indices) {
+            val x = poly[i].first
+            val y = poly[i].second
+            flat[i * 2] = x
+            flat[i * 2 + 1] = y
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        val nc = PolygonCache(poly, flat, minX, minY, maxX, maxY)
+        polygonCache = nc
+        return nc
+    }
+
+    /** Squared point-to-polygon-boundary distance in document pixels. */
+    private fun distanceToPolygonSq(px: Float, py: Float, c: PolygonCache, dw: Float, dh: Float): Float {
+        var best = Float.POSITIVE_INFINITY
+        val n = c.flat.size / 2
+        if (n < 2) return best
+        var j = n - 1
+        for (i in 0 until n) {
+            val ax = c.flat[i * 2] * dw
+            val ay = c.flat[i * 2 + 1] * dh
+            val bx = c.flat[j * 2] * dw
+            val by = c.flat[j * 2 + 1] * dh
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            val t = if (lenSq > 1e-6f) (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f) else 0f
+            val ex = px - (ax + t * dx)
+            val ey = py - (ay + t * dy)
+            val dSq = ex * ex + ey * ey
+            if (dSq < best) best = dSq
+            j = i
+        }
+        return best
+    }
+
+    /** Ramer-Douglas-Peucker simplification of a closed polygon, in document pixel space. */
+    fun simplifyPolygon(
+        poly: List<Pair<Float, Float>>,
+        docWidth: Int,
+        docHeight: Int,
+        tolerancePx: Float = 1.5f
+    ): List<Pair<Float, Float>> {
+        if (poly.size <= 4) return poly
+        val dw = docWidth.coerceAtLeast(1).toFloat()
+        val dh = docHeight.coerceAtLeast(1).toFloat()
+        val tolSq = tolerancePx * tolerancePx
+        // Treat as open polyline with the first point repeated at the end to keep the loop closed.
+        val pts = poly + poly.first()
+        val keep = BooleanArray(pts.size)
+        keep[0] = true
+        keep[pts.size - 1] = true
+
+        fun px(i: Int) = pts[i].first * dw
+        fun py(i: Int) = pts[i].second * dh
+
+        fun segDistSq(i: Int, a: Int, b: Int): Float {
+            val ax = px(a); val ay = py(a)
+            val bx = px(b); val by = py(b)
+            val qx = px(i); val qy = py(i)
+            val dx = bx - ax; val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            val t = if (lenSq > 1e-6f) (((qx - ax) * dx + (qy - ay) * dy) / lenSq).coerceIn(0f, 1f) else 0f
+            val ex = qx - (ax + t * dx)
+            val ey = qy - (ay + t * dy)
+            return ex * ex + ey * ey
+        }
+
+        val stack = ArrayDeque<Pair<Int, Int>>()
+        stack.addLast(0 to pts.size - 1)
+        while (stack.isNotEmpty()) {
+            val (a, b) = stack.removeLast()
+            if (b <= a + 1) continue
+            var maxDist = -1f
+            var maxIdx = -1
+            for (i in a + 1 until b) {
+                val d = segDistSq(i, a, b)
+                if (d > maxDist) { maxDist = d; maxIdx = i }
+            }
+            if (maxDist > tolSq && maxIdx > a) {
+                keep[maxIdx] = true
+                stack.addLast(a to maxIdx)
+                stack.addLast(maxIdx to b)
+            }
+        }
+        val out = ArrayList<Pair<Float, Float>>(poly.size)
+        for (i in 0 until pts.size - 1) {
+            if (keep[i]) out.add(pts[i])
+        }
+        return if (out.size >= 3) out else poly
+    }
+
     /**
      * Returns true if normalized document coordinate (nx, ny) is inside the active selection.
      * If [selection] is null, every pixel is editable.
@@ -50,16 +165,27 @@ object SelectionEngine {
             SelectionShape.LASSO -> {
                 val pts = selection.polygonNorm
                 if (pts.size < 3) return !selection.inverted
-                val insidePoly = pointInPolygon(nx, ny, pts)
-                if (insidePoly) true
-                else if (selection.expandPx > 0.5f) {
-                    val thresh = maxOf(abs(exNormX), abs(exNormY))
-                    pts.any { (px, py) ->
-                        val dx = nx - px
-                        val dy = ny - py
-                        dx * dx + dy * dy <= thresh * thresh
+                val c = cachedPolygon(pts)
+                val dw = docWidth.coerceAtLeast(1).toFloat()
+                val dh = docHeight.coerceAtLeast(1).toFloat()
+                val px = nx * dw
+                val py = ny * dh
+                val exPx = selection.expandPx
+                val margin = abs(exPx)
+                val minPX = c.minX * dw - margin
+                val maxPX = c.maxX * dw + margin
+                val minPY = c.minY * dh - margin
+                val maxPY = c.maxY * dh + margin
+                if (px < minPX || px > maxPX || py < minPY || py > maxPY) {
+                    false
+                } else {
+                    val insidePoly = pointInPolygon(nx, ny, pts)
+                    when {
+                        exPx > 0.5f -> insidePoly || distanceToPolygonSq(px, py, c, dw, dh) <= exPx * exPx
+                        exPx < -0.5f -> insidePoly && distanceToPolygonSq(px, py, c, dw, dh) > exPx * exPx
+                        else -> insidePoly
                     }
-                } else false
+                }
             }
         }
         return if (selection.inverted) !rawInside else rawInside
@@ -67,12 +193,9 @@ object SelectionEngine {
 
     /** Ray-casting even-odd polygon containment check. */
     fun pointInPolygon(x: Float, y: Float, poly: List<Pair<Float, Float>>): Boolean {
-        if (com.example.engine.core.NativeRustCore.isLoaded && poly.isNotEmpty()) {
-            val flat = FloatArray(poly.size * 2)
-            for (i in poly.indices) {
-                flat[i * 2] = poly[i].first
-                flat[i * 2 + 1] = poly[i].second
-            }
+        if (poly.isEmpty()) return false
+        if (com.example.engine.core.NativeRustCore.isLoaded) {
+            val flat = cachedPolygon(poly).flat
             com.example.engine.core.NativeRustCore.pointInPolygon(x, y, flat)?.let { return it }
         }
         var inside = false

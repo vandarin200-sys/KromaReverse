@@ -848,6 +848,7 @@ object ActionRunner {
             }
 
             is ActionOp.SelectOp -> {
+                val nextSel = if (op.clear) null else CanvasSelection(shape = op.shape, polygonNorm = op.polygonNorm)
                 if (op.clear) {
                     ctx.clearMask()
                 } else if (op.shape == SelectionShape.ALL) {
@@ -856,8 +857,15 @@ object ActionRunner {
                     ctx.maskH = mh
                     ctx.mask = BooleanArray(mw * mh) { true }
                     ctx.sourceSelection = CanvasSelection(shape = SelectionShape.ALL)
+                } else {
+                    val (mw, mh) = workingMaskSize(doc.width, doc.height)
+                    val sel = nextSel ?: CanvasSelection(shape = op.shape, polygonNorm = op.polygonNorm)
+                    val mask = rasterizeSelectionToMask(sel, mw, mh, doc.width, doc.height)
+                    ctx.maskW = mw
+                    ctx.maskH = mh
+                    ctx.mask = mask
+                    ctx.sourceSelection = sel
                 }
-                val nextSel = if (op.clear) null else CanvasSelection(shape = op.shape)
                 StepExecutionResult(doc, step.copy(status = ActionStepStatus.EXECUTED, lastDurationMs = elapsedMs(startNs), lastError = null), selection = nextSel, selectionChanged = true)
             }
 

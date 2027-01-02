@@ -47,6 +47,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,6 +64,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -135,11 +137,16 @@ class CanvasGestureController {
  * - Live Rect / Ellipse / Lasso selections, Shape drawing, Crop preview, Brush preview
  * - Zero re-compositing during pan/zoom; 2-finger Undo / 3-finger Redo
  */
+/** One plain raster layer drawn directly from its full-resolution bitmap for sharp viewport tiles. */
+data class SharpTileLayer(val bitmap: Bitmap, val alpha: Float)
+
+private data class SharpDraw(val image: ImageBitmap, val width: Int, val height: Int, val alpha: Float)
+
 @Composable
 fun CanvasViewport(
     renderedBitmap: Bitmap?,
     beforeBitmap: Bitmap?,
-    highResTileSource: Bitmap? = null,
+    sharpLayers: List<SharpTileLayer> = emptyList(),
     liveFrame: () -> Bitmap? = { null },
     liveInk: () -> List<com.example.engine.brush.LiveInkStroke> = { emptyList() },
     diffMetrics: PixelDiffMetrics?,
@@ -191,10 +198,13 @@ fun CanvasViewport(
     onCancelRemoveProcessing: () -> Unit = {},
     onPaintSpotHeal: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEndSpotHealStroke: () -> Unit = {},
+    onCancelSpotHealStroke: () -> Unit = {},
     onPaintClone: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEndCloneStroke: () -> Unit = {},
+    onCancelCloneStroke: () -> Unit = {},
     onPaintToneRetouch: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onEndToneRetouch: () -> Unit = {},
+    onCancelToneRetouch: () -> Unit = {},
     onTapText: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTapFill: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onCommitLassoFill: (polygonNorm: List<Pair<Float, Float>>) -> Unit = {},
@@ -219,7 +229,7 @@ fun CanvasViewport(
     var canvasRotationDeg by remember { mutableFloatStateOf(0f) }
     var rotationSnapped by remember { mutableStateOf(false) }
     var isInteracting by remember { mutableStateOf(false) }
-    var lassoNormPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    val lassoNormPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
     var dragRectStartNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var dragRectEndNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var activeCursorScreen by remember { mutableStateOf<Offset?>(null) }
@@ -240,8 +250,10 @@ fun CanvasViewport(
     } else 0f
 
     // Cache ImageBitmap wrappers so Canvas redraws never allocate wrappers every frame
-    val highResImageBitmap = remember(highResTileSource) {
-        highResTileSource?.takeIf { !it.isRecycled }?.asImageBitmap()
+    val sharpDraws = remember(sharpLayers) {
+        sharpLayers.filter { !it.bitmap.isRecycled }.map {
+            SharpDraw(it.bitmap.asImageBitmap(), it.bitmap.width, it.bitmap.height, it.alpha)
+        }
     }
     val renderedImageBitmap = remember(renderedBitmap) {
         renderedBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
@@ -291,10 +303,14 @@ fun CanvasViewport(
     val latestOnPaintRemove by rememberUpdatedState(onPaintRemove)
     val latestOnPaintSpotHeal by rememberUpdatedState(onPaintSpotHeal)
     val latestOnEndSpotHealStroke by rememberUpdatedState(onEndSpotHealStroke)
+    val latestOnCancelSpotHealStroke by rememberUpdatedState(onCancelSpotHealStroke)
     val latestOnPaintClone by rememberUpdatedState(onPaintClone)
     val latestOnEndCloneStroke by rememberUpdatedState(onEndCloneStroke)
+    val latestOnCancelCloneStroke by rememberUpdatedState(onCancelCloneStroke)
+    val latestBrushSizePx by rememberUpdatedState(brushSizePx)
     val latestOnPaintToneRetouch by rememberUpdatedState(onPaintToneRetouch)
     val latestOnEndToneRetouch by rememberUpdatedState(onEndToneRetouch)
+    val latestOnCancelToneRetouch by rememberUpdatedState(onCancelToneRetouch)
     val latestOnTapText by rememberUpdatedState(onTapText)
     val latestOnTapFill by rememberUpdatedState(onTapFill)
     val latestOnCommitLassoFill by rememberUpdatedState(onCommitLassoFill)
@@ -490,6 +506,13 @@ fun CanvasViewport(
         return nx to ny
     }
 
+    /** Offset loupe: titik laso diambil di atas jari agar tidak tertutup tangan. */
+    fun lassoScreenPos(pos: Offset): Offset {
+        val liftPx = with(density) { 48.dp.toPx() }
+        val upY = pos.y - liftPx
+        return if (upY >= 0f) Offset(pos.x, upY) else Offset(pos.x, pos.y + liftPx)
+    }
+
     fun sampleAtScreen(pos: Offset, fallbackColorArgb: Int? = null, fallbackHex: String? = null): LoupeState? {
         val bmp = latestRendered ?: return null
         if (bmp.isRecycled) return null
@@ -597,11 +620,48 @@ fun CanvasViewport(
                     var pickedCloneSourceThisGesture = false
                     var retouchStrokeStarted = false
                     var pendingRetouchStartNorm: Pair<Float, Float>? = null
+                    var lastRetouchNorm: Pair<Float, Float>? = null
                     val retouchSlopPx = max(viewConfiguration.touchSlop * 0.65f, with(density) { 8.dp.toPx() })
-                    if (!downConsumedByOverlay && !isDraggingSplit && (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL)) {
-                        screenToNorm(down.position)?.let { (nx, ny) ->
-                            lassoNormPoints = listOf(nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))
+                    // Fills gaps between pointer samples and historical points so fast strokes stay continuous.
+                    fun paintRetouchAt(pos: Offset, paint: (Float, Float) -> Unit) {
+                        screenToNorm(pos, snap = false)?.let { (nx, ny) ->
+                            if (nx !in 0f..1f || ny !in 0f..1f) return@let
+                            val last = lastRetouchNorm
+                            if (last != null) {
+                                val dx = (nx - last.first) * docW
+                                val dy = (ny - last.second) * docH
+                                val distPx = kotlin.math.hypot(dx, dy)
+                                val spacing = maxOf(1.5f, latestBrushSizePx * 0.25f)
+                                val steps = (distPx / spacing).toInt()
+                                if (steps > 0) {
+                                    val capped = steps.coerceAtMost(64)
+                                    for (i in 1..capped) {
+                                        val t = i.toFloat() / capped.toFloat()
+                                        paint(last.first + (nx - last.first) * t, last.second + (ny - last.second) * t)
+                                    }
+                                    lastRetouchNorm = nx to ny
+                                    return@let
+                                }
+                            }
+                            lastRetouchNorm = nx to ny
+                            paint(nx, ny)
                         }
+                    }
+                    fun addLassoPoint(pos: Offset) {
+                        screenToNorm(pos)?.let { (nx, ny) ->
+                            if (nx !in 0f..1f || ny !in 0f..1f) return@let
+                            val last = lassoNormPoints.lastOrNull()
+                            if (last != null) {
+                                val dx = (nx - last.first) * docW
+                                val dy = (ny - last.second) * docH
+                                if (dx * dx + dy * dy < 4f) return@let
+                            }
+                            if (lassoNormPoints.size < 8000) lassoNormPoints.add(nx to ny)
+                        }
+                    }
+                    if (!downConsumedByOverlay && !isDraggingSplit && (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL)) {
+                        lassoNormPoints.clear()
+                        addLassoPoint(lassoScreenPos(down.position))
                     } else if (!downConsumedByOverlay && !isDraggingSplit && (toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.SHAPE)) {
                         screenToNorm(down.position, snap = toolAtDown == CanvasTool.SHAPE)?.let { pt ->
                             val clamped = pt.first.coerceIn(0f, 1f) to pt.second.coerceIn(0f, 1f)
@@ -776,19 +836,22 @@ fun CanvasViewport(
                                 activeCursorScreen = null
                                 when (toolAtDown) {
                                     CanvasTool.REMOVE -> latestOnCancelRemoveStroke()
-                                    CanvasTool.SPOT_HEAL -> latestOnEndSpotHealStroke()
-                                    CanvasTool.CLONE, CanvasTool.HEALING_BRUSH -> latestOnEndCloneStroke()
-                                    CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> latestOnEndToneRetouch()
+                                    CanvasTool.SPOT_HEAL -> latestOnCancelSpotHealStroke()
+                                    CanvasTool.CLONE, CanvasTool.HEALING_BRUSH -> latestOnCancelCloneStroke()
+                                    CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> latestOnCancelToneRetouch()
                                     else -> Unit
                                 }
                                 retouchStrokeStarted = false
                             }
                             // Always cancel single-finger stroke & delta tracking once multitouch begins
                             pendingRetouchStartNorm = null
+                            lastRetouchNorm = null
                             activeCursorScreen = null
                             strokeCancelledForMultitouch = true
                             dragRectStartNorm = null
                             dragRectEndNorm = null
+                            lassoNormPoints.clear()
+                            latestOnUpdateLoupe(latestLoupe.copy(active = false))
                             val z = event.calculateZoom()
                             val p = event.calculatePan()
                             val r = event.calculateRotation()
@@ -942,11 +1005,13 @@ fun CanvasViewport(
                                                 retouchStrokeStarted = true
                                                 pendingRetouchStartNorm?.let { (sx, sy) ->
                                                     latestOnPaintSpotHeal(sx, sy)
+                                                    lastRetouchNorm = sx to sy
                                                 }
                                             }
-                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
-                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintSpotHeal(nx, ny)
+                                            for (hist in ch.historical) {
+                                                paintRetouchAt(hist.position) { nx, ny -> latestOnPaintSpotHeal(nx, ny) }
                                             }
+                                            paintRetouchAt(ch.position) { nx, ny -> latestOnPaintSpotHeal(nx, ny) }
                                         }
                                     }
                                     CanvasTool.CLONE, CanvasTool.HEALING_BRUSH -> {
@@ -957,11 +1022,13 @@ fun CanvasViewport(
                                                 retouchStrokeStarted = true
                                                 pendingRetouchStartNorm?.let { (sx, sy) ->
                                                     latestOnPaintClone(sx, sy)
+                                                    lastRetouchNorm = sx to sy
                                                 }
                                             }
-                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
-                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintClone(nx, ny)
+                                            for (hist in ch.historical) {
+                                                paintRetouchAt(hist.position) { nx, ny -> latestOnPaintClone(nx, ny) }
                                             }
+                                            paintRetouchAt(ch.position) { nx, ny -> latestOnPaintClone(nx, ny) }
                                         }
                                     }
                                     CanvasTool.DODGE, CanvasTool.BURN, CanvasTool.SPONGE -> {
@@ -972,11 +1039,13 @@ fun CanvasViewport(
                                                 retouchStrokeStarted = true
                                                 pendingRetouchStartNorm?.let { (sx, sy) ->
                                                     latestOnPaintToneRetouch(sx, sy)
+                                                    lastRetouchNorm = sx to sy
                                                 }
                                             }
-                                            screenToNorm(ch.position, snap = false)?.let { (nx, ny) ->
-                                                if (nx in 0f..1f && ny in 0f..1f) latestOnPaintToneRetouch(nx, ny)
+                                            for (hist in ch.historical) {
+                                                paintRetouchAt(hist.position) { nx, ny -> latestOnPaintToneRetouch(nx, ny) }
                                             }
+                                            paintRetouchAt(ch.position) { nx, ny -> latestOnPaintToneRetouch(nx, ny) }
                                         }
                                     }
                                     CanvasTool.LOUPE -> {
@@ -985,9 +1054,12 @@ fun CanvasViewport(
                                     }
                                     CanvasTool.LASSO, CanvasTool.LASSO_FILL -> {
                                         ch.consume()
-                                        screenToNorm(ch.position)?.let { (nx, ny) ->
-                                            lassoNormPoints = (lassoNormPoints + (nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f))).takeLast(220)
+                                        for (hist in ch.historical) {
+                                            addLassoPoint(lassoScreenPos(hist.position))
                                         }
+                                        val lassoPos = lassoScreenPos(ch.position)
+                                        addLassoPoint(lassoPos)
+                                        sampleAtScreen(lassoPos)?.let { loupeSampleState = it }
                                     }
                                     CanvasTool.RECT_SELECT, CanvasTool.ELLIPSE_SELECT, CanvasTool.SHAPE -> {
                                         ch.consume()
@@ -1064,18 +1136,20 @@ fun CanvasViewport(
                     isInteracting = false
 
                     // Commit selection / shape / crop drag
-                    if (maxPointers == 1 && totalMoved > 10f) {
+                    val lassoCommitReady = (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL) && lassoNormPoints.size >= 3
+                    if (maxPointers == 1 && (totalMoved > 10f || lassoCommitReady)) {
                         val sPt = dragRectStartNorm
                         val ePt = dragRectEndNorm
+                        val simplifiedLasso = if (lassoCommitReady) SelectionEngine.simplifyPolygon(lassoNormPoints, docW, docH) else emptyList()
                         when (toolAtDown) {
                             CanvasTool.LASSO -> {
-                                if (lassoNormPoints.size >= 3) {
-                                    latestOnCommitSelection(CanvasSelection(shape = SelectionShape.LASSO, polygonNorm = lassoNormPoints))
+                                if (simplifiedLasso.size >= 3) {
+                                    latestOnCommitSelection(CanvasSelection(shape = SelectionShape.LASSO, polygonNorm = simplifiedLasso))
                                 }
                             }
                             CanvasTool.LASSO_FILL -> {
-                                if (lassoNormPoints.size >= 3) {
-                                    latestOnCommitLassoFill(lassoNormPoints)
+                                if (simplifiedLasso.size >= 3) {
+                                    latestOnCommitLassoFill(simplifiedLasso)
                                 }
                             }
                             CanvasTool.RECT_SELECT -> if (sPt != null && ePt != null) {
@@ -1092,7 +1166,7 @@ fun CanvasViewport(
                     }
                     dragRectStartNorm = null
                     dragRectEndNorm = null
-                    lassoNormPoints = emptyList()
+                    lassoNormPoints.clear()
 
                     val elapsed = System.currentTimeMillis() - downTime
                     val textTapSlopPx = max(28f, with(density) { 18.dp.toPx() })
@@ -1170,7 +1244,7 @@ fun CanvasViewport(
                                     }
                                     lastTapTimeMs = now
                                     lastTapPos = down.position
-                                } else if ((toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.LASSO) && latestSelectionState != null && !isDoubleTap) {
+                                } else if ((toolAtDown == CanvasTool.RECT_SELECT || toolAtDown == CanvasTool.ELLIPSE_SELECT || toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL || toolAtDown == CanvasTool.MAGIC_SELECT) && latestSelectionState != null && !isDoubleTap) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     latestOnDeselectSelection()
                                     lastTapTimeMs = now
@@ -1189,6 +1263,9 @@ fun CanvasViewport(
                         } else {
                             latestOnUpdateLoupe(latestLoupe.copy(active = false))
                         }
+                    }
+                    if (toolAtDown == CanvasTool.LASSO || toolAtDown == CanvasTool.LASSO_FILL) {
+                        latestOnUpdateLoupe(latestLoupe.copy(active = false))
                     }
                 }
             }
@@ -1260,38 +1337,39 @@ fun CanvasViewport(
 
                 // Dibaca di fase gambar, jadi frame goresan baru hanya menggambar ulang kanvas.
                 val live = liveFrame()?.takeIf { !it.isRecycled }
-                val canUseHighResTile = live == null && highResImageBitmap != null &&
-                    highResTileSource != null &&
-                    !highResTileSource.isRecycled &&
+                val canUseSharpLayers = live == null && sharpDraws.isNotEmpty() &&
                     !compareSplitEnabled &&
                     !diffHeatmapEnabled
 
-                if (canUseHighResTile && highResTileSource != null && highResImageBitmap != null) {
-                    // Viewport-cropped tile draw straight from the full-res source bitmap so
-                    // tall comic/webtoon strips stay sharp and smooth without extra RAM.
+                if (canUseSharpLayers) {
+                    // Layer raster biasa digambar per area viewport langsung dari bitmap resolusi
+                    // penuh, jadi goresan tetap tajam setelah dilepas tanpa bitmap gabungan kecil.
                     if (visRight > visLeft && visBottom > visTop) {
-                        val srcW = highResTileSource.width.toFloat()
-                        val srcH = highResTileSource.height.toFloat()
                         val u0 = ((visLeft - docRect.left) / docRect.width).coerceIn(0f, 1f)
                         val v0 = ((visTop - docRect.top) / docRect.height).coerceIn(0f, 1f)
                         val u1 = ((visRight - docRect.left) / docRect.width).coerceIn(0f, 1f)
                         val v1 = ((visBottom - docRect.top) / docRect.height).coerceIn(0f, 1f)
-                        val sx = (u0 * srcW).toInt().coerceIn(0, (highResTileSource.width - 1).coerceAtLeast(0))
-                        val sy = (v0 * srcH).toInt().coerceIn(0, (highResTileSource.height - 1).coerceAtLeast(0))
-                        val sw = ((u1 - u0) * srcW).roundToInt().coerceIn(1, (highResTileSource.width - sx).coerceAtLeast(1))
-                        val sh = ((v1 - v0) * srcH).roundToInt().coerceIn(1, (highResTileSource.height - sy).coerceAtLeast(1))
                         val dstX = visLeft.roundToInt()
                         val dstY = visTop.roundToInt()
                         val dstW = (visRight - visLeft).roundToInt().coerceAtLeast(1)
                         val dstH = (visBottom - visTop).roundToInt().coerceAtLeast(1)
-                        drawImage(
-                            image = highResImageBitmap,
-                            srcOffset = IntOffset(sx, sy),
-                            srcSize = IntSize(sw, sh),
-                            dstOffset = IntOffset(dstX, dstY),
-                            dstSize = IntSize(dstW, dstH),
-                            filterQuality = filterQuality
-                        )
+                        for (layer in sharpDraws) {
+                            val srcW = layer.width.toFloat()
+                            val srcH = layer.height.toFloat()
+                            val sx = (u0 * srcW).toInt().coerceIn(0, (layer.width - 1).coerceAtLeast(0))
+                            val sy = (v0 * srcH).toInt().coerceIn(0, (layer.height - 1).coerceAtLeast(0))
+                            val sw = ((u1 - u0) * srcW).roundToInt().coerceIn(1, (layer.width - sx).coerceAtLeast(1))
+                            val sh = ((v1 - v0) * srcH).roundToInt().coerceIn(1, (layer.height - sy).coerceAtLeast(1))
+                            drawImage(
+                                image = layer.image,
+                                srcOffset = IntOffset(sx, sy),
+                                srcSize = IntSize(sw, sh),
+                                dstOffset = IntOffset(dstX, dstY),
+                                dstSize = IntSize(dstW, dstH),
+                                alpha = layer.alpha,
+                                filterQuality = filterQuality
+                            )
+                        }
                     }
                 } else if (live != null) {
                     val liveImg = if (liveImageHolder.bitmap === live && liveImageHolder.image != null) {
@@ -1308,7 +1386,7 @@ fun CanvasViewport(
                         srcSize = IntSize(live.width, live.height),
                         dstOffset = IntOffset(docRect.left.roundToInt(), docRect.top.roundToInt()),
                         dstSize = IntSize(docRect.width.roundToInt(), docRect.height.roundToInt()),
-                        filterQuality = FilterQuality.Low
+                        filterQuality = filterQuality
                     )
                 } else if (renderedImageBitmap != null && renderedBitmap != null && !renderedBitmap.isRecycled) {
                     drawImage(
@@ -1477,10 +1555,7 @@ fun CanvasViewport(
                 activeTool == CanvasTool.SPONGE || activeTool == CanvasTool.VECTOR ||
                 activeTool == CanvasTool.SHAPE
             if (showBrushSizePreview && supportsSizePreview) {
-                val previewRadius = if (activeTool == CanvasTool.REMOVE ||
-                    activeTool == CanvasTool.CLONE || activeTool == CanvasTool.HEALING_BRUSH ||
-                    activeTool == CanvasTool.SPOT_HEAL
-                ) {
+                val previewRadius = if (activeTool == CanvasTool.REMOVE) {
                     (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
                 } else {
                     (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat()) * 0.5f).coerceAtLeast(0.5f)
@@ -1500,9 +1575,7 @@ fun CanvasViewport(
                     activeTool == CanvasTool.BURN || activeTool == CanvasTool.SPONGE
                 ) {
                     val (ux, uy) = SelectionEngine.rotatePoint(cursor.x, cursor.y, docRect.center.x, docRect.center.y, -canvasRotationDeg)
-                    val r = if (activeTool == CanvasTool.REMOVE || activeTool == CanvasTool.CLONE ||
-                        activeTool == CanvasTool.HEALING_BRUSH || activeTool == CanvasTool.SPOT_HEAL
-                    ) {
+                    val r = if (activeTool == CanvasTool.REMOVE) {
                         (removeBrushRadiusNorm * minOf(docRect.width, docRect.height)).coerceIn(8f, 140f)
                     } else {
                         (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat()) * 0.5f).coerceAtLeast(0.5f)
@@ -1646,8 +1719,8 @@ fun CanvasViewport(
                 when (activeTool) {
                     CanvasTool.ELLIPSE_SELECT -> drawOval(AccentIvory, Offset(x0, y0), Size(w, h), style = Stroke(1.6.dp.toPx(), pathEffect = antsEffect))
                     CanvasTool.SHAPE -> {
-                        val previewColor = Color(brushColor).copy(alpha = (brushOpacity * 0.85f).coerceIn(0.2f, 1f))
-                        val strokeW = (brushSizePx * (docRect.width / docW.coerceAtLeast(1).toFloat())).coerceAtLeast(0.5f)
+                        val previewColor = Color(brushColor).copy(alpha = brushOpacity.coerceIn(0f, 1f))
+                        val strokeW = (brushSizePx.coerceAtLeast(2f) * (docRect.width / docW.coerceAtLeast(1).toFloat())).coerceAtLeast(0.5f)
                         if (shapeDrawMode == ShapeDrawMode.LINE) {
                             val sx = docRect.left + sPt.first * docRect.width
                             val sy = docRect.top + sPt.second * docRect.height
